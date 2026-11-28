@@ -1492,11 +1492,11 @@ console.log('\n  the reusable workflow');
   const input = (name, type, required) => new RegExp(`\\n      ${name}:\\n(?:        .*\\n)*?        required: ${required}\\n(?:        .*\\n)*?        type: ${type}\\n`).test(wf);
   check('runner-label, redline-ref, ticket, base, title and brief are required string inputs', ['runner-label', 'redline-ref', 'ticket', 'base', 'title', 'brief'].every((n) => input(n, 'string', 'true')));
   check('dry_run is an optional boolean, default false', input('dry_run', 'boolean', 'false') && /\n      dry_run:\n(?:        .*\n)*?        default: false\n/.test(wf));
-  check('the inputs are those twelve and no other', [...(/\n    inputs:\n((?: {6}.*\n| {8}.*\n| {10}.*\n|\n)+)/.exec(wf)?.[1] ?? '').matchAll(/^ {6}([\w-]+):$/gm)].map((m) => m[1]).join()
+  check('the inputs are those twelve and no other', [...(/\n    inputs:\n((?: {6}.*\n|\n)+)/.exec(wf)?.[1] ?? '').matchAll(/^ {6}([\w-]+):$/gm)].map((m) => m[1]).join()
     === 'runner-label,scoped,verify-runner-label,redline-ref,ci-repo,env-file,prompt-file,ticket,base,title,brief,dry_run');
   check('scoped is an optional boolean, default false, and verify-runner-label an optional string, default empty',
-    /\n      scoped:\n(?:        .*\n|          .*\n)*?        required: false\n        default: false\n        type: boolean\n/.test(wf)
-    && /\n      verify-runner-label:\n(?:        .*\n|          .*\n)*?        required: false\n        default: ''\n        type: string\n/.test(wf));
+    /\n      scoped:\n(?: {8}.*\n)*? {8}required: false\n {8}default: false\n {8}type: boolean\n/.test(wf)
+    && /\n      verify-runner-label:\n(?: {8}.*\n)*? {8}required: false\n {8}default: ''\n {8}type: string\n/.test(wf));
   const def = (text, name) => new RegExp(`\\n      ${name}:\\n(?:        .*\\n)*?        required: false\\n        default: (.*)\\n        type: string\\n`).exec(text)?.[1];
   check('ci-repo and env-file default to the fix workflow\'s own values', def(wf, 'ci-repo') === 'askalf/ci' && def(wf, 'ci-repo') === def(fixWf, 'ci-repo') && def(wf, 'env-file') !== undefined && def(wf, 'env-file') === def(fixWf, 'env-file'));
   check('prompt-file defaults to the fix workflow\'s path with this lane\'s file name', def(wf, 'prompt-file') === def(fixWf, 'prompt-file').replace('fix-prompt.md', 'build-prompt.md') && def(wf, 'prompt-file') !== def(fixWf, 'prompt-file'));
