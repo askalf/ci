@@ -394,6 +394,14 @@ commit as askalf. What differs:
 - On a runner a build needs a run account: an env file with no `FIX_RUN_AS` is refused before the
   checkout is touched, since a ticket's text directs the commands and they would otherwise run as
   the account that reads the env file. The fix lane may run without one, with a warning.
+- Or a scoped build key, on a host whose runners cannot switch accounts (a sandbox with no
+  `sudo`): an env file of the build's own that says `BUILD_SCOPED_KEY=1` and holds a dario key
+  made for builds alone, capped by the day and limited to the model they use. The commands then run
+  as the account that reads it, so the most a ticket's text can do is spend that key up to its cap.
+  The file may hold `BUILD_SCOPED_KEY`, `DARIO_API_KEY`, `DARIO_URL`, `FIX_EFFORT` and `FIX_MODEL`
+  and nothing else: any other name (the lessons token, a key socket, a proxy, a run account)
+  refuses the build, naming it. The caller passes the file as `env-file`, and its runner is one
+  whose account reads no other key file.
 - The base must be a commit of the calling repository's default branch: the workflow compares the
   two through GitHub's API before anything is fetched, so a sha only another branch holds fails.
 - `fix_describe` writes the new pull request's description and is required: a `finish_fix` on a
@@ -475,7 +483,8 @@ change after this one.
 ## Host setup for the fix lane
 
 The build lane runs on the same runners and needs nothing more than this, except its own prompt
-file. The exec account can spend the model key, so nothing the checkout supplies may run as it.
+file, or, where a run account cannot be had, a scoped build key on a runner of its own (see the
+build above). The exec account can spend the model key, so nothing the checkout supplies may run as it.
 Each exec runner needs, on its host:
 
 - **A run account of its own**, one per runner, so a kill or a write never reaches another

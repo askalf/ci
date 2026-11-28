@@ -46,7 +46,7 @@ on:
         type: string
       env-file:
         description: >-
-          The host file with the fix lane's model endpoint and settings, which the build lane shares, readable by the exec account only. An absolute path on the runner host.
+          The host file with the model endpoint and settings, readable by the exec account only: the fix lane's, which names a run account, or a scoped build key's of the build's own (BUILD_SCOPED_KEY=1). An absolute path on the runner host.
         required: false
         default: /etc/askalf/fix-exec.env
         type: string

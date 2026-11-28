@@ -35,7 +35,9 @@
 //     made from a ticket's text.
 //   - The commands run as the run account and never as this one: on a runner (the CLI) a build
 //     whose env file names no FIX_RUN_AS is refused before anything is installed or run
-//     (NO_RUN_ACCOUNT). The fix lane may run without one, with a warning.
+//     (NO_RUN_ACCOUNT), unless the env file is a scoped build key's (scopedKeyProblem): then they
+//     run as this account, which holds that key and no other secret. The fix lane may run
+//     without one, with a warning.
 //   - fix_describe writes the new pull request's description and is required: a change that comes
 //     without one is sent back once, and after that its summary stands in.
 //   - The commit subject keeps the model's own prefix (`ops:`, `docs:`) and gets no `fix:`. It is
@@ -473,12 +475,47 @@ export function runAccountProblem(name) {
 }
 
 /**
+ * The names a scoped build key's env file may hold, and nothing else. A host whose runners cannot
+ * switch to another account (a sandbox with no sudo) gives builds a dario key of their own: capped
+ * by the day, limited to the model a build uses, and the only secret the account that runs the
+ * commands can read. A command a ticket asked for can then spend that key up to its cap and reach
+ * nothing more. BUILD_SCOPED_KEY=1 is the host's word that the key is such a key. Any other name
+ * (the lessons token, a key socket, a proxy, a run account) is a secret or a setting this mode
+ * does not cover, so a file that holds one is not a scoped key's.
+ */
+export const SCOPED_KEY_NAMES = Object.freeze(['BUILD_SCOPED_KEY', 'DARIO_API_KEY', 'DARIO_URL', 'FIX_EFFORT', 'FIX_MODEL']);
+
+/**
+ * Whether the env file is a scoped build key's. '' when it does not say BUILD_SCOPED_KEY (the run
+ * account rule applies); null when it says BUILD_SCOPED_KEY=1, holds a DARIO_API_KEY and holds no
+ * name outside SCOPED_KEY_NAMES; otherwise why it is not, which refuses the build. Names only are
+ * read for the reason, never a value.
+ */
+export function scopedKeyProblem(secrets) {
+  const flag = String(secrets?.BUILD_SCOPED_KEY ?? '').trim();
+  if (!flag) return '';
+  if (flag !== '1') return 'BUILD_SCOPED_KEY in the env file is not 1';
+  const other = Object.keys(secrets).filter((k) => !SCOPED_KEY_NAMES.includes(k)).sort();
+  if (other.length) {
+    return `the env file says BUILD_SCOPED_KEY=1 but also holds ${other.join(', ')}, which a scoped build key's file may not: `
+      + 'the commands would run as the account that reads it';
+  }
+  if (!String(secrets.DARIO_API_KEY ?? '').trim()) return 'the env file says BUILD_SCOPED_KEY=1 but holds no DARIO_API_KEY';
+  return null;
+}
+
+/**
  * Why a build cannot start, or null: its inputs (inputProblem), then, with requireRunAccount as the
- * CLI sets it, its run account (runAccountProblem). A build and a verify run both check it before
- * the checkout is touched.
+ * CLI sets it, its run account (runAccountProblem), unless the env file is a scoped build key's
+ * (ctx.scopedKey, scopedKeyProblem's answer: null is one, a reason refuses, '' or none leaves the
+ * run account rule). A build and a verify run both check it before the checkout is touched.
  */
 export function startProblem(ctx) {
-  return inputProblem(ctx) ?? (ctx.requireRunAccount ? runAccountProblem(ctx.runAs) : null);
+  const input = inputProblem(ctx);
+  if (input || !ctx.requireRunAccount) return input;
+  if (ctx.scopedKey === null) return null;
+  if (ctx.scopedKey) return ctx.scopedKey;
+  return runAccountProblem(ctx.runAs);
 }
 
 async function main() {
@@ -493,9 +530,14 @@ async function main() {
     // dario and the lessons service, and nothing else: this lane reads nothing from GitHub.
     fetch: host.fetchTo([]),
     ...host.ctx,
-    // The CLI is how a build runs on a runner: there, no run account is a refusal (NO_RUN_ACCOUNT).
+    // The CLI is how a build runs on a runner: there, no run account is a refusal (NO_RUN_ACCOUNT),
+    // unless the env file is a scoped build key's.
     requireRunAccount: true,
+    scopedKey: scopedKeyProblem(host.secrets),
   };
+  if (ctx.scopedKey === null) {
+    console.log('::notice::no run account: the commands run as this account, whose env file is a scoped build key\'s (BUILD_SCOPED_KEY=1), its only secret');
+  }
   const lane = {
     name: 'build', run: runBuild, exit: exitCode,
     // replay.json is the candidate's alone: the verify job's own result carries none.

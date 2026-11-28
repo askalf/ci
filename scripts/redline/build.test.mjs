@@ -13,6 +13,7 @@ import { creditHits } from './public-text.mjs';
 import {
   TOOLS, TICKET, INPUT_LIMITS, SHOWN, BUILD_VERSION, BUILD_SUBJECT_BANNED, ticketText, inputProblem, ticketQuery, taskBrief, buildSubject, summaryAsDescription,
   buildRecord, buildProblem, saveBuild, exitCode, runBuild, NO_RUN_ACCOUNT, descriptionCreditProblem, readCandidate, CANDIDATE_REPLAY,
+  scopedKeyProblem, SCOPED_KEY_NAMES, startProblem,
 } from './build.mjs';
 import { fetchCandidate, CANDIDATE_ARTIFACT, CANDIDATE_FILES } from './candidate.mjs';
 import {
@@ -435,6 +436,25 @@ if (!gitOk) {
     check('a tree that declares no test script is fixed in the verify job with tests: null, which says no suite ran there', !existsSync(join(repo.dir, 'package.json')) && v.record.tests === null && built.record.tests === null);
     rmSync(out2, { recursive: true, force: true });
     rmSync(c.dir, { recursive: true, force: true });
+    // What a scoped build key's env file is (scopedKeyProblem) and what it lets start (startProblem).
+    {
+      const k = 'dk_test_0123456789';
+      check('scoped key: a file that does not say BUILD_SCOPED_KEY leaves the run account rule', scopedKeyProblem({ DARIO_API_KEY: k }) === '' && scopedKeyProblem({ BUILD_SCOPED_KEY: ' ', DARIO_API_KEY: k }) === '');
+      check('scoped key: the flag and the key are a scoped key\'s file', scopedKeyProblem({ BUILD_SCOPED_KEY: '1', DARIO_API_KEY: k }) === null);
+      check('scoped key: dario\'s address, the effort and the model may sit beside it', scopedKeyProblem({ BUILD_SCOPED_KEY: '1', DARIO_API_KEY: k, DARIO_URL: 'http://127.0.0.1:3456', FIX_EFFORT: 'high', FIX_MODEL: 'm' }) === null);
+      check('scoped key: the names allowed are those five', SCOPED_KEY_NAMES.join() === 'BUILD_SCOPED_KEY,DARIO_API_KEY,DARIO_URL,FIX_EFFORT,FIX_MODEL' && Object.isFrozen(SCOPED_KEY_NAMES));
+      check('scoped key: a flag that is not 1 refuses', scopedKeyProblem({ BUILD_SCOPED_KEY: 'yes', DARIO_API_KEY: k }) === 'BUILD_SCOPED_KEY in the env file is not 1');
+      check('scoped key: no key refuses', /holds no DARIO_API_KEY$/.test(scopedKeyProblem({ BUILD_SCOPED_KEY: '1', DARIO_API_KEY: ' ' }) ?? ''));
+      const two = scopedKeyProblem({ BUILD_SCOPED_KEY: '1', DARIO_API_KEY: k, FIX_PROXY: 'http://p:1', FIX_LESSONS_CLIENT_SECRET: 'SECRET_VALUE' }) ?? '';
+      check('scoped key: every other name refuses, named in order, its value never', two.includes('also holds FIX_LESSONS_CLIENT_SECRET, FIX_PROXY,') && !two.includes('SECRET_VALUE') && !two.includes(k));
+      const okInput = { ticket: ULID, base: repo.head, title: TITLE, brief: BRIEF };
+      check('start: a scoped key starts a build with no run account', startProblem({ ...okInput, requireRunAccount: true, runAs: '', scopedKey: null }) === null);
+      check('start: with no scoped key, no run account is still refused', startProblem({ ...okInput, requireRunAccount: true, runAs: '', scopedKey: '' }) === NO_RUN_ACCOUNT
+        && startProblem({ ...okInput, requireRunAccount: true, runAs: '' }) === NO_RUN_ACCOUNT);
+      check('start: a file that is not a scoped key\'s gives its reason', startProblem({ ...okInput, requireRunAccount: true, runAs: '', scopedKey: 'why' }) === 'why');
+      check('start: an input problem comes first, and without requireRunAccount nothing more is asked', /^BUILD_TICKET/.test(startProblem({ ...okInput, ticket: '', requireRunAccount: true, scopedKey: null }) ?? '')
+        && startProblem({ ...okInput, requireRunAccount: false, runAs: '', scopedKey: 'why' }) === null);
+    }
     // A verify runner whose env file names no run account, or a value that is no user name (a key
     // pasted into the wrong line): refused before the candidate is read, so its bundle is never
     // fetched into the checkout, and the value is in no output file and not in the log.
@@ -1261,6 +1281,29 @@ console.log('\n  CLI');
     check('a checkout that is not at BUILD_BASE: refused, exit 1, the record names the run', moved.status === 1 && written.outcome === 'refused' && written.notes === 'the checkout is not at BUILD_BASE'
       && JSON.stringify(written.run) === '{"id":45405973359,"attempt":2}' && written.base_head === OTHER && written.ticket === ULID && buildProblem(written) === null);
     check('the key is never printed', !/dk_test_0123456789/.test(moved.stdout + moved.stderr));
+
+    // A scoped build key's env file stands in for a run account: the start checks pass on it, so
+    // the next check decides (here a checkout that is not at BUILD_BASE), and the log says the
+    // commands run as this account. A file that says so but holds another secret is refused before
+    // anything runs, naming the name and never a value.
+    writeFileSync(envFile, 'BUILD_SCOPED_KEY=1\nDARIO_API_KEY=dk_test_0123456789\nDARIO_URL=http://127.0.0.1:9\nFIX_EFFORT=high\n');
+    const scoped = run({ ...withPrompt, CHECKOUT: repo.dir, BUILD_BASE: OTHER, GITHUB_RUN_ID: '45405973359', GITHUB_RUN_ATTEMPT: '2' });
+    const scopedRec = read();
+    check('a scoped build key: past the run account rule, to the next check', scoped.status === 1 && scopedRec.outcome === 'refused' && scopedRec.notes === 'the checkout is not at BUILD_BASE'
+      && scoped.stdout.includes('::notice::no run account: the commands run as this account') && !/dk_test_0123456789/.test(scoped.stdout + scoped.stderr), `${scoped.status} ${scopedRec.notes}`);
+    for (const [label, extra] of [
+      ['the lessons token', 'FIX_LESSONS_CLIENT_SECRET=ls_SENTINEL_9876543210'],
+      ['a blank run account', 'FIX_RUN_AS='],
+      ['a key socket', 'DARIO_SOCKET=/run/dario/key.sock'],
+    ]) {
+      writeFileSync(envFile, `BUILD_SCOPED_KEY=1\nDARIO_API_KEY=dk_test_0123456789\nDARIO_URL=http://127.0.0.1:9\n${extra}\n`);
+      const x = run({ ...withPrompt, CHECKOUT: repo.dir, BUILD_BASE: repo.head, GITHUB_RUN_ID: '45405973359', GITHUB_RUN_ATTEMPT: '2' });
+      const rec = read();
+      const name = extra.split('=')[0];
+      check(`a scoped key's file that also holds ${label}: refused before anything runs, the reason names ${name}`, x.status === 1 && rec.outcome === 'refused'
+        && rec.notes.includes(`also holds ${name}`) && sh(repo.dir, ['status', '--porcelain']) === '' && readdirSync(outDir).sort().join() === 'build.json,notes.md'
+        && !/SENTINEL|dk_test_0123456789/.test(x.stdout + x.stderr + rec.notes), `${x.status} ${rec.notes}`);
+    }
 
     // The whole lane through the CLI, against a model on loopback: exit 0 is a fixed build and
     // nothing else, with every file of the contract in the output directory. On a runner a build

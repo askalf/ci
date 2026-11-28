@@ -13,6 +13,14 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- A build can run with a scoped key where no run account can be had. The build lane refused every
+  run whose env file named no `FIX_RUN_AS`, and a runner sandboxed with no `sudo` can never switch
+  to one. Such a host now gives builds an env file of their own that says `BUILD_SCOPED_KEY=1` and
+  holds a dario key made for builds alone, capped by the day and limited to their model. The
+  commands run as the account that reads it, so a ticket's text can spend that key up to its cap
+  and nothing more. A file that says so but holds any other name (the lessons token, a key socket,
+  a proxy, a run account) is refused before the checkout is touched, and the reason names it,
+  never a value. With no run account and no such file a build is refused as before.
 - A post GitHub refuses now says why. The reason of a refused review is in the `errors` list of
   GitHub's answer (a 422's `message` is only "Unprocessable Entity"), and the post step logged the
   status and the message alone, so a second reviewer whose token belonged to the pull request's
