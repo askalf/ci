@@ -24,8 +24,10 @@
 # runs-on of its own, so the caller passes the label as runner-label.
 # A scoped build (scoped: true) is for a runner with no run account: env-file is a scoped build
 # key's, the build job's commands run as its runner's account, and verify, on verify-runner-label,
-# reads no env file and runs none of the candidate's code. A last job, seal, is named after the
-# digest of what verify uploaded, which the ops tick holds the redline-build artifact to.
+# reads no env file and runs none of the candidate's code. A scoped build set up otherwise is never
+# scheduled. A last job, seal, is named after the digest of what verify uploaded: the consumer must
+# take the redline-build artifact only when its digest is that one, and a scoped build is not to be
+# switched on where it does not. The host keeps the two runners' labels on separate rows.
 name: Redline build run
 
 on:
@@ -103,6 +105,9 @@ permissions:
 
 jobs:
   build:
+    # A scoped build needs a verify runner other than this one, or neither job is scheduled (GitHub
+    # compares the labels without regard to case). Checked here, before a runner is chosen.
+    if: ${{ !inputs.scoped || (inputs.verify-runner-label != '' && inputs.verify-runner-label != inputs.runner-label) }}
     runs-on: [self-hosted, "${{ inputs.runner-label }}"]
     timeout-minutes: 60
     # The attempt this job ran in and the id of the candidate it uploaded: a re-run of the verify
@@ -294,7 +299,7 @@ jobs:
   # the job's temporary directories, is here. It takes the build job's candidate and nothing else.
   verify:
     needs: build
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (!inputs.scoped || (inputs.verify-runner-label != '' && inputs.verify-runner-label != inputs.runner-label)) }}
     # A scoped build's verify runs on a runner of its own (checked below): the build job ran a
     # ticket's commands as its runner's account, which could have left files in that runner's
     # HOME and tool cache.

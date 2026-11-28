@@ -20,13 +20,15 @@ names the commit's date and the pull request it came from.
   caller passes `scoped: true` with a `verify-runner-label` of another runner. The build job's
   commands run as the account that reads that file. The verify job, on its own runner, reads no env
   file and runs none of the candidate's code: it commits the candidate's tree again with git alone,
-  says `tests: null` and leaves the suite to the pull request's CI. A last job is named after the
-  digest of the artifact verify uploaded, so the ops tick can tell it from one the build job's
-  account uploaded under the same name. The env file is checked as bytes, not as parsed settings:
-  a comment, a line that is no assignment, a name assigned twice or any name but the five a scoped
-  file may hold refuses the build with a record, naming lines and names, never a value. A scoped
-  key's file without `scoped: true`, or `scoped: true` without one, is refused. With neither, a
-  build is refused as before.
+  says `tests: null` and leaves the suite to the pull request's CI, while the gate's checks of the
+  tree (a readable manifest, the base's test script kept) still decide. A scoped build without a
+  verify runner of its own is never scheduled. A last job is named after the digest of the artifact
+  verify uploaded: the consumer must take the artifact only when its digest is that one, since the
+  build job's account could upload one under the same name. The env file is read once and checked
+  as bytes, not as parsed settings: a comment, a line that is no assignment, a name assigned twice
+  or any name but the five a scoped file may hold refuses the build with a record, naming lines and
+  the lane's known settings only, never a value. A scoped key's file without `scoped: true`, or
+  `scoped: true` without one, is refused. With neither, a build is refused as before.
 - A post GitHub refuses now says why. The reason of a refused review is in the `errors` list of
   GitHub's answer (a 422's `message` is only "Unprocessable Entity"), and the post step logged the
   status and the message alone, so a second reviewer whose token belonged to the pull request's

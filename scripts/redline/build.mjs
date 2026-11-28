@@ -447,6 +447,7 @@ async function buildTicket(ctx, record) {
     // A scoped build's verify: the candidate's tree is committed again with git alone, and no
     // command of any kind runs (workCheckout refuses one), so its code never runs as this account.
     noGate: ctx.replay ? ctx.noGate === true : false,
+    untested: NO_CODE_TESTS,
     // fix_describe writes the new pull request's description. There is no current one to start
     // from, so the rules are the text's own: not empty, no attribution, no dashes, its ceiling,
     // and no credit the public-text check refuses.
@@ -494,6 +495,13 @@ export function runAccountProblem(name) {
 export const SCOPED_KEY_NAMES = Object.freeze(['BUILD_SCOPED_KEY', 'DARIO_API_KEY', 'DARIO_URL', 'FIX_EFFORT', 'FIX_MODEL']);
 
 /**
+ * The settings of the fix lane's env file that a scoped key's may not hold, named in a refusal. Any
+ * other name is reported by its line alone: what reads as a name can be a credential pasted on a
+ * line of its own (a base64 value ends in `=`), and the refusal goes to the job's public log.
+ */
+export const KNOWN_OTHER_NAMES = Object.freeze(['DARIO_SOCKET', 'FIX_LESSONS', 'FIX_LESSONS_CLIENT_ID', 'FIX_LESSONS_CLIENT_SECRET', 'FIX_LESSONS_URL', 'FIX_PROXY', 'FIX_RUN_AS']);
+
+/**
  * Whether the env file, as its bytes are on disk, is a scoped build key's. The commands can read
  * the whole file, not only what the parser keeps, so this reads the text itself. '' when no line
  * assigns BUILD_SCOPED_KEY (the run account rule applies); null when every line that is not blank
@@ -515,7 +523,7 @@ export function scopedFileProblem(text) {
     const name = assigned(line);
     if (name === null) return `the env file claims BUILD_SCOPED_KEY but its line ${i + 1} is a comment or not NAME=value, which a scoped build key's file may not hold`;
     if (!SCOPED_KEY_NAMES.includes(name)) {
-      return `the env file claims BUILD_SCOPED_KEY but also holds ${/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `a name that is not one (line ${i + 1})`}, which a scoped build key's file may not: `
+      return `the env file claims BUILD_SCOPED_KEY but also holds ${KNOWN_OTHER_NAMES.includes(name) ? name : `an unknown name on line ${i + 1}`}, which a scoped build key's file may not: `
         + 'the commands would run as the account that reads it';
     }
     if (seen.has(name)) return `the env file claims BUILD_SCOPED_KEY but assigns ${name} twice (lines ${seen.get(name)} and ${i + 1}), so the one not used would still be readable`;
@@ -558,8 +566,8 @@ export function startProblem(ctx) {
   return runAccountProblem(ctx.runAs);
 }
 
-/** What a scoped build's verify adds to a fixed record's notes: no test ran in it. */
-export const NO_CODE_NOTE = 'No test ran in the verify job: a scoped build\'s verify runs none of the candidate\'s code. The pull request\'s own CI runs the suite.';
+/** What a scoped build's verify notes say of a change with a test script, in place of a test line. */
+export const NO_CODE_TESTS = 'not run in the verify job, which runs none of the candidate\'s code in a scoped build; the pull request\'s own CI runs the suite.';
 
 /**
  * The fields a run reads, for a scoped build's verify job: no env file, no prompt, no model and no
@@ -586,14 +594,23 @@ export function noCodeHost(env) {
 }
 
 /**
- * Before the host setup, which ends the process on some settings (a blank key) and clears the
- * output first: an env file that claims a scoped key and is not one is refused here, with a
- * record. Returns scopedFileProblem's '' or null when the run may go on to the host setup; a file
- * that cannot be read is left to it.
+ * The env file's text, read once: the scoped check and the host setup are given the same bytes, so
+ * a file replaced between two reads cannot pass the one and set up the other. A file that is not
+ * named or cannot be read is a setup error, as hostSetup's are.
  */
-function scopedEarly(env) {
-  let text;
-  try { text = readFileSync(env.FIX_ENV_FILE ?? '', 'utf8'); } catch { return ''; }
+function envFileText(env) {
+  if (!env.FIX_ENV_FILE) { console.error('::error::FIX_ENV_FILE is not set'); process.exit(2); }
+  try { return readFileSync(env.FIX_ENV_FILE, 'utf8'); } catch (e) {
+    console.error(`::error::FIX_ENV_FILE: cannot read ${env.FIX_ENV_FILE} (${e.code ?? e.message})`); process.exit(2);
+  }
+}
+
+/**
+ * Before the host setup, which ends the process on some settings (a blank key) and clears the
+ * output first: an env file whose text claims a scoped key and is not one is refused here, with
+ * a record. Returns scopedFileProblem's '' or null when the run may go on to the host setup.
+ */
+function scopedEarly(env, text) {
   const why = scopedFileProblem(text);
   if (typeof why !== 'string' || why === '') return why;
   if (!env.FIX_OUT) { console.error('::error::FIX_OUT is not set'); process.exit(2); }
@@ -616,8 +633,9 @@ async function main() {
       ticket: env.BUILD_TICKET ?? '', base: env.BUILD_BASE ?? '', title: env.BUILD_TITLE ?? '', brief: env.BUILD_BRIEF ?? '',
       repoPrivate: env.REPO_PRIVATE === 'true' };
   } else {
-    const scopedKey = scopedEarly(env);
-    const host = hostSetup(env, 'build');
+    const envText = envFileText(env);
+    const scopedKey = scopedEarly(env, envText);
+    const host = hostSetup(env, 'build', envText);
     ctx = {
       repo: host.need('REPO'), checkout: host.need('CHECKOUT'),
       // Read as they are: a missing or malformed one is a refusal with a record, not a setup error.
@@ -638,13 +656,8 @@ async function main() {
     }
   }
   if (noCode && env.BUILD_CANDIDATE === undefined) { console.error('::error::BUILD_CANDIDATE is not set'); process.exit(2); }
-  const noted = async (c) => {
-    const result = await runBuild(c);
-    if (!noCode || result.record.outcome !== 'fixed') return result;
-    return { ...result, record: { ...result.record, notes: `${result.record.notes}\n\n${NO_CODE_NOTE}` } };
-  };
   const lane = {
-    name: 'build', run: noted, exit: exitCode,
+    name: 'build', run: runBuild, exit: exitCode,
     // replay.json is the candidate's alone: the verify job's own result carries none.
     save: (out, record, description, replay) => saveBuild(out, record, description, ctx.replay ? null : replay),
     record: (fields) => buildRecord({ repo: ctx.repo, ticket: ctx.ticket, base: ctx.base, model: ctx.model, run: ctx.run, ...fields }),

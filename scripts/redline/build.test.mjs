@@ -13,7 +13,7 @@ import { creditHits } from './public-text.mjs';
 import {
   TOOLS, TICKET, INPUT_LIMITS, SHOWN, BUILD_VERSION, BUILD_SUBJECT_BANNED, ticketText, inputProblem, ticketQuery, taskBrief, buildSubject, summaryAsDescription,
   buildRecord, buildProblem, saveBuild, exitCode, runBuild, NO_RUN_ACCOUNT, descriptionCreditProblem, readCandidate, CANDIDATE_REPLAY,
-  scopedFileProblem, SCOPED_KEY_NAMES, startProblem, SCOPED_NEEDS_NO_CODE_VERIFY, SCOPED_NEEDS_SCOPED_FILE, NO_CODE_NOTE,
+  scopedFileProblem, SCOPED_KEY_NAMES, KNOWN_OTHER_NAMES, startProblem, SCOPED_NEEDS_NO_CODE_VERIFY, SCOPED_NEEDS_SCOPED_FILE, NO_CODE_TESTS,
 } from './build.mjs';
 import { fetchCandidate, CANDIDATE_ARTIFACT, CANDIDATE_FILES } from './candidate.mjs';
 import {
@@ -457,7 +457,12 @@ if (!gitOk) {
       check('scoped file: a line that is no assignment refuses, by its line', /line 3 is a comment or not NAME=value/.test(stray) && !stray.includes(S));
       const other = scopedFileProblem(`${ok}FIX_LESSONS_CLIENT_SECRET=SECRET_VALUE\n`) ?? '';
       check('scoped file: another name refuses, named, its value never', other.includes('also holds FIX_LESSONS_CLIENT_SECRET,') && !other.includes('SECRET_VALUE') && !other.includes('dk_test'));
-      check('scoped file: a name that is not one is not repeated', /also holds a name that is not one \(line 3\)/.test(scopedFileProblem(`${ok}bad name=${S}\n`) ?? ''));
+      check('scoped file: a name that is not one is not repeated', /also holds an unknown name on line 3,/.test(scopedFileProblem(`${ok}bad name=${S}\n`) ?? ''));
+      const pasted = 'QWxhZGRpbjpvcGVuIHNlc2FtZQ0KSENSRVRfVkFMVUU=';
+      const pastedWhy = scopedFileProblem(`${ok}${pasted}\n`) ?? '';
+      check('scoped file: a base64 credential pasted on a line of its own, which reads as a name, is reported by its line and never printed', /also holds an unknown name on line 3,/.test(pastedWhy) && !pastedWhy.includes(pasted.slice(0, 12)));
+      check('scoped file: the lane\'s own other settings are named, and only they', KNOWN_OTHER_NAMES.every((n) => (scopedFileProblem(`${ok}${n}=x\n`) ?? '').includes(`also holds ${n},`))
+        && /an unknown name on line 3/.test(scopedFileProblem(`${ok}SOMETHING_ELSE=x\n`) ?? '') && Object.isFrozen(KNOWN_OTHER_NAMES));
       const okInput = { ticket: ULID, base: repo.head, title: TITLE, brief: BRIEF, requireRunAccount: true, runAs: '' };
       check('start: a scoped key\'s file and the caller\'s word start a build with no run account', startProblem({ ...okInput, scopedKey: null, scopedMode: true }) === null);
       check('start: a scoped key\'s file without the caller\'s word is refused', startProblem({ ...okInput, scopedKey: null }) === SCOPED_NEEDS_NO_CODE_VERIFY);
@@ -515,8 +520,8 @@ if (!gitOk) {
       };
       const x = spawnSync(process.execPath, [cli], { encoding: 'utf8', env: base });
       const rec = existsSync(join(outDir, 'build.json')) ? JSON.parse(readFileSync(join(outDir, 'build.json'), 'utf8')) : {};
-      check('a scoped build\'s verify, with no env file and no prompt: fixed, the same tree, tests null, the notes say why, exit 0',
-        x.status === 0 && rec.outcome === 'fixed' && rec.tests === null && String(rec.notes ?? '').endsWith(NO_CODE_NOTE) && buildProblem(rec) === null
+      check('a scoped build\'s verify, with no env file and no prompt: fixed, the same tree, tests null, exit 0, and the notes make no claim about a test script',
+        x.status === 0 && rec.outcome === 'fixed' && rec.tests === null && /Tests: no test script in the repository\./.test(String(rec.notes ?? '')) && buildProblem(rec) === null
         && existsSync(join(outDir, 'build.bundle')) && v3.git(['rev-parse', `${rec.new_head}^{tree}`]) === sh(repo.dir, ['rev-parse', `${built.record.new_head}^{tree}`])
         && readFileSync(join(outDir, 'notes.md'), 'utf8') === `${rec.notes}\n`, `${x.status} ${rec.outcome} ${rec.notes} ${x.stderr}`);
       const envFile = join(cliDir, 'fix.env');
@@ -1005,6 +1010,28 @@ if (!gitOk) {
       const nc = 'replay' in ra ? await runBuild({ ...w.ctx, checkout: a.dir, out: outA, replay: ra.replay, noGate: true, fetch: noRequest }) : { record: {} };
       check('a verify that runs no code: fixed, tests null, the candidate\'s tree committed again, and the suite never ran', ranInBuild && nc.record.outcome === 'fixed'
         && nc.record.tests === null && !existsSync(mark) && tree(a.dir, nc.record.new_head) === tree(repo.dir, built.record.new_head), `${nc.record.outcome} ${nc.record.notes}`);
+      check('its notes say why no test ran in place of a test line, and do not say the repository has no test script', nc.record.notes.includes(`Tests: ${NO_CODE_TESTS}`)
+        && !nc.record.notes.includes('no test script in the repository'));
+      // A summary near the notes' ceiling: the saved record still passes, since the reason is inside the cut.
+      const c = fresh();
+      const rc = readCandidate(w.out, want, c.git);
+      const outC = join(c.dir, '..', `redline-build-out-${Math.random().toString(36).slice(2)}`);
+      const long = 'replay' in rc ? await runBuild({ ...w.ctx, checkout: c.dir, out: outC, replay: { ...rc.replay, summary: 'y'.repeat(LIMITS.notesChars - 20) }, noGate: true, fetch: noRequest }) : { record: {} };
+      check('with a summary near the ceiling the record stays within it and passes', long.record.outcome === 'fixed' && long.record.notes.length <= LIMITS.notesChars && buildProblem(long.record) === null,
+        `${long.record.outcome} ${String(long.record.notes ?? '').length}`);
+      // The gate's checks of the tree still decide: a change that drops the base's test script fails them, and nothing runs.
+      const d = fresh();
+      const rd = readCandidate(w.out, want, d.git);
+      const pkgBlob = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: d.dir, input: `${JSON.stringify({ name: 'r', private: true, scripts: {} }, null, 2)}\n`, encoding: 'utf8' }).stdout.trim();
+      spawnSync('git', ['read-tree', rd.replay?.tree ?? 'HEAD'], { cwd: d.dir });
+      spawnSync('git', ['update-index', '--cacheinfo', `100644,${pkgBlob},package.json`], { cwd: d.dir });
+      const dropped = spawnSync('git', ['write-tree'], { cwd: d.dir, encoding: 'utf8' }).stdout.trim();
+      spawnSync('git', ['read-tree', repo.head], { cwd: d.dir });
+      const outD = join(d.dir, '..', `redline-build-out-${Math.random().toString(36).slice(2)}`);
+      const noScript = 'replay' in rd ? await runBuild({ ...w.ctx, checkout: d.dir, out: outD, replay: { ...rd.replay, tree: dropped }, noGate: true, fetch: noRequest }) : { record: {} };
+      check('a candidate that drops the base\'s test script fails the gate\'s checks in a verify that runs no code, and nothing runs', noScript.record.outcome === 'tests_failed'
+        && /leaves no `test` script/.test(noScript.record.notes) && !existsSync(mark), `${noScript.record.outcome} ${noScript.record.notes}`);
+      for (const x of [c.dir, outC, d.dir, outD]) rmSync(x, { recursive: true, force: true });
       const b = fresh();
       const rb = readCandidate(w.out, want, b.git);
       const outB = join(b.dir, '..', `redline-build-out-${Math.random().toString(36).slice(2)}`);
@@ -1590,8 +1617,11 @@ console.log('\n  the reusable workflow');
   // The verify job: the same checks, its own checkout of the base, the candidate fetched by the
   // token alone, build.mjs with BUILD_CANDIDATE, and the redline-build artifact the ops tick reads.
   const vAt = (name) => at(name, vSteps);
-  check('the verify job needs the build job and runs whatever it ended with, but not when the run was cancelled, on verify-runner-label or else runner-label',
-    /\n  verify:\n    needs: build\n    if: \$\{\{ !cancelled\(\) \}\}\n(?:    #.*\n)*    runs-on: \[self-hosted, "\$\{\{ inputs\.verify-runner-label \|\| inputs\.runner-label \}\}"\]\n/.test(verifyJob));
+  const setUp = "(!inputs.scoped || (inputs.verify-runner-label != '' && inputs.verify-runner-label != inputs.runner-label))";
+  check('the verify job needs the build job and runs whatever it ended with, but not when the run was cancelled or a scoped build is not set up as one, on verify-runner-label or else runner-label',
+    verifyJob.includes(`\n  verify:\n    needs: build\n    if: \${{ !cancelled() && ${setUp} }}\n`)
+    && /\n(?:    #.*\n)*    runs-on: \[self-hosted, "\$\{\{ inputs\.verify-runner-label \|\| inputs\.runner-label \}\}"\]\n/.test(verifyJob));
+  check('the build job is not scheduled for a scoped build without a verify runner of its own', buildJob.includes(`\n    if: \${{ ${setUp.slice(1, -1)} }}\n    runs-on: [self-hosted, "\${{ inputs.runner-label }}"]\n`));
   check('the verify job gives the digest of what it uploaded as its output', /\n    outputs:\n      digest: \$\{\{ steps\.upload\.outputs\.artifact-digest \}\}\n/.test(verifyJob));
   check('its first step refuses a scoped build whose verify has no runner of its own', vAt('Check a scoped build\'s verify has a runner of its own') === 0);
   check('then the build job\'s four checks and its script fetch, line for line',

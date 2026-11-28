@@ -688,7 +688,11 @@ export function failingTests(out) {
   return ids;
 }
 
-export function renderNotes({ outcome, summary = '', reason = '', files = [], tests = null, skipped = [], described = false }) {
+/**
+ * A record's notes, cut to LIMITS.notesChars. `untested`, with no tests, says why none ran in place
+ * of "no test script" (a verify that runs no code, on a change that has one).
+ */
+export function renderNotes({ outcome, summary = '', reason = '', files = [], tests = null, skipped = [], described = false, untested = '' }) {
   const parts = [];
   if (outcome === 'refused') parts.push(reason || 'The fix was refused.');
   else {
@@ -700,7 +704,7 @@ export function renderNotes({ outcome, summary = '', reason = '', files = [], te
     if (tests) {
       parts.push(`Tests: \`${tests.command}\` exited ${tests.exit_code}${tests.summary ? ` (${tests.summary})` : ''}`);
       if (tests.failing?.length) parts.push(`Failed: ${tests.failing.map((t) => `\`${t}\``).join(', ')}`);
-    } else if (outcome !== 'no_change') parts.push('Tests: no test script in the repository.');
+    } else if (outcome !== 'no_change') parts.push(untested ? `Tests: ${untested}` : 'Tests: no test script in the repository.');
   }
   return cleanNotes(parts.join('\n\n'));
 }
@@ -1613,9 +1617,12 @@ async function answerReview(ctx) {
  *                    checkout as the model's edits were, the test gate decides once with no turn
  *                    to answer it, and the commit is made as a build's is; the tree it commits must
  *                    be the candidate's. No model is called and nothing is installed here.
- *   noGate           with replay: no command runs at all, the test gate included (exec throws
- *                    NO_GATE_COMMAND), so the candidate's tree is committed again with git alone
- *                    and its tests are null. For a verify job that must run none of its code.
+ *   noGate           with replay: no command runs at all (exec throws NO_GATE_COMMAND). The test
+ *                    gate's checks of the tree (a manifest it can read, a test script the start
+ *                    commit had still there) decide as always; its install, build script and suite
+ *                    do not run, its tests are null and the notes say why (untested). For a verify
+ *                    job that must run none of the candidate's code.
+ *   untested         with noGate, what the notes say in place of a test line.
  * Returns { record, description, replay }: replay, for a fixed result, is what a verify run needs
  * besides the change (the summary, and whether the model ran the build script). Throws
  * only on a broken model response or a git failure; the CLI turns that into a refused record.
@@ -1870,6 +1877,8 @@ export async function workCheckout(ctx, job) {
     // result: an install or a build that fails fails the gate, whatever a test would say after it.
     // Returns { command, exit, out, timedOut, tree, stage } (stage: manifest, install, build or
     // test), or null when neither the start commit nor the change has a test script.
+    // Whether the gate stopped before its commands (noGate) on a change that has a test script.
+    let gateSkipped = false;
     const gateTests = (tree, subject) => {
       const found = planOf(tree);
       if ('broken' in found) return { command: 'package.json', exit: 1, out: found.broken, timedOut: false, tree, stage: 'manifest' };
@@ -1879,6 +1888,9 @@ export async function workCheckout(ctx, job) {
         if (!testArgv) return null;
         return { command: 'package.json', exit: 1, out: `the change leaves no \`test\` script in package.json, and the start commit has one (\`${testArgv.join(' ')}\`)`, timedOut: false, tree, stage: 'manifest' };
       }
+      // With noGate the checks above, which read the tree and run nothing, still decide; the
+      // install, the build script and the suite do not run, and the notes say so (job.untested).
+      if (job.noGate) { gateSkipped = true; return null; }
       ctx.log?.('  running the test script in a clean checkout of the change');
       const dir = realpathSync(mkdtempSync(join(tmpdir(), 'redline-gate-')));
       const gateHome = mkdtempSync(join(tmpdir(), 'redline-gate-home-'));
@@ -2099,7 +2111,7 @@ export async function workCheckout(ctx, job) {
       }
       if (staged().keep.length) {
         // The tree is the kept paths alone, so it is the same before and after a left-out edit is put back.
-        const t = job.noGate ? null : gateTests(candidate().tree, checked.sub.subject);
+        const t = gateTests(candidate().tree, checked.sub.subject);
         // A change with no test script anywhere has no tests to report, whatever an earlier one had.
         tests = t;
         if (t) {
@@ -2197,7 +2209,8 @@ export async function workCheckout(ctx, job) {
     const blobIssue = stagedProblem(root, genv, st.keep, runSecrets(ctx));
     if (blobIssue) return refuse(blobIssue, { turns });
     const common = { turns, tests: testsRecord, files: st.keep };
-    const notes = (outcome) => renderNotes({ outcome, summary: sub.summary, files: st.keep, skipped, tests: testsRecord, described: described && job.describe.replaces === true && outcome === 'fixed' });
+    const notes = (outcome) => renderNotes({ outcome, summary: sub.summary, files: st.keep, skipped, tests: testsRecord, described: described && job.describe.replaces === true && outcome === 'fixed',
+      untested: gateSkipped ? (job.untested ?? '') : '' });
 
     if (testsRecord && testsRecord.exit_code !== 0) {
       writeFileSync(join(out, 'diff.patch'), patchFile);
@@ -2258,10 +2271,11 @@ export async function workCheckout(ctx, job) {
  * fetchTo(origins) is the run's fetch, limited to those origins, dario and the lessons service,
  * and ctx holds the fields every lane's run reads.
  */
-export function hostSetup(env, work) {
+export function hostSetup(env, work, envText = null) {
   const need = (k, src = env) => { if (!src[k]) { console.error(`::error::${k} is not set`); process.exit(2); } return src[k]; };
   let secrets;
-  try { secrets = parseEnvFile(readFileSync(need('FIX_ENV_FILE'), 'utf8')); } catch (e) {
+  // envText: the env file as the caller already read it, so a check made on those bytes holds for the run.
+  try { secrets = parseEnvFile(envText ?? readFileSync(need('FIX_ENV_FILE'), 'utf8')); } catch (e) {
     console.error(`::error::FIX_ENV_FILE: cannot read ${env.FIX_ENV_FILE} (${e.code ?? e.message})`); process.exit(2);
   }
   let system;

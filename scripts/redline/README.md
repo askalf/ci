@@ -408,10 +408,17 @@ commit as askalf. What differs:
 - A scoped build's verify job runs none of the candidate's code: on its own runner, with no env
   file and no prompt (`BUILD_VERIFY_NO_CODE=1`), it commits the candidate's tree again with git
   alone and runs no install, no build script and no suite (`workCheckout` throws on any command).
-  Its record says `tests: null` and its notes say why: the pull request's own CI runs the suite.
+  The test gate's checks of the tree still decide: a manifest it cannot read, or a change that
+  drops the test script the base has, is `tests_failed`. Its record says `tests: null` and its
+  notes say why in place of a test line: the pull request's own CI runs the suite.
 - After verify, a job named `redline-build sha256:<digest>` carries the digest of the artifact
-  verify uploaded. The build job's account could upload an artifact of the same name, so the ops
-  tick reads the `redline-build` artifact only when its digest is the one that job names.
+  verify uploaded. The build job's account could upload an artifact of the same name, so the
+  consumer must take the `redline-build` artifact of the attempt that completed only when its
+  digest is the one that job names, and refuse it when there is no such job or the digest differs.
+  Do not switch a scoped build on where the consumer does not.
+- A scoped build set up otherwise (no `verify-runner-label`, or the build's own label, compared
+  without regard to case) is never scheduled: both jobs have the check as their condition. The
+  host must keep the two labels on separate runners: no runner may carry both.
 - The base must be a commit of the calling repository's default branch: the workflow compares the
   two through GitHub's API before anything is fetched, so a sha only another branch holds fails.
 - `fix_describe` writes the new pull request's description and is required: a `finish_fix` on a
