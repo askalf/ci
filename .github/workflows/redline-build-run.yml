@@ -22,6 +22,10 @@
 # commands use (see scripts/redline/README.md).
 # The caller's runs-on is [self-hosted, <repo>-exec]; a job that uses a reusable workflow takes no
 # runs-on of its own, so the caller passes the label as runner-label.
+# A scoped build (scoped: true) is for a runner with no run account: env-file is a scoped build
+# key's, the build job's commands run as its runner's account, and verify, on verify-runner-label,
+# reads no env file and runs none of the candidate's code. A last job, seal, is named after the
+# digest of what verify uploaded, which the ops tick holds the redline-build artifact to.
 name: Redline build run
 
 on:
@@ -30,6 +34,22 @@ on:
       runner-label:
         description: The caller's exec runner label, <repo>-exec.
         required: true
+        type: string
+      scoped:
+        description: >-
+          A scoped build: env-file is a scoped build key's (BUILD_SCOPED_KEY=1), for a runner that
+          has no run account, and the verify job runs none of the candidate's code, on
+          verify-runner-label, a runner whose account reads no key file and runs no build.
+        required: false
+        default: false
+        type: boolean
+      verify-runner-label:
+        description: >-
+          The verify job's runner label. Required for a scoped build, and not runner-label: the build
+          job runs a ticket's commands as its runner's account, and verify must not share it.
+          Unset otherwise: verify runs on runner-label.
+        required: false
+        default: ''
         type: string
       redline-ref:
         description: >-
@@ -246,6 +266,8 @@ jobs:
           # Named for this run and attempt: a directory another run left behind is never the one
           # written or uploaded here.
           FIX_OUT: ${{ github.workspace }}/build-out-${{ github.run_id }}-${{ github.run_attempt }}
+          # The caller's word that this is a scoped build; build.mjs holds it to the env file's.
+          BUILD_SCOPED_MODE: ${{ inputs.scoped && '1' || '0' }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: node .redline/scripts/redline/build.mjs
 
@@ -273,13 +295,29 @@ jobs:
   verify:
     needs: build
     if: ${{ !cancelled() }}
-    runs-on: [self-hosted, "${{ inputs.runner-label }}"]
+    # A scoped build's verify runs on a runner of its own (checked below): the build job ran a
+    # ticket's commands as its runner's account, which could have left files in that runner's
+    # HOME and tool cache.
+    runs-on: [self-hosted, "${{ inputs.verify-runner-label || inputs.runner-label }}"]
+    outputs:
+      digest: ${{ steps.upload.outputs.artifact-digest }}
     # The gate here has the whole lane's budget: install, build and suite, inside its hard deadline.
     timeout-minutes: 60
     permissions:
       contents: read
       actions: read
     steps:
+      - name: Check a scoped build's verify has a runner of its own
+        env:
+          SCOPED: ${{ inputs.scoped }}
+          RUNNER_LABEL: ${{ inputs.runner-label }}
+          VERIFY_LABEL: ${{ inputs.verify-runner-label }}
+        run: |
+          if [ "$SCOPED" = "true" ] && { [ -z "$VERIFY_LABEL" ] || [ "$VERIFY_LABEL" = "$RUNNER_LABEL" ]; }; then
+            echo "::error::a scoped build needs verify-runner-label, a runner other than runner-label"
+            exit 1
+          fi
+
       # The same checks as the build job's: this job fetches the script again, and must fetch it
       # only from a ref the checks pass, whatever became of the build job.
       - name: Check the review ref is a full commit sha
@@ -432,8 +470,10 @@ jobs:
           BUILD_RUN_ATTEMPT: ${{ needs.build.outputs.attempt }}
           CHECKOUT: ${{ github.workspace }}/work
           REDLINE_CI_REPO: ${{ inputs.ci-repo }}
-          FIX_ENV_FILE: ${{ inputs.env-file }}
-          FIX_PROMPT_FILE: ${{ inputs.prompt-file }}
+          # A scoped build's verify reads no host file and runs no command.
+          FIX_ENV_FILE: ${{ !inputs.scoped && inputs.env-file || '' }}
+          FIX_PROMPT_FILE: ${{ !inputs.scoped && inputs.prompt-file || '' }}
+          BUILD_VERIFY_NO_CODE: ${{ inputs.scoped && '1' || '0' }}
           # This job's own output, never the build job's: a workspace the two share, with the build
           # job's directory left behind, uploads nothing this job did not verify.
           FIX_OUT: ${{ github.workspace }}/verify-out-${{ github.run_id }}-${{ github.run_attempt }}
@@ -443,6 +483,7 @@ jobs:
       # build.json goes up whatever the outcome; the ops tick reads it to know why there is no bundle.
       # Only this job's output: a verify that never started leaves nothing here to upload.
       - name: Upload the build
+        id: upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -458,3 +499,24 @@ jobs:
           OUT: verify-out-${{ github.run_id }}-${{ github.run_attempt }}
           CANDIDATE: candidate-${{ github.run_id }}-${{ github.run_attempt }}
         run: rm -rf work .redline "$OUT" "$CANDIDATE"
+
+  # The digest of what verify uploaded, in a job name: the jobs list carries it, and no other job of
+  # the run can set it. The build job's account could upload an artifact of the same name, so the
+  # ops tick takes the redline-build artifact only when its digest is the one this job names.
+  seal:
+    needs: verify
+    if: ${{ !cancelled() && needs.verify.outputs.digest != '' }}
+    name: redline-build sha256:${{ needs.verify.outputs.digest }}
+    runs-on: [self-hosted, "${{ inputs.verify-runner-label || inputs.runner-label }}"]
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Name the verified digest
+        env:
+          DIGEST: ${{ needs.verify.outputs.digest }}
+        run: |
+          if ! [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::the verify job's artifact digest is not 64 hex characters"
+            exit 1
+          fi
+          echo "redline-build sha256:${DIGEST}"

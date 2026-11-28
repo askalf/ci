@@ -5,7 +5,7 @@
 
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync, readdirSync, chmodSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { createServer } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ import { creditHits } from './public-text.mjs';
 import {
   TOOLS, TICKET, INPUT_LIMITS, SHOWN, BUILD_VERSION, BUILD_SUBJECT_BANNED, ticketText, inputProblem, ticketQuery, taskBrief, buildSubject, summaryAsDescription,
   buildRecord, buildProblem, saveBuild, exitCode, runBuild, NO_RUN_ACCOUNT, descriptionCreditProblem, readCandidate, CANDIDATE_REPLAY,
-  scopedKeyProblem, SCOPED_KEY_NAMES, startProblem,
+  scopedFileProblem, SCOPED_KEY_NAMES, startProblem, SCOPED_NEEDS_NO_CODE_VERIFY, SCOPED_NEEDS_SCOPED_FILE, NO_CODE_NOTE,
 } from './build.mjs';
 import { fetchCandidate, CANDIDATE_ARTIFACT, CANDIDATE_FILES } from './candidate.mjs';
 import {
@@ -436,24 +436,39 @@ if (!gitOk) {
     check('a tree that declares no test script is fixed in the verify job with tests: null, which says no suite ran there', !existsSync(join(repo.dir, 'package.json')) && v.record.tests === null && built.record.tests === null);
     rmSync(out2, { recursive: true, force: true });
     rmSync(c.dir, { recursive: true, force: true });
-    // What a scoped build key's env file is (scopedKeyProblem) and what it lets start (startProblem).
+    // What a scoped build key's env file is, from its bytes (scopedFileProblem), and what it lets
+    // start (startProblem).
     {
-      const k = 'dk_test_0123456789';
-      check('scoped key: a file that does not say BUILD_SCOPED_KEY leaves the run account rule', scopedKeyProblem({ DARIO_API_KEY: k }) === '' && scopedKeyProblem({ BUILD_SCOPED_KEY: ' ', DARIO_API_KEY: k }) === '');
-      check('scoped key: the flag and the key are a scoped key\'s file', scopedKeyProblem({ BUILD_SCOPED_KEY: '1', DARIO_API_KEY: k }) === null);
-      check('scoped key: dario\'s address, the effort and the model may sit beside it', scopedKeyProblem({ BUILD_SCOPED_KEY: '1', DARIO_API_KEY: k, DARIO_URL: 'http://127.0.0.1:3456', FIX_EFFORT: 'high', FIX_MODEL: 'm' }) === null);
-      check('scoped key: the names allowed are those five', SCOPED_KEY_NAMES.join() === 'BUILD_SCOPED_KEY,DARIO_API_KEY,DARIO_URL,FIX_EFFORT,FIX_MODEL' && Object.isFrozen(SCOPED_KEY_NAMES));
-      check('scoped key: a flag that is not 1 refuses', scopedKeyProblem({ BUILD_SCOPED_KEY: 'yes', DARIO_API_KEY: k }) === 'BUILD_SCOPED_KEY in the env file is not 1');
-      check('scoped key: no key refuses', /holds no DARIO_API_KEY$/.test(scopedKeyProblem({ BUILD_SCOPED_KEY: '1', DARIO_API_KEY: ' ' }) ?? ''));
-      const two = scopedKeyProblem({ BUILD_SCOPED_KEY: '1', DARIO_API_KEY: k, FIX_PROXY: 'http://p:1', FIX_LESSONS_CLIENT_SECRET: 'SECRET_VALUE' }) ?? '';
-      check('scoped key: every other name refuses, named in order, its value never', two.includes('also holds FIX_LESSONS_CLIENT_SECRET, FIX_PROXY,') && !two.includes('SECRET_VALUE') && !two.includes(k));
-      const okInput = { ticket: ULID, base: repo.head, title: TITLE, brief: BRIEF };
-      check('start: a scoped key starts a build with no run account', startProblem({ ...okInput, requireRunAccount: true, runAs: '', scopedKey: null }) === null);
-      check('start: with no scoped key, no run account is still refused', startProblem({ ...okInput, requireRunAccount: true, runAs: '', scopedKey: '' }) === NO_RUN_ACCOUNT
-        && startProblem({ ...okInput, requireRunAccount: true, runAs: '' }) === NO_RUN_ACCOUNT);
-      check('start: a file that is not a scoped key\'s gives its reason', startProblem({ ...okInput, requireRunAccount: true, runAs: '', scopedKey: 'why' }) === 'why');
-      check('start: an input problem comes first, and without requireRunAccount nothing more is asked', /^BUILD_TICKET/.test(startProblem({ ...okInput, ticket: '', requireRunAccount: true, scopedKey: null }) ?? '')
-        && startProblem({ ...okInput, requireRunAccount: false, runAs: '', scopedKey: 'why' }) === null);
+      const K = 'DARIO_API_KEY=dk_test_0123456789';
+      const ok = `BUILD_SCOPED_KEY=1\n${K}\n`;
+      const S = 'dk_old_SENTINEL_0123456789';
+      check('scoped file: no line assigning BUILD_SCOPED_KEY leaves the run account rule, a commented one included', scopedFileProblem(`${K}\nFIX_RUN_AS=r\n`) === '' && scopedFileProblem(`# BUILD_SCOPED_KEY=1\n${K}\n`) === '');
+      check('scoped file: the flag and the key, blank lines and CRLF around them, a quoted flag', scopedFileProblem(`\n${ok}\n`) === null && scopedFileProblem(`BUILD_SCOPED_KEY="1"\r\n${K}\r\n`) === null);
+      check('scoped file: dario\'s address, the effort and the model may sit beside it', scopedFileProblem(`${ok}DARIO_URL=http://127.0.0.1:3456\nFIX_EFFORT=high\nFIX_MODEL=m\n`) === null);
+      check('scoped file: the names allowed are those five', SCOPED_KEY_NAMES.join() === 'BUILD_SCOPED_KEY,DARIO_API_KEY,DARIO_URL,FIX_EFFORT,FIX_MODEL' && Object.isFrozen(SCOPED_KEY_NAMES));
+      check('scoped file: a flag that is not 1 refuses, a blank one too', scopedFileProblem(`BUILD_SCOPED_KEY=yes\n${K}\n`) === 'BUILD_SCOPED_KEY in the env file is not 1' && scopedFileProblem(`BUILD_SCOPED_KEY=\n${K}\n`) === 'BUILD_SCOPED_KEY in the env file is not 1');
+      check('scoped file: a blank flag beside a run account claims the mode and refuses', /also holds FIX_RUN_AS/.test(scopedFileProblem(`BUILD_SCOPED_KEY=\n${K}\nFIX_RUN_AS=redline-run\n`) ?? ''));
+      check('scoped file: no key, or a blank one, refuses', /holds no DARIO_API_KEY$/.test(scopedFileProblem('BUILD_SCOPED_KEY=1\n') ?? '') && /holds no DARIO_API_KEY$/.test(scopedFileProblem('BUILD_SCOPED_KEY=1\nDARIO_API_KEY= \n') ?? ''));
+      const twice = scopedFileProblem(`${ok}DARIO_API_KEY=${S}\n`) ?? '';
+      check('scoped file: a second key left on a line of its own refuses, naming the lines, never a value', twice === 'the env file claims BUILD_SCOPED_KEY but assigns DARIO_API_KEY twice (lines 2 and 3), so the one not used would still be readable' && !twice.includes(S));
+      const commented = scopedFileProblem(`${ok}# DARIO_API_KEY=${S}\n`) ?? '';
+      check('scoped file: an old key commented out refuses, by its line', /line 3 is a comment or not NAME=value/.test(commented) && !commented.includes(S));
+      const stray = scopedFileProblem(`${ok}${S}\n`) ?? '';
+      check('scoped file: a line that is no assignment refuses, by its line', /line 3 is a comment or not NAME=value/.test(stray) && !stray.includes(S));
+      const other = scopedFileProblem(`${ok}FIX_LESSONS_CLIENT_SECRET=SECRET_VALUE\n`) ?? '';
+      check('scoped file: another name refuses, named, its value never', other.includes('also holds FIX_LESSONS_CLIENT_SECRET,') && !other.includes('SECRET_VALUE') && !other.includes('dk_test'));
+      check('scoped file: a name that is not one is not repeated', /also holds a name that is not one \(line 3\)/.test(scopedFileProblem(`${ok}bad name=${S}\n`) ?? ''));
+      const okInput = { ticket: ULID, base: repo.head, title: TITLE, brief: BRIEF, requireRunAccount: true, runAs: '' };
+      check('start: a scoped key\'s file and the caller\'s word start a build with no run account', startProblem({ ...okInput, scopedKey: null, scopedMode: true }) === null);
+      check('start: a scoped key\'s file without the caller\'s word is refused', startProblem({ ...okInput, scopedKey: null }) === SCOPED_NEEDS_NO_CODE_VERIFY);
+      check('start: a verify run never takes a scoped key\'s file, the caller\'s word or not', startProblem({ ...okInput, scopedKey: null, scopedMode: true, verifying: true }) === SCOPED_NEEDS_NO_CODE_VERIFY
+        && startProblem({ ...okInput, scopedKey: null, scopedMode: true, replay: { tree: 'x' } }) === SCOPED_NEEDS_NO_CODE_VERIFY);
+      check('start: the caller\'s word with a file that is not a scoped key\'s is refused', startProblem({ ...okInput, scopedKey: '', scopedMode: true }) === SCOPED_NEEDS_SCOPED_FILE
+        && startProblem({ ...okInput, scopedMode: true, runAs: 'redline-run' }) === SCOPED_NEEDS_SCOPED_FILE);
+      check('start: neither, and no run account, is refused as before', startProblem({ ...okInput, scopedKey: '' }) === NO_RUN_ACCOUNT && startProblem(okInput) === NO_RUN_ACCOUNT);
+      check('start: a file that claims the mode and is not a scoped key\'s gives its reason', startProblem({ ...okInput, scopedKey: 'why', scopedMode: true }) === 'why');
+      check('start: an input problem comes first, and without requireRunAccount nothing more is asked', /^BUILD_TICKET/.test(startProblem({ ...okInput, ticket: '', scopedKey: null, scopedMode: true }) ?? '')
+        && startProblem({ ...okInput, requireRunAccount: false, scopedKey: 'why' }) === null);
     }
     // A verify runner whose env file names no run account, or a value that is no user name (a key
     // pasted into the wrong line): refused before the candidate is read, so its bundle is never
@@ -484,6 +499,36 @@ if (!gitOk) {
         && v2.git(['status', '--porcelain']) === '' && !written.includes(SENTINEL) && !`${x.stdout}${x.stderr}`.includes(SENTINEL), `${x.status} ${rec.notes} ${x.stderr}`);
       rmSync(cliDir, { recursive: true, force: true });
       rmSync(v2.dir, { recursive: true, force: true });
+    }
+    // A scoped build's verify through the CLI: no env file, no prompt, no command. The candidate is
+    // committed again with git alone, its record says tests: null and its notes say why.
+    {
+      const v3 = fresh();
+      const cliDir = mkdtempSync(join(tmpdir(), 'redline-build-verify-nocode-'));
+      const outDir = join(cliDir, 'verify-out');
+      mkdirSync(outDir);
+      const cli = fileURLToPath(new URL('./build.mjs', import.meta.url));
+      const base = {
+        PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT ?? '', FIX_OUT: outDir, BUILD_VERIFY_NO_CODE: '1',
+        REPO: 'askalf/r', CHECKOUT: v3.dir, BUILD_TICKET: ULID, BUILD_BASE: repo.head, BUILD_TITLE: TITLE, BUILD_BRIEF: BRIEF,
+        GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1', BUILD_CANDIDATE: w.out, BUILD_RUN_ATTEMPT: '1',
+      };
+      const x = spawnSync(process.execPath, [cli], { encoding: 'utf8', env: base });
+      const rec = existsSync(join(outDir, 'build.json')) ? JSON.parse(readFileSync(join(outDir, 'build.json'), 'utf8')) : {};
+      check('a scoped build\'s verify, with no env file and no prompt: fixed, the same tree, tests null, the notes say why, exit 0',
+        x.status === 0 && rec.outcome === 'fixed' && rec.tests === null && String(rec.notes ?? '').endsWith(NO_CODE_NOTE) && buildProblem(rec) === null
+        && existsSync(join(outDir, 'build.bundle')) && v3.git(['rev-parse', `${rec.new_head}^{tree}`]) === sh(repo.dir, ['rev-parse', `${built.record.new_head}^{tree}`])
+        && readFileSync(join(outDir, 'notes.md'), 'utf8') === `${rec.notes}\n`, `${x.status} ${rec.outcome} ${rec.notes} ${x.stderr}`);
+      const envFile = join(cliDir, 'fix.env');
+      writeFileSync(envFile, 'DARIO_API_KEY=dk_test_0123456789\n');
+      const withFile = spawnSync(process.execPath, [cli], { encoding: 'utf8', env: { ...base, FIX_ENV_FILE: envFile } });
+      check('a verify that runs no code will not start with an env file named: exit 2, a setup error that names it', withFile.status === 2
+        && withFile.stderr.includes('::error::FIX_ENV_FILE is set, but a verify that runs no code reads no host file') && !withFile.stderr.includes('dk_test'));
+      const { BUILD_CANDIDATE: _candidate, ...noCandidate } = base;
+      const noCand = spawnSync(process.execPath, [cli], { encoding: 'utf8', env: noCandidate });
+      check('a verify that runs no code needs the candidate: exit 2 without one', noCand.status === 2 && noCand.stderr.includes('::error::BUILD_CANDIDATE is not set'));
+      rmSync(cliDir, { recursive: true, force: true });
+      rmSync(v3.dir, { recursive: true, force: true });
     }
     // What is not this run's, or not one commit on the base, is not verified.
     // A re-run of the verify job alone runs in a later attempt and reads the build job's own one.
@@ -932,6 +977,44 @@ if (!gitOk) {
       done(w, repo);
     }
     {
+      // A scoped build's verify runs no command: the suite that ran in the build job, and runs in an
+      // ordinary verify of the same candidate, never runs in it, and the candidate is still
+      // committed again, whole.
+      const mark = join(mkdtempSync(join(tmpdir(), 'redline-build-mark-')), 'ran');
+      const repo = makeRepo({ pkg: { name: 'r', private: true, scripts: { test: 'node test.mjs' } },
+        extra: (dir) => writeFileSync(join(dir, 'test.mjs'), `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(mark)}, 'ran\\n');\n`) });
+      const w = world(repo, { turns: [write, describe, finish()] });
+      w.ctx.run = { id: 7, attempt: 1 };
+      const built = await runBuild(w.ctx);
+      saveBuild(w.out, built.record, built.description, built.replay);
+      const ranInBuild = built.record.outcome === 'fixed' && existsSync(mark);
+      rmSync(mark, { force: true });
+      const want = { repo: 'askalf/r', ticket: ULID, base: repo.head, run: { id: 7, attempt: 1 }, buildAttempt: 1, dryRun: false };
+      const fresh = () => {
+        const dir = mkdtempSync(join(tmpdir(), 'redline-build-verify-'));
+        sh(dir, ['init', '-q']);
+        sh(dir, ['fetch', '-q', repo.dir, repo.head]);
+        sh(dir, ['-c', 'advice.detachedHead=false', 'checkout', '-q', repo.head]);
+        return { dir, git: (args) => { const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : null; } };
+      };
+      const tree = (dir, head) => spawnSync('git', ['rev-parse', `${head}^{tree}`], { cwd: dir, encoding: 'utf8' }).stdout.trim();
+      const noRequest = async () => { throw new Error('no request in a verify'); };
+      const a = fresh();
+      const ra = readCandidate(w.out, want, a.git);
+      const outA = join(a.dir, '..', `redline-build-out-${Math.random().toString(36).slice(2)}`);
+      const nc = 'replay' in ra ? await runBuild({ ...w.ctx, checkout: a.dir, out: outA, replay: ra.replay, noGate: true, fetch: noRequest }) : { record: {} };
+      check('a verify that runs no code: fixed, tests null, the candidate\'s tree committed again, and the suite never ran', ranInBuild && nc.record.outcome === 'fixed'
+        && nc.record.tests === null && !existsSync(mark) && tree(a.dir, nc.record.new_head) === tree(repo.dir, built.record.new_head), `${nc.record.outcome} ${nc.record.notes}`);
+      const b = fresh();
+      const rb = readCandidate(w.out, want, b.git);
+      const outB = join(b.dir, '..', `redline-build-out-${Math.random().toString(36).slice(2)}`);
+      const ordinary = 'replay' in rb ? await runBuild({ ...w.ctx, checkout: b.dir, out: outB, replay: rb.replay, fetch: noRequest }) : { record: {} };
+      check('an ordinary verify of the same candidate runs the suite, so the case above would see it run', ordinary.record.outcome === 'fixed' && ordinary.record.tests?.exit_code === 0 && existsSync(mark),
+        `${ordinary.record.outcome} ${ordinary.record.notes}`);
+      for (const d of [a.dir, b.dir, outA, outB, dirname(mark)]) rmSync(d, { recursive: true, force: true });
+      done(w, repo);
+    }
+    {
       // The description is asked for before the suite runs, so a change sent back for it costs no test run.
       const repo = withTests();
       const w = world(repo, { turns: [write, finish(), describe, finish()] });
@@ -1282,27 +1365,39 @@ console.log('\n  CLI');
       && JSON.stringify(written.run) === '{"id":45405973359,"attempt":2}' && written.base_head === OTHER && written.ticket === ULID && buildProblem(written) === null);
     check('the key is never printed', !/dk_test_0123456789/.test(moved.stdout + moved.stderr));
 
-    // A scoped build key's env file stands in for a run account: the start checks pass on it, so
-    // the next check decides (here a checkout that is not at BUILD_BASE), and the log says the
-    // commands run as this account. A file that says so but holds another secret is refused before
-    // anything runs, naming the name and never a value.
-    writeFileSync(envFile, 'BUILD_SCOPED_KEY=1\nDARIO_API_KEY=dk_test_0123456789\nDARIO_URL=http://127.0.0.1:9\nFIX_EFFORT=high\n');
-    const scoped = run({ ...withPrompt, CHECKOUT: repo.dir, BUILD_BASE: OTHER, GITHUB_RUN_ID: '45405973359', GITHUB_RUN_ATTEMPT: '2' });
+    // A scoped build: the caller's word (BUILD_SCOPED_MODE=1) and a scoped key's env file stand in
+    // for a run account. The start checks pass on them, so the next check decides (here a checkout
+    // that is not at BUILD_BASE), and the log says the commands run as this account.
+    const SCOPED = 'BUILD_SCOPED_KEY=1\nDARIO_API_KEY=dk_test_0123456789\nDARIO_URL=http://127.0.0.1:9\nFIX_EFFORT=high\n';
+    writeFileSync(envFile, SCOPED);
+    const scoped = run({ ...withPrompt, BUILD_SCOPED_MODE: '1', CHECKOUT: repo.dir, BUILD_BASE: OTHER, GITHUB_RUN_ID: '45405973359', GITHUB_RUN_ATTEMPT: '2' });
     const scopedRec = read();
-    check('a scoped build key: past the run account rule, to the next check', scoped.status === 1 && scopedRec.outcome === 'refused' && scopedRec.notes === 'the checkout is not at BUILD_BASE'
-      && scoped.stdout.includes('::notice::no run account: the commands run as this account') && !/dk_test_0123456789/.test(scoped.stdout + scoped.stderr), `${scoped.status} ${scopedRec.notes}`);
-    for (const [label, extra] of [
-      ['the lessons token', 'FIX_LESSONS_CLIENT_SECRET=ls_SENTINEL_9876543210'],
-      ['a blank run account', 'FIX_RUN_AS='],
-      ['a key socket', 'DARIO_SOCKET=/run/dario/key.sock'],
+    check('a scoped build: past the run account rule, to the next check, and the log says so', scoped.status === 1 && scopedRec.outcome === 'refused' && scopedRec.notes === 'the checkout is not at BUILD_BASE'
+      && scoped.stdout.includes('::notice::no run account: a scoped build') && !/dk_test_0123456789/.test(scoped.stdout + scoped.stderr), `${scoped.status} ${scopedRec.notes}`);
+    const at = { ...withPrompt, CHECKOUT: repo.dir, BUILD_BASE: repo.head, GITHUB_RUN_ID: '45405973359', GITHUB_RUN_ATTEMPT: '2' };
+    const untouched = () => sh(repo.dir, ['status', '--porcelain']) === '' && readdirSync(outDir).sort().join() === 'build.json,notes.md';
+    const noMode = run(at);
+    check('a scoped key\'s file without the caller\'s word is refused before anything runs: its verify would run the candidate\'s code', noMode.status === 1 && read().notes === SCOPED_NEEDS_NO_CODE_VERIFY && untouched());
+    writeFileSync(envFile, 'DARIO_API_KEY=dk_test_0123456789\nDARIO_URL=http://127.0.0.1:9\nFIX_RUN_AS=redline-run\n');
+    const noFile = run({ ...at, BUILD_SCOPED_MODE: '1' });
+    check('the caller\'s word with a file that is not a scoped key\'s is refused before anything runs', noFile.status === 1 && read().notes === SCOPED_NEEDS_SCOPED_FILE && untouched());
+    // A file that claims the mode and is not a scoped key's is refused before the host setup, with
+    // a record, whatever else it holds, a blank key included, naming lines and names, never a value.
+    for (const [label, body, re] of [
+      ['also holds the lessons token', `${SCOPED}FIX_LESSONS_CLIENT_SECRET=ls_SENTINEL_9876543210\n`, /also holds FIX_LESSONS_CLIENT_SECRET/],
+      ['also holds a blank run account', `${SCOPED}FIX_RUN_AS=\n`, /also holds FIX_RUN_AS/],
+      ['also holds a key socket', `${SCOPED}DARIO_SOCKET=/run/dario/key.sock\n`, /also holds DARIO_SOCKET/],
+      ['keeps a second key', `${SCOPED}DARIO_API_KEY=dk_old_SENTINEL_0123\n`, /assigns DARIO_API_KEY twice \(lines 2 and 5\)/],
+      ['keeps an old key commented out', `${SCOPED}# DARIO_API_KEY=dk_old_SENTINEL_0123\n`, /line 5 is a comment or not NAME=value/],
+      ['has a blank key', 'BUILD_SCOPED_KEY=1\nDARIO_API_KEY=\nDARIO_URL=http://127.0.0.1:9\n', /holds no DARIO_API_KEY$/],
+      ['has a blank flag beside a run account', 'BUILD_SCOPED_KEY=\nDARIO_API_KEY=dk_test_0123456789\nFIX_RUN_AS=redline-run\n', /also holds FIX_RUN_AS/],
     ]) {
-      writeFileSync(envFile, `BUILD_SCOPED_KEY=1\nDARIO_API_KEY=dk_test_0123456789\nDARIO_URL=http://127.0.0.1:9\n${extra}\n`);
-      const x = run({ ...withPrompt, CHECKOUT: repo.dir, BUILD_BASE: repo.head, GITHUB_RUN_ID: '45405973359', GITHUB_RUN_ATTEMPT: '2' });
-      const rec = read();
-      const name = extra.split('=')[0];
-      check(`a scoped key's file that also holds ${label}: refused before anything runs, the reason names ${name}`, x.status === 1 && rec.outcome === 'refused'
-        && rec.notes.includes(`also holds ${name}`) && sh(repo.dir, ['status', '--porcelain']) === '' && readdirSync(outDir).sort().join() === 'build.json,notes.md'
-        && !/SENTINEL|dk_test_0123456789/.test(x.stdout + x.stderr + rec.notes), `${x.status} ${rec.notes}`);
+      writeFileSync(envFile, body);
+      const x = run({ ...at, BUILD_SCOPED_MODE: '1' });
+      const rec = existsSync(join(outDir, 'build.json')) ? read() : {};
+      check(`a scoped key's file that ${label}: a refusal with a record, exit 1, before anything runs`, x.status === 1 && rec.outcome === 'refused'
+        && re.test(String(rec.notes ?? '')) && untouched() && buildProblem(rec) === null && rec.ticket === ULID
+        && !/SENTINEL|dk_test_0123456789/.test(x.stdout + x.stderr + String(rec.notes ?? '')), `${x.status} ${rec.notes} ${x.stderr}`);
     }
 
     // The whole lane through the CLI, against a model on loopback: exit 0 is a fixed build and
@@ -1370,7 +1465,11 @@ console.log('\n  the reusable workflow');
   const input = (name, type, required) => new RegExp(`\\n      ${name}:\\n(?:        .*\\n)*?        required: ${required}\\n(?:        .*\\n)*?        type: ${type}\\n`).test(wf);
   check('runner-label, redline-ref, ticket, base, title and brief are required string inputs', ['runner-label', 'redline-ref', 'ticket', 'base', 'title', 'brief'].every((n) => input(n, 'string', 'true')));
   check('dry_run is an optional boolean, default false', input('dry_run', 'boolean', 'false') && /\n      dry_run:\n(?:        .*\n)*?        default: false\n/.test(wf));
-  check('the inputs are those ten and no other', [...(/\n    inputs:\n((?: {6}.*\n| {8}.*\n|\n)+)/.exec(wf)?.[1] ?? '').matchAll(/^ {6}([\w-]+):$/gm)].map((m) => m[1]).join() === 'runner-label,redline-ref,ci-repo,env-file,prompt-file,ticket,base,title,brief,dry_run');
+  check('the inputs are those twelve and no other', [...(/\n    inputs:\n((?: {6}.*\n| {8}.*\n| {10}.*\n|\n)+)/.exec(wf)?.[1] ?? '').matchAll(/^ {6}([\w-]+):$/gm)].map((m) => m[1]).join()
+    === 'runner-label,scoped,verify-runner-label,redline-ref,ci-repo,env-file,prompt-file,ticket,base,title,brief,dry_run');
+  check('scoped is an optional boolean, default false, and verify-runner-label an optional string, default empty',
+    /\n      scoped:\n(?:        .*\n|          .*\n)*?        required: false\n        default: false\n        type: boolean\n/.test(wf)
+    && /\n      verify-runner-label:\n(?:        .*\n|          .*\n)*?        required: false\n        default: ''\n        type: string\n/.test(wf));
   const def = (text, name) => new RegExp(`\\n      ${name}:\\n(?:        .*\\n)*?        required: false\\n        default: (.*)\\n        type: string\\n`).exec(text)?.[1];
   check('ci-repo and env-file default to the fix workflow\'s own values', def(wf, 'ci-repo') === 'askalf/ci' && def(wf, 'ci-repo') === def(fixWf, 'ci-repo') && def(wf, 'env-file') !== undefined && def(wf, 'env-file') === def(fixWf, 'env-file'));
   check('prompt-file defaults to the fix workflow\'s path with this lane\'s file name', def(wf, 'prompt-file') === def(fixWf, 'prompt-file').replace('fix-prompt.md', 'build-prompt.md') && def(wf, 'prompt-file') !== def(fixWf, 'prompt-file'));
@@ -1378,8 +1477,10 @@ console.log('\n  the reusable workflow');
   const stepsOf = (text) => text.slice(text.indexOf('\n    steps:\n')).split(/\n      - /).slice(1);
   // The two jobs: build, which makes the candidate, and verify, which takes it alone.
   const buildJob = wf.slice(wf.indexOf('\n  build:\n'), wf.indexOf('\n  verify:\n'));
-  const verifyJob = wf.slice(wf.indexOf('\n  verify:\n'));
-  check('the workflow has two jobs, build and then verify', [...wf.slice(wf.indexOf('\njobs:\n')).matchAll(/^ {2}([\w-]+):$/gm)].map((m) => m[1]).join() === 'build,verify' && wf.indexOf('\n  build:\n') < wf.indexOf('\n  verify:\n'));
+  const verifyJob = wf.slice(wf.indexOf('\n  verify:\n'), wf.indexOf('\n  seal:\n'));
+  const sealJob = wf.slice(wf.indexOf('\n  seal:\n'));
+  check('the workflow has three jobs, build, then verify, then seal', [...wf.slice(wf.indexOf('\njobs:\n')).matchAll(/^ {2}([\w-]+):$/gm)].map((m) => m[1]).join() === 'build,verify,seal'
+    && wf.indexOf('\n  build:\n') < wf.indexOf('\n  verify:\n') && wf.indexOf('\n  verify:\n') < wf.indexOf('\n  seal:\n'));
   const steps = stepsOf(buildJob);
   const vSteps = stepsOf(verifyJob);
   const fixSteps = stepsOf(fixWf);
@@ -1414,7 +1515,7 @@ console.log('\n  the reusable workflow');
   check('the base is checked out at the base input, into work/, deep enough for the subjects the brief shows',
     steps[baseAt].includes('ref: ${{ inputs.base }}') && steps[baseAt].includes('path: work\n') && Number(/fetch-depth: (\d+)\n/.exec(steps[baseAt])?.[1]) >= SHOWN.subjects);
   check('every checkout, two in each job, keeps no credentials', (buildJob.match(/persist-credentials: false/g) ?? []).length === 2 && (verifyJob.match(/persist-credentials: false/g) ?? []).length === 2);
-  check('no input is interpolated into a run step: everything goes through env', [...steps, ...vSteps].every((s) => !s.includes('run:') || !/\$\{\{/.test(s.slice(s.indexOf('run:')))));
+  check('no input is interpolated into a run step: everything goes through env', [...steps, ...vSteps, ...stepsOf(sealJob)].every((s) => !s.includes('run:') || !/\$\{\{/.test(s.slice(s.indexOf('run:')))));
   const shell = (i) => /run: \|\n((?: {10}.*\n?)+)/.exec(steps[i] ?? '')?.[1].replace(/^ {10}/gm, '') ?? 'exit 0';
   if (!bashOk) {
     console.log('  skip the guards\' shell: no bash here');
@@ -1440,8 +1541,8 @@ console.log('\n  the reusable workflow');
   check('it runs on the caller\'s exec runner label', /runs-on: \[self-hosted, "\$\{\{ inputs\.runner-label \}\}"\]/.test(wf));
   const permBlock = /\npermissions:\n((?: {2}.*\n)+)/.exec(wf)?.[1] ?? '';
   check('the build job\'s token reads contents and nothing else', permBlock === '  contents: read\n' && !/\n    permissions:/.test(buildJob));
-  check('the verify job\'s token also reads the run\'s artifacts, to fetch the candidate, and nothing else',
-    /\n    permissions:\n      contents: read\n      actions: read\n    steps:\n/.test(verifyJob) && (wf.match(/^\s*permissions:/gm) ?? []).length === 2);
+  check('the verify job\'s token also reads the run\'s artifacts, to fetch the candidate, and nothing else, and seal\'s reads nothing',
+    /\n    permissions:\n      contents: read\n      actions: read\n    steps:\n/.test(verifyJob) && /\n    permissions: \{\}\n/.test(sealJob) && (wf.match(/^\s*permissions:/gm) ?? []).length === 3);
   const pins = (text) => [...text.matchAll(/uses: ([^\s]+)/g)].map((m) => m[1]);
   check('every action is pinned by sha, and each job pins what the fix workflow pins', pins(wf).every((p) => /@[0-9a-f]{40}$/.test(p))
     && pins(buildJob).join() === pins(fixWf).join() && pins(verifyJob).join() === pins(fixWf).join());
@@ -1452,6 +1553,7 @@ console.log('\n  the reusable workflow');
   check('the build step runs the fetched script with the contract env', build.includes('run: node .redline/scripts/redline/build.mjs') && build.includes('REPO: ${{ github.repository }}\n') && build.includes('CHECKOUT: ${{ github.workspace }}/work\n')
     && build.includes('BUILD_TICKET: ${{ inputs.ticket }}\n') && build.includes('BUILD_BASE: ${{ inputs.base }}\n') && build.includes('BUILD_TITLE: ${{ inputs.title }}\n') && build.includes('BUILD_BRIEF: ${{ inputs.brief }}\n')
     && build.includes(`FIX_OUT: \${{ github.workspace }}/${OUT}\n`) && build.includes('REDLINE_CI_REPO: ${{ inputs.ci-repo }}\n') && build.includes("DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}\n"));
+  check('the build step carries the caller\'s word on a scoped build, for build.mjs to hold to the env file', build.includes("BUILD_SCOPED_MODE: ${{ inputs.scoped && '1' || '0' }}\n"));
   check('it reads the fix lane\'s env file and its own prompt file under the fix lane\'s variable names',
     build.includes('FIX_ENV_FILE: ${{ inputs.env-file }}\n') && build.includes('FIX_PROMPT_FILE: ${{ inputs.prompt-file }}\n') && !/\/etc\/askalf/.test(wf.replace(/^        default: .*$/gm, '')));
   check('the repository\'s visibility comes from GitHub\'s own event, not from an input', build.includes('REPO_PRIVATE: ${{ github.event.repository.private }}\n'));
@@ -1488,15 +1590,25 @@ console.log('\n  the reusable workflow');
   // The verify job: the same checks, its own checkout of the base, the candidate fetched by the
   // token alone, build.mjs with BUILD_CANDIDATE, and the redline-build artifact the ops tick reads.
   const vAt = (name) => at(name, vSteps);
-  check('the verify job needs the build job and runs whatever it ended with, but not when the run was cancelled',
-    /\n  verify:\n    needs: build\n    if: \$\{\{ !cancelled\(\) \}\}\n    runs-on: \[self-hosted, "\$\{\{ inputs\.runner-label \}\}"\]\n/.test(verifyJob));
-  check('its first steps are the build job\'s four checks and its script fetch, line for line',
+  check('the verify job needs the build job and runs whatever it ended with, but not when the run was cancelled, on verify-runner-label or else runner-label',
+    /\n  verify:\n    needs: build\n    if: \$\{\{ !cancelled\(\) \}\}\n(?:    #.*\n)*    runs-on: \[self-hosted, "\$\{\{ inputs\.verify-runner-label \|\| inputs\.runner-label \}\}"\]\n/.test(verifyJob));
+  check('the verify job gives the digest of what it uploaded as its output', /\n    outputs:\n      digest: \$\{\{ steps\.upload\.outputs\.artifact-digest \}\}\n/.test(verifyJob));
+  check('its first step refuses a scoped build whose verify has no runner of its own', vAt('Check a scoped build\'s verify has a runner of its own') === 0);
+  check('then the build job\'s four checks and its script fetch, line for line',
     ['Check the review ref is a full commit sha', 'Check the ticket and the base', 'Check the review ref is on main of ci-repo', 'Check the base is on the default branch', 'Fetch the build script from ci-repo']
-      .every((name, i) => vAt(name) === i && own(vSteps[i]) === own(steps[at(name)])));
+      .every((name, i) => vAt(name) === i + 1 && own(vSteps[i + 1]) === own(steps[at(name)])));
   check('then its own checkout of the base, its check, node, the candidate fetch, the verify, the upload and the cleanup, in that order',
-    vAt('Check out the base to verify on') === 5 && vAt('Check the checkout is at the base') === 6 && vSteps[7]?.startsWith('uses: actions/setup-node@') && vAt('Fetch the candidate') === 8
-    && vAt('Verify') === 9 && vAt('Upload the build') === 10 && vAt('Remove the checkouts') === 11 && vSteps.length === 12);
-  check('its checkout of the base is the build job\'s', own(vSteps[5]).replace('Check out the base to verify on', 'Check out the base to build on') === own(steps[baseAt]).replace(/^ {6}# .*\n/gm, ''));
+    vAt('Check out the base to verify on') === 6 && vAt('Check the checkout is at the base') === 7 && vSteps[8]?.startsWith('uses: actions/setup-node@') && vAt('Fetch the candidate') === 9
+    && vAt('Verify') === 10 && vAt('Upload the build') === 11 && vAt('Remove the checkouts') === 12 && vSteps.length === 13);
+  check('its checkout of the base is the build job\'s', own(vSteps[6]).replace('Check out the base to verify on', 'Check out the base to build on') === own(steps[baseAt]).replace(/^ {6}# .*\n/gm, ''));
+  if (bashOk) {
+    const label = /run: \|\n((?: {10}.*\n?)+)/.exec(vSteps[0] ?? '')?.[1].replace(/^ {10}/gm, '') ?? 'exit 0';
+    const runs = (SCOPED, RUNNER_LABEL, VERIFY_LABEL) => spawnSync('bash', ['-e', '-c', label], { env: { ...process.env, SCOPED, RUNNER_LABEL, VERIFY_LABEL }, encoding: 'utf8' }).status;
+    check('the runner check: a scoped build needs a verify label of its own, other than runner-label; an ordinary build needs none',
+      runs('true', 'r-buildlane', 'r-buildlane-verify') === 0 && runs('true', 'r-buildlane', '') !== 0 && runs('true', 'r-buildlane', 'r-buildlane') !== 0
+      && runs('false', 'r-exec', '') === 0 && runs('false', 'r-exec', 'r-exec') === 0
+      && vSteps[0].includes('SCOPED: ${{ inputs.scoped }}\n') && vSteps[0].includes('RUNNER_LABEL: ${{ inputs.runner-label }}\n') && vSteps[0].includes('VERIFY_LABEL: ${{ inputs.verify-runner-label }}\n'));
+  }
   const CANDIDATE = 'candidate-${{ github.run_id }}-${{ github.run_attempt }}';
   const fetchCand = vSteps[vAt('Fetch the candidate')] ?? '';
   check('the candidate is fetched by candidate.mjs with the job token, into this run\'s own directory',
@@ -1506,14 +1618,31 @@ console.log('\n  the reusable workflow');
     /\n    outputs:\n      attempt: \$\{\{ github\.run_attempt \}\}\n      candidate: \$\{\{ steps\.candidate\.outputs\.artifact-id \}\}\n/.test(buildJob) && /\n        id: candidate\n        if: always\(\)\n        uses: actions\/upload-artifact@/.test(steps[uploadAt] ?? ''));
   const verifyStep = vSteps[vAt('Verify')] ?? '';
   const envOf = (step) => [...step.matchAll(/^ {10}([A-Z_]+): (.*)$/gm)].map((m) => `${m[1]}=${m[2]}`);
+  const modeEnv = /^(FIX_(ENV|PROMPT)_FILE|BUILD_(SCOPED_MODE|VERIFY_NO_CODE))=/;
   check('the verify step runs build.mjs with the build step\'s env and the candidate, and holds no token',
-    verifyStep.includes('run: node .redline/scripts/redline/build.mjs') && JSON.stringify(envOf(verifyStep).filter((e) => !/^(BUILD_(CANDIDATE|RUN_ATTEMPT)|FIX_OUT)=/.test(e))) === JSON.stringify(envOf(build).filter((e) => !e.startsWith('FIX_OUT=')))
+    verifyStep.includes('run: node .redline/scripts/redline/build.mjs') && JSON.stringify(envOf(verifyStep).filter((e) => !/^(BUILD_(CANDIDATE|RUN_ATTEMPT)|FIX_OUT)=/.test(e) && !modeEnv.test(e)))
+      === JSON.stringify(envOf(build).filter((e) => !e.startsWith('FIX_OUT=') && !modeEnv.test(e)))
     && verifyStep.includes('BUILD_RUN_ATTEMPT: ${{ needs.build.outputs.attempt }}\n')
     && verifyStep.includes(`BUILD_CANDIDATE: \${{ github.workspace }}/${CANDIDATE}\n`) && !/github\.token|GH_READ_TOKEN|secrets\./.test(verifyStep) && (verifyJob.match(/github\.token/g) ?? []).length === 3);
+  check('a scoped build\'s verify reads no env file and no prompt and runs no code; an ordinary one reads the build step\'s',
+    verifyStep.includes("FIX_ENV_FILE: ${{ !inputs.scoped && inputs.env-file || '' }}\n") && verifyStep.includes("FIX_PROMPT_FILE: ${{ !inputs.scoped && inputs.prompt-file || '' }}\n")
+    && verifyStep.includes("BUILD_VERIFY_NO_CODE: ${{ inputs.scoped && '1' || '0' }}\n") && !verifyStep.includes('BUILD_SCOPED_MODE'));
   const vUpload = vSteps[vAt('Upload the build')] ?? '';
   check('the verify job uploads redline-build, the artifact the ops tick reads, whatever the outcome, as the build job uploads its candidate',
-    own(vUpload).replace(/^ {6}# .*\n/gm, '') === own(upload).replace('Upload the candidate', 'Upload the build').replace('        id: candidate\n', '').replace('name: redline-build-candidate', 'name: redline-build').replace(`path: ${OUT}`, `path: ${VOUT}`).replace(/^ {6}# .*\n/gm, '')
-    && (wf.match(/name: redline-build\n/g) ?? []).length === 1);
+    own(vUpload).replace(/^ {6}# .*\n/gm, '').replace('        id: upload\n', '') === own(upload).replace('Upload the candidate', 'Upload the build').replace('        id: candidate\n', '').replace('name: redline-build-candidate', 'name: redline-build').replace(`path: ${OUT}`, `path: ${VOUT}`).replace(/^ {6}# .*\n/gm, '')
+    && (wf.match(/name: redline-build\n/g) ?? []).length === 1 && vUpload.includes('        id: upload\n'));
+  // The seal job: its name is the digest of what verify uploaded, which no other job can set.
+  check('seal needs verify, runs unless cancelled or verify uploaded nothing, on verify\'s runner, with no token, briefly',
+    /\n  seal:\n    needs: verify\n    if: \$\{\{ !cancelled\(\) && needs\.verify\.outputs\.digest != '' \}\}\n    name: redline-build sha256:\$\{\{ needs\.verify\.outputs\.digest \}\}\n    runs-on: \[self-hosted, "\$\{\{ inputs\.verify-runner-label \|\| inputs\.runner-label \}\}"\]\n    timeout-minutes: 5\n    permissions: \{\}\n/.test(sealJob)
+    && !/uses: /.test(sealJob) && stepsOf(sealJob).length === 1);
+  if (bashOk) {
+    const sealShell = /run: \|\n((?: {10}.*\n?)+)/.exec(stepsOf(sealJob)[0] ?? '')?.[1].replace(/^ {10}/gm, '') ?? 'exit 1';
+    const seal = (DIGEST) => spawnSync('bash', ['-e', '-c', sealShell], { env: { ...process.env, DIGEST }, encoding: 'utf8' });
+    const good = seal('a'.repeat(64));
+    check('seal\'s step passes 64 hex characters and says the digest; anything else fails it',
+      good.status === 0 && good.stdout.trim() === `redline-build sha256:${'a'.repeat(64)}` && seal('').status !== 0 && seal('A'.repeat(64)).status !== 0
+      && seal(`${'a'.repeat(64)}\nx`).status !== 0 && seal(`sha256:${'a'.repeat(64)}`).status !== 0 && stepsOf(sealJob)[0].includes('DIGEST: ${{ needs.verify.outputs.digest }}\n'));
+  }
   check('its cleanup removes the checkout, the script, this job\'s output and the candidate', /run: rm -rf work \.redline "\$OUT" "\$CANDIDATE"\s*$/.test(own(vSteps[vAt('Remove the checkouts')] ?? '')) && (vSteps[vAt('Remove the checkouts')] ?? '').includes(`CANDIDATE: ${CANDIDATE}\n`)
     && (vSteps[vAt('Remove the checkouts')] ?? '').includes(`OUT: ${VOUT}\n`));
   check('the verify job writes, uploads and removes an output directory of its own, never the build job\'s', VOUT !== OUT

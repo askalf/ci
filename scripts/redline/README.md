@@ -400,8 +400,18 @@ commit as askalf. What differs:
   as the account that reads it, so the most a ticket's text can do is spend that key up to its cap.
   The file may hold `BUILD_SCOPED_KEY`, `DARIO_API_KEY`, `DARIO_URL`, `FIX_EFFORT` and `FIX_MODEL`
   and nothing else: any other name (the lessons token, a key socket, a proxy, a run account)
-  refuses the build, naming it. The caller passes the file as `env-file`, and its runner is one
-  whose account reads no other key file.
+  refuses the build, naming it, and so do a comment line and a name assigned twice, since the
+  commands can read the file's every byte. The caller passes `scoped: true`, the file as
+  `env-file` and a `verify-runner-label` of another runner; the build's runner is one whose
+  account reads no other key file. The two sides must agree: a scoped key's file without
+  `scoped: true`, or `scoped: true` without one, is refused.
+- A scoped build's verify job runs none of the candidate's code: on its own runner, with no env
+  file and no prompt (`BUILD_VERIFY_NO_CODE=1`), it commits the candidate's tree again with git
+  alone and runs no install, no build script and no suite (`workCheckout` throws on any command).
+  Its record says `tests: null` and its notes say why: the pull request's own CI runs the suite.
+- After verify, a job named `redline-build sha256:<digest>` carries the digest of the artifact
+  verify uploaded. The build job's account could upload an artifact of the same name, so the ops
+  tick reads the `redline-build` artifact only when its digest is the one that job names.
 - The base must be a commit of the calling repository's default branch: the workflow compares the
   two through GitHub's API before anything is fetched, so a sha only another branch holds fails.
 - `fix_describe` writes the new pull request's description and is required: a `finish_fix` on a

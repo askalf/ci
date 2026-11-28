@@ -13,14 +13,20 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
-- A build can run with a scoped key where no run account can be had. The build lane refused every
+- A build can run as a scoped one where no run account can be had. The build lane refused every
   run whose env file named no `FIX_RUN_AS`, and a runner sandboxed with no `sudo` can never switch
   to one. Such a host now gives builds an env file of their own that says `BUILD_SCOPED_KEY=1` and
-  holds a dario key made for builds alone, capped by the day and limited to their model. The
-  commands run as the account that reads it, so a ticket's text can spend that key up to its cap
-  and nothing more. A file that says so but holds any other name (the lessons token, a key socket,
-  a proxy, a run account) is refused before the checkout is touched, and the reason names it,
-  never a value. With no run account and no such file a build is refused as before.
+  holds a dario key made for builds alone, capped by the day and limited to their model, and the
+  caller passes `scoped: true` with a `verify-runner-label` of another runner. The build job's
+  commands run as the account that reads that file. The verify job, on its own runner, reads no env
+  file and runs none of the candidate's code: it commits the candidate's tree again with git alone,
+  says `tests: null` and leaves the suite to the pull request's CI. A last job is named after the
+  digest of the artifact verify uploaded, so the ops tick can tell it from one the build job's
+  account uploaded under the same name. The env file is checked as bytes, not as parsed settings:
+  a comment, a line that is no assignment, a name assigned twice or any name but the five a scoped
+  file may hold refuses the build with a record, naming lines and names, never a value. A scoped
+  key's file without `scoped: true`, or `scoped: true` without one, is refused. With neither, a
+  build is refused as before.
 - A post GitHub refuses now says why. The reason of a refused review is in the `errors` list of
   GitHub's answer (a 422's `message` is only "Unprocessable Entity"), and the post step logged the
   status and the message alone, so a second reviewer whose token belonged to the pull request's

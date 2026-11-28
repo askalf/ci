@@ -1613,10 +1613,16 @@ async function answerReview(ctx) {
  *                    checkout as the model's edits were, the test gate decides once with no turn
  *                    to answer it, and the commit is made as a build's is; the tree it commits must
  *                    be the candidate's. No model is called and nothing is installed here.
+ *   noGate           with replay: no command runs at all, the test gate included (exec throws
+ *                    NO_GATE_COMMAND), so the candidate's tree is committed again with git alone
+ *                    and its tests are null. For a verify job that must run none of its code.
  * Returns { record, description, replay }: replay, for a fixed result, is what a verify run needs
  * besides the change (the summary, and whether the model ran the build script). Throws
  * only on a broken model response or a git failure; the CLI turns that into a refused record.
  */
+/** Why a run that may run no command (job.noGate) stopped: something asked to run one. */
+export const NO_GATE_COMMAND = 'a verify that runs no code was asked to run a command';
+
 export async function workCheckout(ctx, job) {
   const { checkout: root, out } = ctx;
   const { start, started, words } = job;
@@ -1699,7 +1705,10 @@ export async function workCheckout(ctx, job) {
   const shutOut = () => { for (const d of [root, home]) acl(['-m', `u:${runAs}:---`, d]); };
   const letIn = () => { for (const d of [root, home]) acl(['-m', `u:${runAs}:rwx`, d]); };
   // Every command the checkout supplies goes through here.
-  const exec = (argv, seconds, extraEnv = {}) => { const r = run(root, { ...cenv, ...extraEnv }, argv, seconds, runAs); settle(); return r; };
+  const exec = (argv, seconds, extraEnv = {}) => {
+    if (job.noGate) throw new Error(NO_GATE_COMMAND);
+    const r = run(root, { ...cenv, ...extraEnv }, argv, seconds, runAs); settle(); return r;
+  };
   try {
     if (git(root, genv, ['rev-parse', 'HEAD'], { allowFail: true }) !== start) return refuse(words.notAtStart);
     if (changedPaths(root, genv).length) return refuse('the checkout is not clean');
@@ -1735,7 +1744,7 @@ export async function workCheckout(ctx, job) {
       if (!runCan('-w', root)) return refuse('the run account cannot write the checkout (check that every directory above it is searchable)');
       if (runCan('-w', join(root, '.git'))) return refuse('the run account can write the checkout\'s .git');
       armed = true;
-    } else {
+    } else if (!job.noGate) {
       ctx.log?.(`::warning::FIX_RUN_AS is not set: the checkout's commands run as this account, which can ${(ctx.guardSockets ?? []).some(Boolean) ? 'spend the model key through dario\'s key socket' : 'read the model key'}`);
     }
 
@@ -1745,7 +1754,8 @@ export async function workCheckout(ctx, job) {
     try { pkg = rootFiles.includes('package.json') ? JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) : null; } catch { pkg = null; }
     const plan = detectRunner(rootFiles, pkg);
     let installNote = 'no package.json, nothing installed';
-    if (plan.berry) {
+    // `yarn --version` in a yarn 2+ checkout runs the checkout's own yarn: never with noGate.
+    if (plan.berry && !job.noGate) {
       const v = exec(['yarn', '--version'], 60, plan.installEnv);
       plan.install = v.exit === 0 ? berryInstall(v.out) : null;
       if (!plan.install) installNote = `nothing installed: \`yarn --version\` gave no yarn 2+ version (exit ${v.exit}), so no install could skip dependencies' builds`;
@@ -1896,7 +1906,10 @@ export async function workCheckout(ctx, job) {
         }
         workDirs.push(dir, gateHome);
         const env = { ...childEnv(ctx.env ?? process.env, gateHome, ctx.proxy), ...(runAs ? { GIT_CONFIG_GLOBAL: gitTrust } : {}) };
-        const gexec = (argv, seconds, extraEnv = {}) => { const r = run(dir, { ...env, ...extraEnv }, argv, seconds, runAs); settle(); return r; };
+        const gexec = (argv, seconds, extraEnv = {}) => {
+          if (job.noGate) throw new Error(NO_GATE_COMMAND);
+          const r = run(dir, { ...env, ...extraEnv }, argv, seconds, runAs); settle(); return r;
+        };
         // A step with no time left is a failed step: a change is never reported without its tests.
         const step = (stage, argv, cap, extraEnv = {}) => {
           const s = secondsLeft(cap);
@@ -2086,7 +2099,7 @@ export async function workCheckout(ctx, job) {
       }
       if (staged().keep.length) {
         // The tree is the kept paths alone, so it is the same before and after a left-out edit is put back.
-        const t = gateTests(candidate().tree, checked.sub.subject);
+        const t = job.noGate ? null : gateTests(candidate().tree, checked.sub.subject);
         // A change with no test script anywhere has no tests to report, whatever an earlier one had.
         tests = t;
         if (t) {

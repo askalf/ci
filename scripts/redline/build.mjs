@@ -35,9 +35,11 @@
 //     made from a ticket's text.
 //   - The commands run as the run account and never as this one: on a runner (the CLI) a build
 //     whose env file names no FIX_RUN_AS is refused before anything is installed or run
-//     (NO_RUN_ACCOUNT), unless the env file is a scoped build key's (scopedKeyProblem): then they
-//     run as this account, which holds that key and no other secret. The fix lane may run
-//     without one, with a warning.
+//     (NO_RUN_ACCOUNT), unless the build is a scoped one (scopedFileProblem, startProblem): the
+//     caller says so (BUILD_SCOPED_MODE=1) and the env file is a scoped build key's, the only
+//     secret this account can read. Then the commands run as this account, and the verify job runs
+//     none of the candidate's code (BUILD_VERIFY_NO_CODE=1, on a runner of its own). The fix lane
+//     may run without a run account, with a warning.
 //   - fix_describe writes the new pull request's description and is required: a change that comes
 //     without one is sent back once, and after that its summary stands in.
 //   - The commit subject keeps the model's own prefix (`ops:`, `docs:`) and gets no `fix:`. It is
@@ -48,21 +50,24 @@
 // CLI (the workflow's build step):
 //   REPO=owner/name CHECKOUT=<dir> BUILD_TICKET=<ULID> BUILD_BASE=<sha> BUILD_TITLE=<line> \
 //   BUILD_BRIEF=<text> FIX_ENV_FILE=<file> FIX_PROMPT_FILE=<file> FIX_OUT=<dir> [DRY_RUN=1] \
-//   [REPO_PRIVATE=true] node build.mjs
+//   [REPO_PRIVATE=true] [BUILD_SCOPED_MODE=1] node build.mjs
+// A scoped build's verify job reads no env file and no prompt, and runs no command:
+//   BUILD_VERIFY_NO_CODE=1 BUILD_CANDIDATE=<dir> BUILD_RUN_ATTEMPT=<n> REPO=... CHECKOUT=<dir> \
+//   BUILD_TICKET=... BUILD_BASE=... BUILD_TITLE=... BUILD_BRIEF=... FIX_OUT=<dir> node build.mjs
 // FIX_ENV_FILE is the fix lane's env file, with the same settings (fix.mjs); FIX_PROMPT_FILE names
 // this lane's own system prompt, installed on the runner host like the fixer's and read the same
 // way: there is no bundled fallback. A run whose BUILD_ inputs are missing or malformed is
 // refused, with a record that says which. REPO_PRIVATE says the repository is private, so the
 // lessons read may return lessons drawn on private repositories.
 
-import { writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { writeFileSync, mkdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import {
   TOOLS as FIX_TOOLS, LIMITS, OUTCOMES, LESSONS, PROTECTED_ATTR, DESCRIPTION_ATTRIBUTION,
   cleanSubject, cleanNotes, descriptionProblem, fetchLessons, fixEffort, protectedPaths, renderNotes, runAccount, runProblem, toolchainLines,
-  workCheckout, sealResult, hostSetup, runToExit,
+  workCheckout, sealResult, hostSetup, runToExit, runIdentity,
 } from './fix.mjs';
 import { creditHits } from './public-text.mjs';
 
@@ -439,6 +444,9 @@ async function buildTicket(ctx, record) {
     // offline builds`) is never refused once committed.
     tools: TOOLS, subject: buildSubject, refusedMessage: (message) => BUILD_SUBJECT_BANNED.test(message), bundle: 'build.bundle',
     replay: ctx.replay ?? null,
+    // A scoped build's verify: the candidate's tree is committed again with git alone, and no
+    // command of any kind runs (workCheckout refuses one), so its code never runs as this account.
+    noGate: ctx.replay ? ctx.noGate === true : false,
     // fix_describe writes the new pull request's description. There is no current one to start
     // from, so the rules are the text's own: not empty, no attribution, no dashes, its ceiling,
     // and no credit the public-text check refuses.
@@ -486,60 +494,157 @@ export function runAccountProblem(name) {
 export const SCOPED_KEY_NAMES = Object.freeze(['BUILD_SCOPED_KEY', 'DARIO_API_KEY', 'DARIO_URL', 'FIX_EFFORT', 'FIX_MODEL']);
 
 /**
- * Whether the env file is a scoped build key's. '' when it does not say BUILD_SCOPED_KEY (the run
- * account rule applies); null when it says BUILD_SCOPED_KEY=1, holds a DARIO_API_KEY and holds no
- * name outside SCOPED_KEY_NAMES; otherwise why it is not, which refuses the build. Names only are
- * read for the reason, never a value.
+ * Whether the env file, as its bytes are on disk, is a scoped build key's. The commands can read
+ * the whole file, not only what the parser keeps, so this reads the text itself. '' when no line
+ * assigns BUILD_SCOPED_KEY (the run account rule applies); null when every line that is not blank
+ * is NAME=value with a name of SCOPED_KEY_NAMES, no name comes twice, BUILD_SCOPED_KEY is 1 and
+ * DARIO_API_KEY is not blank; otherwise why not, which refuses the build. A line that claims
+ * BUILD_SCOPED_KEY with any value, a blank one included, claims the mode. A comment, a line that
+ * is no assignment, an unknown name and a second assignment are each refused, so no other key (an
+ * old one left on a line of its own or commented out) can sit beside the scoped one. The reason
+ * names lines and names, never a value.
  */
-export function scopedKeyProblem(secrets) {
-  const flag = String(secrets?.BUILD_SCOPED_KEY ?? '').trim();
-  if (!flag) return '';
-  if (flag !== '1') return 'BUILD_SCOPED_KEY in the env file is not 1';
-  const other = Object.keys(secrets).filter((k) => !SCOPED_KEY_NAMES.includes(k)).sort();
-  if (other.length) {
-    return `the env file says BUILD_SCOPED_KEY=1 but also holds ${other.join(', ')}, which a scoped build key's file may not: `
-      + 'the commands would run as the account that reads it';
+export function scopedFileProblem(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const assigned = (line) => { const t = line.trim(); const eq = t.indexOf('='); return eq > 0 && !t.startsWith('#') ? t.slice(0, eq).trim() : null; };
+  if (!lines.some((l) => assigned(l) === 'BUILD_SCOPED_KEY')) return '';
+  const seen = new Map();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const name = assigned(line);
+    if (name === null) return `the env file claims BUILD_SCOPED_KEY but its line ${i + 1} is a comment or not NAME=value, which a scoped build key's file may not hold`;
+    if (!SCOPED_KEY_NAMES.includes(name)) {
+      return `the env file claims BUILD_SCOPED_KEY but also holds ${/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `a name that is not one (line ${i + 1})`}, which a scoped build key's file may not: `
+        + 'the commands would run as the account that reads it';
+    }
+    if (seen.has(name)) return `the env file claims BUILD_SCOPED_KEY but assigns ${name} twice (lines ${seen.get(name)} and ${i + 1}), so the one not used would still be readable`;
+    seen.set(name, i + 1);
   }
-  if (!String(secrets.DARIO_API_KEY ?? '').trim()) return 'the env file says BUILD_SCOPED_KEY=1 but holds no DARIO_API_KEY';
+  const value = (name) => {
+    const t = lines[seen.get(name) - 1].trim();
+    let v = t.slice(t.indexOf('=') + 1).trim();
+    if (v.length >= 2 && (v[0] === '"' || v[0] === "'") && v.at(-1) === v[0]) v = v.slice(1, -1);
+    return v;
+  };
+  if (value('BUILD_SCOPED_KEY') !== '1') return 'BUILD_SCOPED_KEY in the env file is not 1';
+  if (!seen.has('DARIO_API_KEY') || !value('DARIO_API_KEY').trim()) return 'the env file claims BUILD_SCOPED_KEY but holds no DARIO_API_KEY';
   return null;
 }
 
+/** Why a scoped build's verify job is refused when it would run the candidate's code. */
+export const SCOPED_NEEDS_NO_CODE_VERIFY = 'the env file is a scoped build key\'s, so the caller must say the build is a scoped one (scoped: true), which keeps the verify job from running the candidate\'s code';
+/** Why a build the caller calls scoped is refused when the env file is not a scoped key's. */
+export const SCOPED_NEEDS_SCOPED_FILE = 'the caller says the build is a scoped one, but the env file is not a scoped build key\'s (BUILD_SCOPED_KEY=1)';
+
 /**
  * Why a build cannot start, or null: its inputs (inputProblem), then, with requireRunAccount as the
- * CLI sets it, its run account (runAccountProblem), unless the env file is a scoped build key's
- * (ctx.scopedKey, scopedKeyProblem's answer: null is one, a reason refuses, '' or none leaves the
- * run account rule). A build and a verify run both check it before the checkout is touched.
+ * CLI sets it, who runs the commands. ctx.scopedKey is scopedFileProblem's answer for the env file
+ * ('' or none: it claims no scoped key; null: it is a scoped key's; a string: why it is not) and
+ * ctx.scopedMode is the caller's word that the build is a scoped one. The two must agree: a scoped
+ * key's file is used only by a scoped build's build job, never by a verify run that would run
+ * the candidate's code (ctx.verifying, ctx.replay), and a scoped build needs a scoped key's file. With neither,
+ * the run account rule applies (runAccountProblem). A build and a verify run both check it before
+ * the checkout is touched. A scoped build's verify runs no code and does not come here with
+ * requireRunAccount.
  */
 export function startProblem(ctx) {
   const input = inputProblem(ctx);
   if (input || !ctx.requireRunAccount) return input;
-  if (ctx.scopedKey === null) return null;
-  if (ctx.scopedKey) return ctx.scopedKey;
+  const claimed = ctx.scopedKey !== undefined && ctx.scopedKey !== '';
+  if (claimed && ctx.scopedKey !== null) return ctx.scopedKey;
+  if (claimed) return ctx.scopedMode === true && !ctx.replay && !ctx.verifying ? null : SCOPED_NEEDS_NO_CODE_VERIFY;
+  if (ctx.scopedMode === true) return SCOPED_NEEDS_SCOPED_FILE;
   return runAccountProblem(ctx.runAs);
+}
+
+/** What a scoped build's verify adds to a fixed record's notes: no test ran in it. */
+export const NO_CODE_NOTE = 'No test ran in the verify job: a scoped build\'s verify runs none of the candidate\'s code. The pull request\'s own CI runs the suite.';
+
+/**
+ * The fields a run reads, for a scoped build's verify job: no env file, no prompt, no model and no
+ * network, and no command (noGate). A setup error ends the process with 2, as hostSetup's do.
+ */
+export function noCodeHost(env) {
+  const need = (k) => { if (!env[k]) { console.error(`::error::${k} is not set`); process.exit(2); } return env[k]; };
+  for (const k of ['FIX_ENV_FILE', 'FIX_PROMPT_FILE']) {
+    if (env[k]) { console.error(`::error::${k} is set, but a verify that runs no code reads no host file`); process.exit(2); }
+  }
+  need('BUILD_CANDIDATE');
+  const out = resolve(need('FIX_OUT'));
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  return {
+    repo: need('REPO'), checkout: need('CHECKOUT'), out, run: runIdentity(env),
+    darioUrl: '', darioKey: '', model: '', lessons: null, system: '', effort: '',
+    fetch: async () => { throw new Error('a verify that runs no code makes no request'); },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(),
+    dryRun: env.DRY_RUN === '1' || env.DRY_RUN === 'true',
+    runAs: '', proxy: '', guardFiles: [], guardSockets: [],
+    requireRunAccount: false, noGate: true,
+  };
+}
+
+/**
+ * Before the host setup, which ends the process on some settings (a blank key) and clears the
+ * output first: an env file that claims a scoped key and is not one is refused here, with a
+ * record. Returns scopedFileProblem's '' or null when the run may go on to the host setup; a file
+ * that cannot be read is left to it.
+ */
+function scopedEarly(env) {
+  let text;
+  try { text = readFileSync(env.FIX_ENV_FILE ?? '', 'utf8'); } catch { return ''; }
+  const why = scopedFileProblem(text);
+  if (typeof why !== 'string' || why === '') return why;
+  if (!env.FIX_OUT) { console.error('::error::FIX_OUT is not set'); process.exit(2); }
+  const out = resolve(env.FIX_OUT);
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  const record = buildRecord({ repo: env.REPO ?? '', ticket: env.BUILD_TICKET, base: env.BUILD_BASE, model: '', run: runIdentity(env),
+    outcome: 'refused', notes: renderNotes({ outcome: 'refused', reason: why }) });
+  saveBuild(out, record);
+  console.log(`Redline build: refused, ${why}`);
+  process.exit(exitCode(record));
 }
 
 async function main() {
   const env = process.env;
-  const host = hostSetup(env, 'build');
-  const ctx = {
-    repo: host.need('REPO'), checkout: host.need('CHECKOUT'),
-    // Read as they are: a missing or malformed one is a refusal with a record, not a setup error.
-    ticket: env.BUILD_TICKET ?? '', base: env.BUILD_BASE ?? '', title: env.BUILD_TITLE ?? '', brief: env.BUILD_BRIEF ?? '',
-    repoPrivate: env.REPO_PRIVATE === 'true',
-    effort: host.effort,
-    // dario and the lessons service, and nothing else: this lane reads nothing from GitHub.
-    fetch: host.fetchTo([]),
-    ...host.ctx,
-    // The CLI is how a build runs on a runner: there, no run account is a refusal (NO_RUN_ACCOUNT),
-    // unless the env file is a scoped build key's.
-    requireRunAccount: true,
-    scopedKey: scopedKeyProblem(host.secrets),
-  };
-  if (ctx.scopedKey === null) {
-    console.log('::notice::no run account: the commands run as this account, whose env file is a scoped build key\'s (BUILD_SCOPED_KEY=1), its only secret');
+  const noCode = env.BUILD_VERIFY_NO_CODE === '1';
+  let ctx;
+  if (noCode) {
+    ctx = { ...noCodeHost(env),
+      ticket: env.BUILD_TICKET ?? '', base: env.BUILD_BASE ?? '', title: env.BUILD_TITLE ?? '', brief: env.BUILD_BRIEF ?? '',
+      repoPrivate: env.REPO_PRIVATE === 'true' };
+  } else {
+    const scopedKey = scopedEarly(env);
+    const host = hostSetup(env, 'build');
+    ctx = {
+      repo: host.need('REPO'), checkout: host.need('CHECKOUT'),
+      // Read as they are: a missing or malformed one is a refusal with a record, not a setup error.
+      ticket: env.BUILD_TICKET ?? '', base: env.BUILD_BASE ?? '', title: env.BUILD_TITLE ?? '', brief: env.BUILD_BRIEF ?? '',
+      repoPrivate: env.REPO_PRIVATE === 'true',
+      effort: host.effort,
+      // dario and the lessons service, and nothing else: this lane reads nothing from GitHub.
+      fetch: host.fetchTo([]),
+      ...host.ctx,
+      // The CLI is how a build runs on a runner: there, no run account is a refusal (NO_RUN_ACCOUNT),
+      // unless the build is a scoped one and the env file a scoped key's (startProblem).
+      requireRunAccount: true,
+      scopedKey,
+      scopedMode: env.BUILD_SCOPED_MODE === '1',
+    };
+    if (scopedKey === null && ctx.scopedMode && env.BUILD_CANDIDATE === undefined) {
+      console.log('::notice::no run account: a scoped build, whose commands run as this account; its env file is a scoped build key\'s, its only secret');
+    }
   }
+  if (noCode && env.BUILD_CANDIDATE === undefined) { console.error('::error::BUILD_CANDIDATE is not set'); process.exit(2); }
+  const noted = async (c) => {
+    const result = await runBuild(c);
+    if (!noCode || result.record.outcome !== 'fixed') return result;
+    return { ...result, record: { ...result.record, notes: `${result.record.notes}\n\n${NO_CODE_NOTE}` } };
+  };
   const lane = {
-    name: 'build', run: runBuild, exit: exitCode,
+    name: 'build', run: noted, exit: exitCode,
     // replay.json is the candidate's alone: the verify job's own result carries none.
     save: (out, record, description, replay) => saveBuild(out, record, description, ctx.replay ? null : replay),
     record: (fields) => buildRecord({ repo: ctx.repo, ticket: ctx.ticket, base: ctx.base, model: ctx.model, run: ctx.run, ...fields }),
@@ -552,6 +657,8 @@ async function main() {
   if (env.BUILD_CANDIDATE !== undefined) {
     // The attempt the build job ran in, which a verify job re-run alone does not change.
     ctx.buildAttempt = Number(env.BUILD_RUN_ATTEMPT);
+    // A verify run: a scoped key's file is never this run's (startProblem).
+    ctx.verifying = true;
     // The checks a build starts with come before the candidate is read, since reading it fetches
     // its bundle into the checkout (or, for a dry run, writes its diff into the index).
     const why = startProblem(ctx);
