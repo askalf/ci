@@ -251,10 +251,15 @@ node <ci checkout>/scripts/redline/local.mjs read --pr 98 -- ssh <runner host> /
 
 It packs with `pack`'s flags, runs the command after `--` with the pack on its stdin (the words
 are the command's argv: no shell reads them), prints the review as it comes and keeps it. A kept
-read is the output as printed, in a file under `redline-reads/` in the repository's git directory
-(one directory per branch; nothing there is committed), and the commit it judged gets a ref,
+read is the output as printed, in a numbered file under `redline-reads/` in the repository's git
+directory (one directory per branch; nothing there is committed). It is written whole before it
+gets its number, by a hard link, so a pack finds it whole or not at all and two keepers never
+share a number. When the commit it judged is one of the repository, that commit gets a ref,
 `refs/redline/reads/<sha>`, so a squash or a rebase does not leave it to be pruned before the next
-read compares the two trees. `pack` and `read` pass every read kept for the checked-out branch as
+read compares the two trees; a verdict of a commit that is not in the clone is kept without one,
+and the line that says a read was kept says when no ref was written. The branch's directory is
+found once, before the pack, so a checkout that changes while the review runs does not move the
+read to another branch. `pack` and `read` pass every read kept for the checked-out branch as
 an earlier verdict, oldest first and before any `--earlier` file, and say how many on stderr; a
 `--earlier` file that repeats a kept read is passed once. `local.mjs keep <file>` keeps a verdict
 fetched by hand, a CI review's `verdict.json`, as the newest read. `read` exits with the command's

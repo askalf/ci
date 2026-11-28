@@ -2,7 +2,7 @@
 // A throwaway git repository stands in for the workstation's branch; the model is stubbed through
 // ctx.fetch, so nothing leaves the machine.
 
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, realpathSync, linkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -636,10 +636,15 @@ console.log('\n  the reads of a branch, kept between reviews');
   const rowsOf = (...args) => { try { return earlierRows(...args); } catch (e) { return { rows: [], kept: -1, dir: null, refused: e.message }; } };
   const dir = readsDir(rk);
   check('readsDir: in the git directory, under the branch\'s key', dir === join(resolve(rk, '.git'), 'redline-reads', branchKey('feat/keep')));
+  gk('tag', 'feat/keep');
+  check('a tag of the branch\'s name changes git\'s short name for the branch, and not the directory',
+    gk('symbolic-ref', '--short', 'HEAD').trim() === 'heads/feat/keep' && readsDir(rk) === dir);
+  gk('tag', '-d', 'feat/keep');
   check('nothing is kept at first', keptReads(dir).length === 0 && rowsOf(rk).rows.length === 0 && rowsOf(rk).kept === 0);
   const k1 = keepRead(rk, saved(H1), { head: H1 });
-  check('keepRead writes the review as it is, under number 1 and seven characters of the head', k1.file === join(dir, `0001-${H1.slice(0, 7)}.txt`)
+  check('keepRead writes the review as it is, under number 1', k1.file === join(dir, '0001.txt')
     && readFileSync(k1.file, 'utf8') === saved(H1) && k1.count === 1 && k1.head === H1);
+  const text0 = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : null);
   const refOf = (sha) => git(rk, ['rev-parse', '--verify', '-q', `refs/redline/reads/${sha}`], { allowFail: true })?.trim() ?? null;
   check('...and gives the commit it judged a ref', k1.known === true && k1.pinned === true && refOf(H1) === H1);
   check('the line that says a read was kept says why no ref holds its commit, when none does',
@@ -674,8 +679,22 @@ console.log('\n  the reads of a branch, kept between reviews');
   const k2 = keepRead(rk, second, { head: H3 });
   const gate = JSON.stringify({ event: 'REQUEST_CHANGES', head_sha: H3, body: `Gate: one thing.\n\n<!-- redline:head=${H3} -->` });
   const k3 = keepRead(rk, gate, { name: 'verdict.json' });
-  check('reads are numbered in the order they were kept, a verdict.json among them', basename(k2.file) === `0002-${H3.slice(0, 7)}.txt`
-    && basename(k3.file) === `0003-${H3.slice(0, 7)}.txt` && k3.count === 3 && JSON.stringify(keptReads(dir).map((k) => k.text)) === JSON.stringify([saved(H1), second, gate]));
+  check('reads are numbered in the order they were kept, a verdict.json among them', basename(k2.file) === '0002.txt'
+    && basename(k3.file) === '0003.txt' && k3.count === 3 && JSON.stringify(keptReads(dir).map((k) => k.text)) === JSON.stringify([saved(H1), second, gate]));
+  // A keeper that lost the race for a number looks again and takes the next; one that could not link leaves nothing.
+  const rival = saved(H3, 'REQUEST_CHANGES', 'Kept by another keeper in the meantime.');
+  const mine = saved(H3, 'REQUEST_CHANGES', 'Kept after it.');
+  let links = 0;
+  const raced = keepRead(rk, mine, { link: (from, to) => { if (links++ === 0) writeFileSync(to, rival); return linkSync(from, to); } });
+  const unfinished = () => readdirSync(dir).filter((f) => f.startsWith('.keeping-')).length;
+  check('two keepers never share a number: the one that finds its number taken takes the next, after the other',
+    links === 2 && basename(raced.file) === '0005.txt' && raced.count === 5 && text0(join(dir, '0004.txt')) === rival && text0(raced.file) === mine && unfinished() === 0);
+  const full = await said(() => keepRead(rk, saved(H3, 'APPROVE', 'Never kept.'), { link: () => { throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }); } }));
+  check('a read that cannot be given its number is not kept at all, and leaves no unfinished file',
+    /no space left on device/.test(full) && keptReads(dir).length === 5 && unfinished() === 0);
+  writeFileSync(join(dir, '.keeping-1-abc'), mine.slice(0, 40));
+  check('an unfinished file another keeper left is no kept read', keptReads(dir).length === 5 && rowsOf(rk).kept === 5);
+  for (const f of ['.keeping-1-abc', '0004.txt', '0005.txt']) rmSync(join(dir, f), { force: true });
   writeFileSync(join(dir, 'notes.md'), 'mine');
   writeFileSync(join(dir, '0007-notes.txt'), 'mine too');
   check('a file in the directory that is not a kept read is left alone', keptReads(dir).length === 3 && keepRead(rk, gate).count === 3 && rowsOf(rk).kept === 3);
@@ -684,9 +703,9 @@ console.log('\n  the reads of a branch, kept between reviews');
   const er = rowsOf(rk, [join(kd, 'again.txt'), join(kd, 'older.json')]);
   check('earlierRows: the kept reads first, then the --earlier files, one that repeats a kept read left out',
     er.kept === 3 && er.rows.length === 4 && er.rows[3]?.body === 'A gate verdict fetched by hand.' && er.rows.slice(0, 3).map((r) => r.commit_id).join() === [H1, H3, H3].join());
-  writeFileSync(join(dir, '0004-abcdef0.txt'), 'not a review');
-  check('a kept file that no longer reads as a review stops the pack by its name', /0004-abcdef0\.txt is neither/.test(await said(() => earlierRows(rk))));
-  rmSync(join(dir, '0004-abcdef0.txt'), { force: true });
+  writeFileSync(join(dir, '0004.txt'), 'not a review');
+  check('a kept file that no longer reads as a review stops the pack by its name', /0004\.txt is neither/.test(await said(() => earlierRows(rk))));
+  rmSync(join(dir, '0004.txt'), { force: true });
 
   gk('branch', 'other');
   const wt = join(kd, 'worktree');
@@ -704,23 +723,28 @@ console.log('\n  the reads of a branch, kept between reviews');
   const stub = join(kd, 'stub.mjs');
   writeFileSync(stub, [
     "import { readFileSync, writeFileSync } from 'node:fs';",
-    'const [out, textFile, status] = process.argv.slice(2);',
+    "import { spawnSync } from 'node:child_process';",
+    'const [out, textFile, status, branch] = process.argv.slice(2);',
     'const chunks = [];',
     "process.stdin.on('data', (d) => chunks.push(d));",
-    "process.stdin.on('end', () => { writeFileSync(out, Buffer.concat(chunks)); process.stdout.write(readFileSync(textFile)); process.exitCode = Number(status); });",
+    "process.stdin.on('end', () => {",
+    "  writeFileSync(out, Buffer.concat(chunks));",
+    "  if (branch) spawnSync('git', ['checkout', '-q', branch]);",
+    "  process.stdout.write(readFileSync(textFile), () => { if (status === 'KILL') process.kill(process.pid, 'SIGKILL'); else process.exitCode = Number(status); });",
+    "});",
   ].join('\n'));
   const run = (...args) => spawnSync(process.execPath, [LOCAL, ...args], { cwd: rk, encoding: 'utf8' });
-  const read = (text, status) => {
+  const read = (text, status, branch = '') => {
     writeFileSync(join(kd, 'says.txt'), text);
-    return run('read', '--base', 'main', '--', process.execPath, stub, join(kd, 'got.tar'), join(kd, 'says.txt'), String(status));
+    return run('read', '--base', 'main', '--', process.execPath, stub, join(kd, 'got.tar'), join(kd, 'says.txt'), String(status), ...(branch ? [branch] : []));
   };
   const H4 = commit({ 'c.js': 'export const c = 1;\n' }, 'second');
   const third = saved(H4, 'REQUEST_CHANGES', 'Round three.');
   const r3 = read(third, 1);
   check('read: prints the command\'s review and exits with its status', r3.status === 1 && r3.stdout === third);
   const text = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : null);
-  check('...keeps the review and the commit, and says so', text(join(dir, `0004-${H4.slice(0, 7)}.txt`)) === third
-    && refOf(H4) === H4 && /redline local: kept as .*0004-[0-9a-f]{7}\.txt; 4 read\(s\) of this branch are kept\n/.test(r3.stderr));
+  check('...keeps the review and the commit, and says so', text(join(dir, '0004.txt')) === third
+    && refOf(H4) === H4 && /redline local: kept as .*0004\.txt; 4 read\(s\) of this branch are kept\n/.test(r3.stderr));
   const got = mkdtempSync(join(tmpdir(), 'redline-local-keep-in-'));
   const sent = existsSync(join(kd, 'got.tar')) && spawnSync('tar', ['-x', '-f', '-'], { cwd: got, input: readFileSync(join(kd, 'got.tar')) }).status === 0
     ? JSON.parse(readFileSync(join(got, 'change.json'), 'utf8')) : null;
@@ -729,9 +753,13 @@ console.log('\n  the reads of a branch, kept between reviews');
     && /redline local: 3 earlier read\(s\) of this branch are passed, kept in /.test(r3.stderr));
   const kept = () => (existsSync(dir) ? readdirSync(dir).length : 0);
   const before = kept();
-  const busy = read('the host is busy\n', 2);
-  check('read: a command that ends with another status keeps nothing, and its status is passed on',
-    busy.status === 2 && /the command ended with status 2, so there is no review to keep/.test(busy.stderr) && kept() === before);
+  const busy = read('the host is busy\n', 17);
+  check('read: a command that ends with another status keeps nothing, and that status is passed on as it is',
+    busy.status === 17 && /the command ended with status 17, so there is no review to keep/.test(busy.stderr) && kept() === before);
+  // A signal ends a process without a status only where there are signals: on Windows the same call ends it with status 1.
+  const killed = read(third, 'KILL');
+  check('read: a command a signal ended keeps nothing and exits 2',
+    kept() === before && (process.platform === 'win32' ? killed.status !== 0 : killed.status === 2 && /the command ended with a signal, so there is no review to keep/.test(killed.stderr)));
   const junk = read('no review here\n', 0);
   check('read: a command that ends 0 with no review in its output exits 3, and nothing is kept',
     junk.status === 3 && /the command ended with status 0, and its output was not kept: the command's output is neither/.test(junk.stderr) && kept() === before);
@@ -745,7 +773,7 @@ console.log('\n  the reads of a branch, kept between reviews');
   check('only read takes a command after `--`', packed.status === 2 && /only read takes a command after --/.test(packed.stderr) && packed.stdout === '');
   writeFileSync(join(kd, 'gate.json'), JSON.stringify({ event: 'APPROVE', head_sha: H4, body: 'The gate approves.' }));
   const kp = run('keep', join(kd, 'gate.json'));
-  check('keep: a verdict fetched by hand is kept as the next read', kp.status === 0 && /kept as .*0005-[0-9a-f]{7}\.txt; 5 read\(s\)/.test(kp.stderr) && kept() === before + 1);
+  check('keep: a verdict fetched by hand is kept as the next read', kp.status === 0 && /kept as .*0005\.txt; 5 read\(s\)/.test(kp.stderr) && kept() === before + 1);
   const notOne = run('keep', stub);
   check('keep: a file that is no review exits 2, and nothing is kept', notOne.status === 2 && /stub\.mjs is neither/.test(notOne.stderr) && kept() === before + 1 && run('keep').status === 2);
   const outside = spawnSync(process.execPath, [LOCAL, 'keep', join(kd, 'gate.json')], { cwd: kd, encoding: 'utf8' });
@@ -760,11 +788,21 @@ console.log('\n  the reads of a branch, kept between reviews');
   const pk = spawnSync(process.execPath, [LOCAL, 'pack', '--base', 'main'], { cwd: rk });
   check('pack passes the kept reads too, and says how many', pk.status === 0 && pk.stdout.length > 1024 && /redline local: 5 earlier read\(s\) of this branch are passed/.test(String(pk.stderr)));
   // A read removed from the middle leaves a gap, and the next one is numbered after the last.
-  rmSync(join(dir, `0002-${H3.slice(0, 7)}.txt`), { force: true });
+  rmSync(join(dir, '0002.txt'), { force: true });
   writeFileSync(join(kd, 'gate2.json'), JSON.stringify({ event: 'REQUEST_CHANGES', head_sha: H4, body: 'The gate asks again.' }));
   const k6 = run('keep', join(kd, 'gate2.json'));
   check('a read is numbered after the last one kept, whatever was removed before it',
-    k6.status === 0 && /kept as .*0006-[0-9a-f]{7}\.txt; 5 read\(s\)/.test(k6.stderr) && existsSync(join(dir, `0006-${H4.slice(0, 7)}.txt`)));
+    k6.status === 0 && /kept as .*0006\.txt; 5 read\(s\)/.test(k6.stderr) && existsSync(join(dir, '0006.txt')));
+  // The checkout changes while the command runs: the review is of the branch that was packed, and is kept there.
+  gk('branch', 'elsewhere');
+  const H5 = commit({ 'd.js': 'export const d = 1;\n' }, 'third');
+  const fourth = saved(H5, 'APPROVE', 'Round four.');
+  const moved = read(fourth, 0, 'elsewhere');
+  const nowOn = gk('symbolic-ref', '-q', 'HEAD').trim();
+  gk('checkout', '-q', 'feat/keep');
+  check('read: a review is kept under the branch that was packed, though another is checked out when the command returns',
+    moved.status === 0 && nowOn === 'refs/heads/elsewhere' && text(join(dir, '0007.txt')) === fourth && /kept as .*0007\.txt; 6 read\(s\)/.test(moved.stderr)
+    && !existsSync(join(resolve(rk, '.git'), 'redline-reads', branchKey('elsewhere'))));
   gk('worktree', 'remove', '--force', wt);
   for (const d of [rk, kd, got]) rmSync(d, { recursive: true, force: true });
 }

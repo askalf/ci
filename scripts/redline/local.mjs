@@ -29,9 +29,11 @@
 //   read    is pack, the review and the capture in one command: it packs with pack's flags, runs
 //           the command after `--` (its words are the argv, no shell) with the pack on stdin,
 //           prints the review as it comes and keeps it for the next read of the branch: the
-//           output as a file under redline-reads/ in the repository's git directory, and a ref
-//           (refs/redline/reads/<sha>) on the commit it judged, so a squash or a rebase does not
-//           leave that commit to be pruned before the next read compares the two trees. It
+//           output as a file under redline-reads/ in the repository's git directory, and, when
+//           the commit it judged is one of the repository, a ref on it (refs/redline/reads/<sha>),
+//           so a squash or a rebase does not leave that commit to be pruned before the next read
+//           compares the two trees. The line that says the read was kept says when no ref was
+//           written. It
 //           exits with the command's status, and 3 when the command ended 0 or 1 and its
 //           output was not kept.
 //   keep    keeps a verdict fetched by hand (a CI review's verdict.json) the same way.
@@ -44,10 +46,10 @@
 // Only committed work is reviewed: the head commit and the commits since its merge base with the base
 // branch (origin's default branch unless --base names one).
 
-import { readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync, linkSync, rmSync } from 'node:fs';
 import { join, resolve, basename } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
   parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, withModelsFile, REVIEWER_LOGIN, lastJudged,
@@ -447,7 +449,7 @@ export function hostSettings(envText, readFile) {
 
 // ---------- the reads of a branch, kept between reviews ----------
 
-const KEPT = /^(\d{4,})-[0-9a-f]{7}\.txt$/;
+const KEPT = /^(\d{4,})\.txt$/;
 
 /**
  * The directory name a branch's kept reads go under: a digest of the branch name, then what of the
@@ -461,12 +463,14 @@ export function branchKey(name) {
 /**
  * Where the reads of the checked-out branch are kept: redline-reads/<branchKey> in the repository's
  * git directory (the common one, which a linked worktree shares), or null on a detached HEAD, which
- * has no name to keep them under. Nothing there is committed.
+ * has no name to keep them under. The name is HEAD's full ref without `refs/heads/`: git's short
+ * form changes when another ref takes the same name (a tag `release` beside the branch `release`
+ * makes it `heads/release`), and the directory must not move with it. Nothing there is committed.
  */
 export function readsDir(cwd) {
-  const branch = git(cwd, ['symbolic-ref', '--short', '-q', 'HEAD'], { allowFail: true })?.trim();
-  if (!branch) return null;
-  return join(resolve(cwd, git(cwd, ['rev-parse', '--git-common-dir']).trim()), 'redline-reads', branchKey(branch));
+  const ref = git(cwd, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true })?.trim() ?? '';
+  if (!ref.startsWith('refs/heads/') || ref.length === 'refs/heads/'.length) return null;
+  return join(resolve(cwd, git(cwd, ['rev-parse', '--git-common-dir']).trim()), 'redline-reads', branchKey(ref.slice('refs/heads/'.length)));
 }
 
 /** The reads kept in `dir`, oldest first, as [{ file, text }]: none when the directory is not there. */
@@ -477,41 +481,53 @@ export function keptReads(dir) {
 }
 
 /**
- * Keep one review for the next read of the checked-out branch. `text` is a saved local review or a
- * verdict.json (earlierReview; anything else throws and nothing is written), and with `head` it has
- * to be a review of that commit. It is written under the next number in the branch's directory,
- * unless the same text is kept there already, and the commit it judged gets the ref
- * refs/redline/reads/<sha> when it is a commit of this repository. The file name is a number and
- * seven hex characters of that sha; no word of the review goes into a path or a git argument.
- * Returns { file, head, count, known, pinned }: known is whether the commit is one of this repository, pinned
- * whether the ref was written.
+ * Keep one review for the next read of a branch. `text` is a saved local review or a verdict.json
+ * (earlierReview; anything else throws and nothing is written), and with `head` it has to be a
+ * review of that commit. `dir` is the branch's directory, the checked-out branch's unless the caller
+ * resolved it earlier: `read` does, before it packs, so a checkout that changes while the review
+ * runs does not file the review under another branch.
+ *
+ * The text is written whole under a name no pack reads, and gets its number by a hard link, which
+ * makes the numbered file with all of its bytes or fails because the number is taken. So a pack
+ * finds a kept read whole or not at all, and two keepers never share a number: the one that lost
+ * looks again and takes the next. A text that is kept already is not kept twice. The file name is
+ * the number; no word of the review goes into a path or a git argument.
+ *
+ * The commit the review judged gets the ref refs/redline/reads/<sha> when it is a commit of this
+ * repository. Returns { file, head, count, known, pinned }: known is whether the commit is one of
+ * this repository, pinned whether the ref was written. `link` is fs.linkSync (the tests pass their own).
  */
-export function keepRead(cwd, text, { head = null, name = 'the review' } = {}) {
+export function keepRead(cwd, text, { head = null, name = 'the review', dir = readsDir(cwd), link = linkSync } = {}) {
   const row = earlierReview(text, name);
   if (head && row.commit_id !== head) throw new Error(`${name} is a review of ${row.commit_id.slice(0, 7)}, not of ${head.slice(0, 7)}`);
-  const dir = readsDir(cwd);
   if (!dir) throw new Error('HEAD is detached, and a read is kept under its branch: check the branch out first');
-  const kept = keptReads(dir);
-  let file = kept.find((k) => k.text === text)?.file ?? null;
-  const count = kept.length + (file ? 0 : 1);
-  if (!file) {
-    mkdirSync(dir, { recursive: true });
-    const last = kept.length ? Number(KEPT.exec(basename(kept.at(-1).file))[1]) : 0;
-    file = join(dir, `${String(last + 1).padStart(4, '0')}-${row.commit_id.slice(0, 7)}.txt`);
-    writeFileSync(file, text, { flag: 'wx' });
-  }
+  mkdirSync(dir, { recursive: true });
+  const whole = join(dir, `.keeping-${process.pid}-${randomBytes(6).toString('hex')}`);
+  writeFileSync(whole, text, { flag: 'wx' });
+  let file = null;
+  let count = 0;
+  try {
+    for (let tries = 0; file === null; tries++) {
+      const kept = keptReads(dir);
+      const same = kept.find((k) => k.text === text);
+      if (same) { file = same.file; count = kept.length; break; }
+      if (tries >= 50) throw new Error(`no number could be taken in ${dir}: ${tries} were taken by others in turn`);
+      const next = join(dir, `${String((kept.length ? Number(KEPT.exec(basename(kept.at(-1).file))[1]) : 0) + 1).padStart(4, '0')}.txt`);
+      try { link(whole, next); file = next; count = kept.length + 1; } catch (e) { if (e?.code !== 'EEXIST') throw e; }
+    }
+  } finally { rmSync(whole, { force: true }); }
   const known = git(cwd, ['cat-file', '-e', `${row.commit_id}^{commit}`], { allowFail: true }) !== null;
   const pinned = known && git(cwd, ['update-ref', `refs/redline/reads/${row.commit_id}`, row.commit_id], { allowFail: true }) !== null;
   return { file, head: row.commit_id, count, known, pinned };
 }
 
 /**
- * The earlier verdicts a pack carries: the reads kept for the checked-out branch, oldest first, then
- * each --earlier file in the order given, one that repeats a kept read left out. A kept file that
- * no longer reads as a review throws by its name. Returns { rows, kept, dir }.
+ * The earlier verdicts a pack carries: the reads kept in `dir` (the checked-out branch's unless the
+ * caller resolved it earlier), oldest first, then each --earlier file in the order given, one that
+ * repeats a kept read left out. A kept file that no longer reads as a review throws by its name.
+ * Returns { rows, kept, dir }.
  */
-export function earlierRows(cwd, files = []) {
-  const dir = readsDir(cwd);
+export function earlierRows(cwd, files = [], dir = readsDir(cwd)) {
   const kept = keptReads(dir).map((k) => earlierReview(k.text, k.file));
   const same = (a, b) => a.commit_id === b.commit_id && a.state === b.state && a.body === b.body;
   const given = files.map((f) => earlierReview(readFileSync(f, 'utf8'), f)).filter((g) => !kept.some((k) => same(k, g)));
@@ -573,13 +589,13 @@ function needRepository(mode) {
  * The change `pack` and `read` send, from the command line's flags, with what was found said on
  * stderr. Exits 2 on a flag or a file it cannot use.
  */
-function changeFromArgs(args) {
+function changeFromArgs(args, dir = readsDir(process.cwd())) {
   const cwd = process.cwd();
   needRepository(args._[0]);
   const pr = args.pr === undefined ? 0 : Number(args.pr);
   if (!Number.isInteger(pr) || pr < 0) { console.error('--pr must be a PR number'); process.exit(2); }
   let earlier;
-  try { earlier = earlierRows(cwd, args.earlier ?? []); } catch (e) {
+  try { earlier = earlierRows(cwd, args.earlier ?? [], dir); } catch (e) {
     console.error(`redline local: ${e.message}`);
     process.exit(2);
   }
@@ -619,15 +635,18 @@ async function main() {
     if (!command?.length) { console.error('usage: local.mjs read [pack\'s flags] -- <the command that takes the pack on stdin and prints the review>'); process.exit(2); }
     const cwd = process.cwd();
     needRepository('read');
-    if (!readsDir(cwd)) { console.error('redline local: HEAD is detached, and a read is kept under its branch: check the branch out first, or use pack'); process.exit(2); }
-    const change = changeFromArgs(args);
+    // The branch's directory, once: the pack takes its kept reads from it and the review is kept in it,
+    // whatever is checked out when the command returns.
+    const dir = readsDir(cwd);
+    if (!dir) { console.error('redline local: HEAD is detached, and a read is kept under its branch: check the branch out first, or use pack'); process.exit(2); }
+    const change = changeFromArgs(args, dir);
     const r = await runReview(command, packChange(cwd, change));
     if (r.status !== 0 && r.status !== 1) {
       console.error(`redline local: ${r.error ? `${command[0]} could not be run (${r.error})` : `the command ended with ${r.status === null ? 'a signal' : `status ${r.status}`}`}, so there is no review to keep`);
       process.exitCode = Number.isInteger(r.status) && r.status > 1 ? r.status : 2;
       return;
     }
-    try { console.error(keptLine(keepRead(cwd, r.out, { head: change.head.sha, name: 'the command\'s output' }))); } catch (e) {
+    try { console.error(keptLine(keepRead(cwd, r.out, { head: change.head.sha, name: 'the command\'s output', dir }))); } catch (e) {
       console.error(`redline local: the command ended with status ${r.status}, and its output was not kept: ${e.message}`);
       process.exitCode = 3;
       return;
