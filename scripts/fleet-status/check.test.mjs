@@ -152,8 +152,8 @@ console.log('\n  the fixture passes');
   // The fixture is the caller to copy, so it is run here against the events GitHub sends, read
   // from run records (askalf/dario, 2026-11-29). A fork PR's pull_request_review run is filed
   // under the base repository with no pull request listed, and the verdict post is a workflow_run
-  // run on the default branch. check.mjs does not hold callers to these yet: one still on the old
-  // if: fails them, and cannot take the new if: before its pin carries the script that reads such a run.
+  // run on the default branch. check.mjs holds a caller on the new triggers to both; only a caller
+  // still on the earlier triggers is exempt, until its pin carries the script that reads such a run.
   // The condition is read with jobsOf, as the checker reads a folded if:, from the file as checked
   // out with either line ending.
   const lf = readFileSync(join(FIXTURE, 'fleet-status.yml'), 'utf8').replace(/\r\n/g, '\n');
@@ -354,13 +354,18 @@ const cases = [
   ['the verdict post finishing kept out', { [STATUS]: (y) => y.replace('["pull_request_review","workflow_run"]', '["pull_request_review"]') }, /verdict post finishing runs it/],
   ['the verdict post not listed', { [STATUS]: (y) => y.replace(", 'Redline post']", ']') }, /verdict post, Redline post, is here and listed/],
   ['no verdict post workflow', { 'redline-post.yml': null }, /verdict post, Redline post, is here and listed/],
-  ['a push and a close not let in', { [STATUS]: (y) => y.replace("      github.event_name == 'pull_request_target' ||\n", '') }, /a push to a PR and a PR closing run it/],
+  ['the pull_request_target events not let in', { [STATUS]: (y) => y.replace("      github.event_name == 'pull_request_target' ||\n", '') }, /a PR opening, reopening, being pushed to and closing run it/],
   ['a close let in for same-repo PRs alone', { [STATUS]: (y) => y.replace("      github.event_name == 'pull_request_target' ||\n",
-    "      (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository) ||\n") }, /a push to a PR and a PR closing run it/],
-  ['no former head', { [STATUS]: (y) => y.replace(/\n {10}former-head: .*/, '') }, /exactly pr, head-repo, head-branch, former-head/],
+    "      (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository) ||\n") }, /a PR opening, reopening, being pushed to and closing run it/],
+  ['a fork PR opening kept out of the job', { [STATUS]: (y) => y.replace("      github.event_name == 'pull_request_target' ||\n",
+    "      (github.event_name == 'pull_request_target' && contains(fromJSON('[\"closed\",\"synchronize\"]'), github.event.action)) ||\n") }, /a PR opening, reopening, being pushed to and closing run it/],
+  ['no former head', { [STATUS]: (y) => y.replace(/\n {10}former-head: .*/, '') }, /exactly pr, head-repo, head-branch, per-commit, former-head/],
+  ['lanes per commit not asked for', { [STATUS]: (y) => y.replace("          per-commit: 'true'\n", '') }, /exactly pr, head-repo, head-branch, per-commit, former-head/],
+  ['lanes per commit turned off', { [STATUS]: (y) => y.replace("per-commit: 'true'", "per-commit: 'false'") }, /computes lanes per commit/],
+  ['a fork PR opening not heard', { [STATUS]: (y) => y.replace('    types: [opened, reopened, closed, synchronize]\n', '    types: [closed, synchronize]\n') }, /runs on exactly the events its lanes read/],
   ['a former head that is not the push\'s before', { [STATUS]: (y) => y.replace('former-head: ${{ github.event.before }}', 'former-head: ${{ github.event.after }}') }, /former head from the push event's before/],
-  ['a close not subscribed to', { [STATUS]: (y) => y.replace('    types: [closed, synchronize]\n', '    types: [synchronize]\n') }, /runs on exactly the events its lanes read/],
-  ['a push heard twice, on pull_request too', { [STATUS]: (y) => y.replace('    types: [opened, reopened, ready_for_review, labeled, unlabeled]\n', '    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]\n') }, /runs on exactly the events its lanes read/],
+  ['a close not subscribed to', { [STATUS]: (y) => y.replace('    types: [opened, reopened, closed, synchronize]\n', '    types: [opened, reopened, synchronize]\n') }, /runs on exactly the events its lanes read/],
+  ['a push heard twice, on pull_request too', { [STATUS]: (y) => y.replace('    types: [ready_for_review, labeled, unlabeled]\n', '    types: [synchronize, ready_for_review, labeled, unlabeled]\n') }, /runs on exactly the events its lanes read/],
 ];
 for (const [name, edits, expect] of cases) {
   const names = caught(edits);
@@ -370,10 +375,10 @@ for (const [name, edits, expect] of cases) {
 // have (the one main's callers hold, and the one that also lets in a base-repo relay and the verdict
 // post). Both pass, held to the rules as they were.
 const toEarlier = (y) => y
-  .replace('    types: [opened, reopened, ready_for_review, labeled, unlabeled]\n  pull_request_target:\n    types: [closed, synchronize]\n',
+  .replace('    types: [ready_for_review, labeled, unlabeled]\n  pull_request_target:\n    types: [opened, reopened, closed, synchronize]\n',
     '    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]\n')
   .replace("      github.event_name == 'pull_request_target' ||\n", '')
-  .replace(/\n {10}former-head: .*/, '');
+  .replace(/\n {10}former-head: .*/, '').replace("          per-commit: 'true'\n", '');
 const toMains = (y) => toEarlier(y).replace(
   "(github.event.workflow_run.head_repository.full_name != github.repository ||\n          github.event.workflow_run.pull_requests[0] != null)) ||\n        (contains(fromJSON('[\"pull_request_review\",\"workflow_run\"]'), github.event.workflow_run.event) &&\n         github.event.workflow_run.pull_requests[0] == null)))",
   "github.event.workflow_run.head_repository.full_name == github.repository &&\n         github.event.workflow_run.pull_requests[0] != null) ||\n        (contains(fromJSON('[\"pull_request\",\"pull_request_target\",\"pull_request_review\"]'), github.event.workflow_run.event) &&\n         github.event.workflow_run.head_repository.full_name != github.repository)))");
@@ -386,6 +391,8 @@ for (const [what, edit] of [['with the if: that lets the new runs in', toEarlier
   check('the two earlier callers differ, and neither is the fixture', toMains(y) !== toEarlier(y) && toEarlier(y) !== y && /head_repository\.full_name != github\.repository\)\)\)/.test(toMains(y)));
 }
 check('a caller on the earlier triggers is not held to the verdict post', caught({ [STATUS]: toEarlier, 'redline-post.yml': null }).length === 0);
+check('a caller on the earlier triggers may not ask for lanes per commit: it does not hear a fork PR open or any PR close',
+  caught({ [STATUS]: (y) => toEarlier(y).replace('          head-branch:', "          per-commit: 'true'\n          head-branch:") }).some((n) => /exactly pr, head-repo, head-branch, and no other key/.test(n)));
 check('a caller on the earlier triggers may not pass a former head',
   caught({ [STATUS]: (y) => toEarlier(y).replace('          head-branch:', '          former-head: ${{ github.event.before }}\n          head-branch:') }).some((n) => /exactly pr, head-repo, head-branch, and no other key/.test(n)));
 check('a self-test with no paths filter, which runs on every PR, passes',

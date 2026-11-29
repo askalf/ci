@@ -28,9 +28,10 @@
 //     needs contexts are UNKNOWN: a guard keeps a fork out only if it is false whatever they hold.
 //   - The status action gets the PR number on every event that has one, and never runs dry.
 //   - The review relay is listed, fires on pull_request_review alone, and has no token or action.
-//   - A push and a close are heard on pull_request_target, for every PR, and the verdict post is
-//     listed. A caller still on the earlier triggers (EARLIER_TRIGGERS) is held to the rules as
-//     they were until its pin has moved.
+//   - A PR opening, reopening, being pushed to and closing are heard on pull_request_target, for
+//     every PR; the action is asked for lanes per commit and given the push's former head; and the
+//     verdict post is listed. A caller still on the earlier triggers (EARLIER_TRIGGERS) is held to
+//     the rules as they were until its pin has moved, and may not ask for lanes per commit.
 //
 // The home repository is read from the status job's runs-on, so the same check runs in a fork
 // repository, where github.repository is the fork's. The status job runs on the repository's own
@@ -487,9 +488,9 @@ export function runsOnKeys(y) {
 export const STATUS_TRIGGERS = [
   'on:',
   '  pull_request:',
-  '    types: [opened, reopened, ready_for_review, labeled, unlabeled]',
+  '    types: [ready_for_review, labeled, unlabeled]',
   '  pull_request_target:',
-  '    types: [closed, synchronize]',
+  '    types: [opened, reopened, closed, synchronize]',
   '  pull_request_review:',
   '    types: [submitted, edited, dismissed]',
   '  issue_comment:',
@@ -500,9 +501,11 @@ export const STATUS_TRIGGERS = [
 ];
 
 /**
- * The triggers of a caller that has not moved yet: no pull_request_target, and a push on
- * pull_request. Such a caller is held to the rules as they were (EARLIER below), since the rules
- * above need the fleet-status script its next pin carries. It goes once every caller has moved.
+ * The triggers of a caller that has not moved yet: no pull_request_target, and a PR opening and
+ * being pushed to on pull_request. Such a caller is held to the rules as they were, since the
+ * rules above need the fleet-status script its next pin carries. It does not hear a fork PR open
+ * or any PR close, so it may not ask for lanes per commit: its inputs are the earlier three, and
+ * the script then computes each PR on its own. It goes once every caller has moved.
  */
 export const EARLIER_TRIGGERS = [
   'on:',
@@ -512,7 +515,7 @@ export const EARLIER_TRIGGERS = [
 ];
 
 /** The status step's inputs, exactly, and the earlier caller's. */
-export const STATUS_INPUTS = ['pr', 'head-repo', 'head-branch', 'former-head'];
+export const STATUS_INPUTS = ['pr', 'head-repo', 'head-branch', 'per-commit', 'former-head'];
 export const EARLIER_INPUTS = STATUS_INPUTS.slice(0, 3);
 export const VERDICT_POST_NAME = 'Redline post';
 
@@ -739,11 +742,12 @@ export function checkCaller(dir, opts = {}) {
     // waits on none, so it is what moves a fork PR's review lane when the verdict is posted.
     check(`the verdict post, ${VERDICT_POST_NAME}, is here and listed`, Boolean(byName(VERDICT_POST_NAME)) && (list ?? []).includes(VERDICT_POST_NAME));
     // pull_request_target runs the default branch's workflow with a write token for every PR, a
-    // fork's included, which the one pinned step makes safe. It is where a push and a close are
-    // heard: a PR that leaves a head changes what the PRs still at it show.
+    // fork's included, which the one pinned step makes safe. It is where a PR arriving at a head
+    // (opened, reopened, pushed to) and leaving one (pushed to, closed) are heard: either changes
+    // what the PRs at that head show, and a fork's own pull_request event cannot post.
     const onTarget = (action, headRepo) => runs({ event_name: 'pull_request_target', event: { action, pull_request: { head: { repo: { full_name: headRepo } } } } });
-    check('a push to a PR and a PR closing run it, for a fork\'s PR and a same-repo PR',
-      ['closed', 'synchronize'].every((action) => onTarget(action, FORKED) && onTarget(action, HOME)));
+    check('a PR opening, reopening, being pushed to and closing run it, for a fork\'s PR and a same-repo PR',
+      ['opened', 'reopened', 'closed', 'synchronize'].every((action) => onTarget(action, FORKED) && onTarget(action, HOME)));
   }
   check('the review relay finishing on a same-repo PR does not (its review event already ran)',
     !onRun('pull_request_review', HOME, [{ number: 7 }]));
@@ -769,6 +773,9 @@ export function checkCaller(dir, opts = {}) {
   // The head a push moved the PR from is the event's own `before`; any other value would have the
   // script compute a head the event says nothing about.
   if (!earlier) {
+    // Lanes per commit are right only where every arrival and departure is heard, which is what
+    // the triggers above are; the two go together.
+    check('the action computes lanes per commit', /^ {10}per-commit: 'true'$/m.test(step));
     check('the action gets the former head from the push event\'s before',
       /^ {10}former-head: \$\{\{ github\.event\.before \}\}$/m.test(step));
   }

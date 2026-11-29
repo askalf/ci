@@ -12,6 +12,7 @@ process.exitCode = await main({
   PR: input('pr'),
   HEAD_REPO: input('head-repo'),
   HEAD_BRANCH: input('head-branch'),
+  PER_COMMIT: input('per-commit'),
   FORMER_HEAD: input('former-head'),
   ALL_OPEN: input('all-open'),
   DRY_RUN: input('dry-run'),

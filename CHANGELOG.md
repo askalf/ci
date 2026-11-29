@@ -25,20 +25,22 @@ names the commit's date and the pull request it came from.
   `pull_request_review` run that lists no pull request, and its `Redline post`, a listed workflow
   that runs on `workflow_run`, so the lanes move when the verdict is posted with no approval in
   between.
-- The fleet lanes are computed per commit. A status sits on the commit, so two pull requests open
-  at one head showed whichever of them was computed last. Every status run now lists the open
-  pull requests (one more request per pass) and reads each one at a head before anything is
-  written there; per lane the least favourable result stands, and a head with a pull request that
-  cannot be read gets no post. The head a pull request leaves is computed too, from the ones
-  still at it: the action takes the push's `before` as `former-head`, and a run for a pull request
-  that has closed computes the head it closed at. A caller hears a push and a close on
-  `pull_request_target`, for a fork's pull request as for any other, and no longer hears a push
-  on `pull_request`. One head that cannot be read or posted to no longer stops the rest of a run.
-  `fleet-status-check` holds a caller to the new triggers, the fourth input, the verdict post in
-  its list, and an `if:` run against the events as GitHub sends them; a caller still on the
-  earlier triggers is held to the rules as they were until its pin has moved, so the pin bump
-  breaks none. A caller moves after its pin reaches this change: the script it pins today stops
-  with a usage error on a run that names no pull request.
+- The fleet lanes can be computed per commit. A status sits on the commit, so two pull requests
+  open at one head showed whichever of them was computed last. With the action's new `per-commit`
+  input a status run lists the open pull requests (one more request per pass) and reads each one
+  at a head before anything is written there; per lane the least favourable result stands, and a
+  head with a pull request that cannot be read gets no post. A pull request that arrives at a head
+  or leaves one changes what the others there show, so a caller that asks for this hears every
+  such event on `pull_request_target`, for a fork's pull request as for any other: opening and
+  reopening, a push (whose `before` the action takes as `former-head`, the head left behind), and
+  closing, where the head it closed at is computed from the ones still there. A push and an open
+  are no longer heard on `pull_request`. `fleet-status-check` holds a caller to those triggers
+  together with `per-commit`, to the verdict post in its list, and to an `if:` run against the
+  events as GitHub sends them. A caller still on the earlier triggers is held to the rules as they
+  were and may not ask for `per-commit`, so after the pin bump it reports as it did, each pull
+  request on its own, until it moves. One pull request or head that cannot be read or posted to
+  no longer stops the rest of a run. A caller moves after its pin reaches this change: the script
+  it pins today stops with a usage error on a run that names no pull request.
 - The fix and build lanes can reach the run account through a host command, `FIX_RUN_VIA` in the
   env file, on a runner whose sandbox rules `sudo` out (no new privileges, no setuid). The command
   runs one command as the runner's run account the way `sudo -n -u <account> --` does, with

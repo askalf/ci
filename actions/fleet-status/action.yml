@@ -23,7 +23,7 @@ inputs:
     required: false
     default: ${{ github.token }}
   pr:
-    description: The pull request number. Empty on a workflow_run that lists no pull request, where head-repo and head-branch find it.
+    description: The pull request number. Empty on a workflow_run that lists no pull request. A fork's run is then found by head-repo and head-branch. A run in this repository is not found at all, since nothing in it names the pull request, and every open fork pull request is chosen.
     required: false
     default: ''
   head-repo:
@@ -34,8 +34,12 @@ inputs:
     description: A workflow_run's head branch. With a head-repo that is not this repository it names the fork's branch; with this repository as head-repo it names no PR and is not read.
     required: false
     default: ''
+  per-commit:
+    description: "true: a head's lanes come from every open pull request at it, and the head a pull request leaves is computed again. Only for a caller that hears a pull request open, reopen, close and be pushed to, for forks too. Otherwise each pull request is computed on its own."
+    required: false
+    default: 'false'
   former-head:
-    description: The full sha a push moved the pull request from (a synchronize event's `before`). The PRs still at it get their lanes computed again. Empty on every other event.
+    description: With per-commit, the full sha a push moved the pull request from (a synchronize event's `before`). The pull requests still at it get their lanes computed again. Empty on every other event.
     required: false
     default: ''
   all-open:

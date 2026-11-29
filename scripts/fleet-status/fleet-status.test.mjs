@@ -330,6 +330,9 @@ console.log('\n  required CI is the verification where the base branch requires 
     };
   };
   const run = (fixture, ...args) =>
+    spawn(script, { ...process.env, GITHUB_TOKEN: 't', REPO: 'o/r', PR: '7', PER_COMMIT: 'true', FLEET_STATUS_FIXTURE: JSON.stringify(fixture) }, args);
+  // The same run for a caller that has not moved: each PR on its own, and no list of the open PRs.
+  const runAlone = (fixture, ...args) =>
     spawn(script, { ...process.env, GITHUB_TOKEN: 't', REPO: 'o/r', PR: '7', FLEET_STATUS_FIXTURE: JSON.stringify(fixture) }, args);
   const pr = (over = {}) => ({
     state: 'open', number: 7, html_url: 'https://x/pull/7',
@@ -418,6 +421,11 @@ console.log('\n  required CI is the verification where the base branch requires 
   // head, reads in two rounds of four requests at once (what the PR number names, then what its
   // base branch and head name) and posts its lanes together.
   check('a pass lists the open PRs, then reads in two rounds of four requests at once', quiet.peak === 4 && quiet.gets === 9);
+  const quietAlone = runAlone(fixture({ statuses: [settled] }));
+  check('each PR on its own: a pass is the two rounds alone, and a posting run two passes', quietAlone.posted.length === 0 && quietAlone.gets === 8
+    && runAlone(fixture({ statuses: [[], settled] })).gets === 16);
+  const closedAlone = runAlone(fixture({ pr: pr({ state: 'closed' }) }));
+  check('each PR on its own: a closed PR gets no post', closedAlone.status === 0 && closedAlone.posted.length === 0 && /#7 is closed; nothing to report/.test(closedAlone.out));
   const twoPasses = run(fixture({ statuses: [[], settled] }));
   check('a run that posts reads one pass, posts both lanes at once, and reads one pass again',
     twoPasses.status === 0 && twoPasses.posted.length === 2 && twoPasses.postPeak === 2 && twoPasses.gets === 18);
@@ -435,7 +443,7 @@ console.log('\n  required CI is the verification where the base branch requires 
   const action = (fx, inputs = {}) => spawn(entry, {
     ...process.env, GITHUB_REPOSITORY: 'o/r', GITHUB_SERVER_URL: 'https://github.example', GITHUB_RUN_ID: '42',
     INPUT_TOKEN: 't', INPUT_PR: '7', 'INPUT_HEAD-REPO': '', 'INPUT_HEAD-BRANCH': '', 'INPUT_ALL-OPEN': 'false',
-    'INPUT_DRY-RUN': 'false', 'INPUT_TARGET-URL': '', FLEET_STATUS_FIXTURE: JSON.stringify(fx), ...inputs,
+    'INPUT_DRY-RUN': 'false', 'INPUT_TARGET-URL': '', 'INPUT_PER-COMMIT': 'true', FLEET_STATUS_FIXTURE: JSON.stringify(fx), ...inputs,
   }, []);
   const viaAction = action(fixture({ statuses: [[], settled] }));
   check('action: posts both lanes, each linking the run',
@@ -445,6 +453,10 @@ console.log('\n  required CI is the verification where the base branch requires 
   const dry = action(fixture(), { 'INPUT_DRY-RUN': 'true' });
   check('action: dry-run prints the lanes and posts nothing', dry.status === 0 && dry.posted.length === 0 && dry.lane(CONTEXTS.verify)[0] === 'success');
   check('action: no pr and no head is a usage error', action(fixture(), { INPUT_PR: '' }).status === 2);
+  check('action: without per-commit a run for one PR reads no list of the open PRs, as before',
+    action(fixture({ statuses: [settled] }), { 'INPUT_PER-COMMIT': 'false' }).gets === 8 && action(fixture({ statuses: [settled] }), { 'INPUT_PER-COMMIT': '' }).gets === 8
+    && action(fixture({ statuses: [settled] })).gets === 9);
+  check('action: a former head without per-commit is a usage error', action(fixture(), { 'INPUT_PER-COMMIT': 'false', 'INPUT_FORMER-HEAD': 'a'.repeat(40) }).status === 2);
   check('action: the former-head input reaches the script (one that is not a full sha is a usage error)',
     action(fixture(), { 'INPUT_FORMER-HEAD': 'abc1234' }).status === 2 && action(fixture({ statuses: [settled] }), { 'INPUT_FORMER-HEAD': 'a'.repeat(40) }).status === 0);
 }
@@ -544,7 +556,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   `;
   const run = (fixture, env, ...args) => {
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(stub)}`, script, ...args], {
-      env: { ...process.env, GITHUB_TOKEN: 't', REPO: 'o/r', PR: '', HEAD_REPO: '', HEAD_BRANCH: '', FLEET_STATUS_FIXTURE: JSON.stringify(fixture), ...env },
+      env: { ...process.env, GITHUB_TOKEN: 't', REPO: 'o/r', PR: '', HEAD_REPO: '', HEAD_BRANCH: '', PER_COMMIT: 'true', FLEET_STATUS_FIXTURE: JSON.stringify(fixture), ...env },
       encoding: 'utf8',
     });
     return {
@@ -722,6 +734,41 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   const mergedOne = run(fixture({ several: true, pulls: [], left: { 7: { ...forkPr, state: 'closed' } } }), { PR: '7' });
   check('CLI: a closed PR with nobody else at its head reports nothing and exits 0',
     mergedOne.status === 0 && mergedOne.posted.length === 0 && /nothing to report/.test(mergedOne.out));
+  // A named PR the list does not hold and the lookup finds open: opened or reopened between the
+  // two reads. The open PRs are listed again, and it is counted with the PR already at its head.
+  const reopened = run(fixture({ several: true, pulls: [sameHead], pullsThen: [[forkPr, sameHead]], left: { 7: forkPr },
+    reviewsOf: { 9: approvedAt(HEAD), 7: [] }, seed: green(HEAD) }), { PR: '7' });
+  // Three lists: the first, the one after the lookup, and the pass that follows the write.
+  check('CLI: a named PR reopened between the list and the lookup is listed again and counted at its head',
+    reopened.status === 0 && reopened.lists === 3
+    && reopened.posted.map((s) => `${s.context} ${s.state}`).join() === `${CONTEXTS.review} pending`);
+  const unlisted = run(fixture({ several: true, pulls: [sameHead], left: { 7: forkPr }, reviewsOf: { 9: approvedAt(HEAD) } }), { PR: '7' });
+  check('CLI: a named PR that is open and in neither list fails the run and posts nothing',
+    unlisted.status !== 0 && unlisted.posted.length === 0 && /#7 is open, and the list of open PRs does not hold it/.test(unlisted.out));
+
+  // Arrival: an unreviewed fork PR opens at a commit that is already green for an approved PR.
+  // Its own event, with no CI run finishing after it, takes the head back to pending.
+  const arrived = run(fixture({ several: true, pulls: [forkPr, sameHead], reviewsOf: { 9: approvedAt(HEAD), 7: [] }, seed: green(HEAD) }), { PR: '7' });
+  check('CLI: an unreviewed fork PR opening at a green commit takes the review back to pending on its own event',
+    arrived.status === 0 && arrived.posted.map((s) => `${s.context} ${s.state}`).join() === `${CONTEXTS.review} pending`);
+
+  // A caller that has not moved (no PER_COMMIT): each PR on its own, as before this change. An
+  // unapproved fork PR does not hold an approved PR at its head pending, so nothing waits on a
+  // close this caller would not hear.
+  const alone = { PER_COMMIT: '' };
+  const aloneNamed = run(fixture({ several: true, pulls: [forkPr, sameHead], reviewsOf: { 9: approvedAt(HEAD), 7: [] } }), { PR: '9', ...alone });
+  check('CLI, each PR on its own: an approved PR is green at a head an unapproved fork PR shares, and no list is read',
+    aloneNamed.status === 0 && aloneNamed.lists === 0 && aloneNamed.posted.length === 2 && aloneNamed.posted.every((s) => s.state === 'success'));
+  const aloneSweep = run(fixture({ several: true, pulls: [forkPr, sameHead, later], reviewsOf: { 7: approvedAt(HEAD), 8: approvedAt(OTHER) }, unreadable: [9] }), { ...sweep, ...alone });
+  check('CLI, each PR on its own: the fork sweep computes the fork PRs and never reads the same-repo PR at one\'s head',
+    aloneSweep.status === 0 && aloneSweep.lists === 1 && aloneSweep.posted.length === 4 && /^#7$/m.test(aloneSweep.out) && /^#8$/m.test(aloneSweep.out));
+  const aloneUnread = run(fixture({ several: true, pulls: [forkPr, later], reviewsOf: { 7: approvedAt(HEAD), 8: approvedAt(OTHER) }, unreadable: [7] }), { ...sweep, ...alone });
+  check('CLI, each PR on its own: a first fork PR that cannot be read leaves the next its lanes, and the run exits 1 naming it',
+    aloneUnread.status === 1 && aloneUnread.posted.length === 2 && aloneUnread.posted.every((s) => s.path.endsWith(OTHER)) && /^#7: not reported: GET/m.test(aloneUnread.out));
+  check('CLI, each PR on its own: a former head is a usage error, and so is a PER_COMMIT that is neither true nor false',
+    run(fixture(), { PR: '7', FORMER_HEAD: HEAD, ...alone }).status === 2 && run(fixture(), { PR: '7', PER_COMMIT: 'yes' }).status === 2);
+  check('CLI, each PR on its own: a PR number that names no pull request fails with the 404',
+    /pulls[/]12: HTTP 404/.test(run(fixture({ several: true, pulls: [forkPr] }), { PR: '12', ...alone }).out));
   check('CLI: ALL_OPEN beside this repository as the head is still the backfill',
     /no open same-repo PR/.test(run(fixture({ pulls: [forkPr] }), { ALL_OPEN: 'true', HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' }).out));
 

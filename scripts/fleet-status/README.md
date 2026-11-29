@@ -49,25 +49,34 @@ reads them all; a PR whose lanes are already right gets no post.
 
 A commit status sits on the commit, not on a PR, so two open PRs at one head (the same branch tip
 in two forks, or in a fork and this repository) show the same statuses, while Redline's reviews
-belong to each PR. The script therefore reports heads. The PRs a run is for choose them, and each
-pass lists the open PRs: before a head gets a status, every open PR at it is read, whichever of
+belong to each PR. With `per-commit: 'true'` the script therefore reports heads. The PRs a run is
+for choose them, and each pass lists the open PRs: before a head gets a status, every open PR at it is read, whichever of
 them the run chose, and per lane the least favourable result stands, failure before pending before
 success. No PR at a head shows a green lane that is not its own, and the order GitHub lists them
 in decides nothing. When one of them cannot be read, the head gets no post. A PR at no head of the
 run is never read.
 
-A PR that leaves a head changes what the PRs still there show, so the head it left is computed as
-well:
+A PR that arrives at a head or leaves one changes what the PRs there show, so each such event has
+to reach the job:
 
-| the PR | how the run learns the head it left |
+| the PR | what the run computes |
 |---|---|
-| is pushed to | the push event's `before`, passed as `former-head` |
-| closes or merges | the run is for that PR, which is no longer open; it is looked up and the head it closed at is computed from the PRs still open there |
+| opens or reopens | its head, from every open PR at it: an unreviewed PR at a commit that is green for another takes the review back to pending |
+| is pushed to | its new head, and the head it left, which is the push event's `before`, passed as `former-head` |
+| closes or merges | the head it closed at, from the PRs still open there: the run is for that PR, which is looked up when the list no longer holds it |
 | moves while a run is between passes | the next pass lists the open PRs again and computes both the head it is at and the head it left |
 
-Both events come through `pull_request_target`, which runs the default branch's workflow with a
-write token for a fork's PR as for any other. A head no open PR is at gets nothing. A PR number
-that names no pull request is GitHub's 404 and fails the run.
+All four events come through `pull_request_target`, which runs the default branch's workflow with
+a write token for a fork's PR as for any other; a fork's own `pull_request` event cannot post. A
+head no open PR is at gets nothing. A PR number that names no pull request is GitHub's 404 and
+fails the run. A named PR that is open but in neither of two lists of the open PRs fails the run
+as well, since what stands at its head cannot be told.
+
+Lanes per commit are right only where all of those events are heard, so `per-commit` and the
+triggers go together and `fleet-status-check` holds a caller to both or to neither. Without
+`per-commit` each PR is computed on its own, as it was: the last one computed stands at a shared
+head, and no PR's lane waits on another PR's close that the caller would never hear. That is what
+a caller still on the earlier triggers gets.
 
 One head that cannot be read or posted to does not stop the others. A run for one named PR then
 fails with that error; any other run names the PRs at that head and exits 1.
@@ -92,13 +101,15 @@ jobs:
           pr: ${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
           head-repo: ${{ github.event.workflow_run.head_repository.full_name }}
           head-branch: ${{ github.event.workflow_run.head_branch }}
+          per-commit: 'true'
           former-head: ${{ github.event.before }}
 ```
 
-It runs on `pull_request` (opened, reopened, ready for review, labeled, unlabeled),
-`pull_request_target` (a push and a close), `pull_request_review`, `issue_comment` and
-`workflow_run`. A caller still on the earlier triggers, with pushes on `pull_request` and no
-`pull_request_target`, is checked by the rules as they were until its pin has moved.
+It runs on `pull_request` (ready for review, labeled, unlabeled), `pull_request_target` (opened,
+reopened, closed, pushed to), `pull_request_review`, `issue_comment` and `workflow_run`, so each
+event produces one job. A caller still on the earlier triggers, with a PR opening and being
+pushed to on `pull_request` and no `pull_request_target`, is checked by the rules as they were
+until its pin has moved, and passes neither `per-commit` nor `former-head`.
 
 The `workflow_run` list names every workflow that runs on `pull_request` or
 `pull_request_target`, so a required check finishing refreshes the lanes; the checker fails a list
