@@ -13,6 +13,12 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- A repository can state its trust boundary, who its owners trust inside it, in
+  `.github/redline-trust.md`, and the review gives that text to the model. It is read from the
+  default branch, never from the pull request's head or base branch; a file past 8,000 characters is
+  not given; and it is not text a finding may quote. `local.mjs pack` carries the same file from
+  the tip of origin's default branch. What a boundary changes in a verdict is the prompt's rule.
+  A repository without the file is reviewed as before.
 - The fix and build lanes can reach the run account through a host command, `FIX_RUN_VIA` in the
   env file, on a runner whose sandbox rules `sudo` out (no new privileges, no setuid). The command
   runs one command as the runner's run account the way `sudo -n -u <account> --` does, with

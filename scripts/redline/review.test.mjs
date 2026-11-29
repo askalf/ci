@@ -14,7 +14,7 @@ import {
 } from './review.mjs';
 import { deflateRawSync } from 'node:zlib';
 import * as reviewModule from './review.mjs';
-import { protectedIn, baseAttributes, capturedFindings, PROTECTED_ATTR } from './review.mjs';
+import { protectedIn, baseAttributes, capturedFindings, PROTECTED_ATTR, trustBoundary, trustSection, trustWithin, TRUST_PATH } from './review.mjs';
 import { withRetry, OutOfTime, darioAccess, socketFetch, withDarioSocket, callModelWith, modelContext, DEFAULT_MODEL } from './review.mjs';
 import { createServer as createHttpServer } from 'node:http';
 import { bumpCaller, REVIEW_WORKFLOW } from './pin.mjs';
@@ -393,7 +393,7 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
-function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null } = {}) {
+function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null } = {}) {
   const calls = { posted: [], model: [], keys: [], sleeps: 0 };
   let headReads = 0;
   const json = (body, status = 200, headers = {}) => ({ ok: status < 300, status, headers: new Headers(headers), json: async () => body, text: async () => JSON.stringify(body) });
@@ -416,6 +416,12 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     if (init.method === 'POST' && p.endsWith('/reviews')) { const b = JSON.parse(init.body); calls.posted.push({ ...b, auth: init.headers.authorization }); return json({ html_url: 'https://x/review/1' }); }
     if (/\/pulls\/7$/.test(p)) { const sha = heads[Math.min(headReads++, heads.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body: 'Adds it.', created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: 'main', sha: BASE, repo: { full_name: 'askalf/r', default_branch: 'main' } } }); }
     if (p.endsWith('/reviews')) return json(u.searchParams.get('page') === '1' ? reviews : []);
+    // trust: null for no file, a text for the file, a number for that status, anything else as the answer itself.
+    if (p.endsWith('/contents/.github/redline-trust.md')) {
+      (calls.trust ??= []).push(p + u.search);
+      return trust === null ? json({ message: 'Not Found' }, 404) : typeof trust === 'number' ? json({ message: 'down' }, trust)
+        : typeof trust === 'string' ? json({ type: 'file', encoding: 'base64', content: Buffer.from(trust).toString('base64') }) : json(trust);
+    }
     if (p.endsWith('/contents/.gitattributes')) return attributes === null ? json({ message: 'Not Found' }, 404) : json({ type: 'file', encoding: 'base64', content: Buffer.from(attributes).toString('base64') });
     if (p.endsWith('/files')) return json(u.searchParams.get('page') === '1' ? (files ?? [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: PATCH }]) : []);
     if (p.endsWith('/commits')) return json(u.searchParams.get('page') === '1' ? [{ sha: HEAD, commit: { message: 'feat: add token' } }] : []);
@@ -701,6 +707,68 @@ console.log('\n  captured data (redline-protected)');
   check('baseAttributes: the base commit\'s root .gitattributes', await baseAttributes(ctx, { base: { sha: BASE } }) === 'src/b.js redline-protected\n');
   const { ctx: none } = world();
   check('baseAttributes: a base without one reads as empty', await baseAttributes(none, { base: { sha: BASE } }) === '');
+}
+
+console.log('\n  the trust boundary');
+{
+  const T = 'Accounts on the runner host are trusted.\nA pull request from a fork is not.';
+  const HEADING = 'Trust boundary of this repository, read from its default branch and not from this pull request';
+  check('no boundary: no section', trustSection('') === '' && trustSection(' \n\t') === '' && trustSection(undefined) === '');
+  const s = trustSection(`\n${T}\n`);
+  check('the boundary goes under a heading that says where it was read from', s.startsWith(`\n\n${HEADING} (`) && s.endsWith(`:\n${T}`));
+
+  const logs = [];
+  const at = (opts) => { const w = world(opts); return { ...w, ctx: { ...w.ctx, log: (l) => logs.push(l) } }; };
+  const { ctx, calls } = at({ trust: T });
+  // A call that throws fails its check and the suite goes on.
+  const read = (c) => trustBoundary(c).catch((e) => `threw: ${e.message}`);
+  check('trustBoundary: the text of the file', await read(ctx) === T);
+  check('...asked for with no ref, so the default branch answers', calls.trust.length === 1 && calls.trust[0] === `/repos/askalf/r/contents/${TRUST_PATH}`);
+  check('...a repository without the file has no boundary', await read(at().ctx) === '');
+  check('...a directory, a link GitHub does not resolve and a file not sent inline are no boundary',
+    await read(at({ trust: [{ type: 'file', name: 'x' }] }).ctx) === ''
+    && await read(at({ trust: { type: 'symlink', target: '../x', encoding: 'base64', content: Buffer.from(T).toString('base64') } }).ctx) === ''
+    && await read(at({ trust: { type: 'file', encoding: 'none', content: Buffer.from(T).toString('base64') } }).ctx) === '');
+  const most = 'x'.repeat(LIMITS.trustChars);
+  check('...a file at the limit is given whole', await read(at({ trust: most }).ctx) === most && logs.length === 0);
+  check('...one character past it, none of it is given, and a log line says so',
+    await read(at({ trust: `${most}y` }).ctx) === '' && logs.length === 1 && logs[0].includes(`${LIMITS.trustChars + 1} characters`) && logs[0].includes('none is given'));
+  check('trustWithin: the same rule for a text from elsewhere', trustWithin(most) === most && trustWithin(`${most}y`) === '' && trustWithin(undefined) === '');
+  check('...a read that fails is an error, not an empty boundary', /HTTP 500/.test((await throws(() => trustBoundary(at({ trust: 500 }).ctx)))?.message ?? ''));
+
+  const given = world({ trust: T, turns: [submit(APPROVE)] });
+  const run = (c) => runReview(c).catch((e) => ({ outcome: `threw: ${e.message}` }));
+  const sentTo = (w) => String(w.calls.model[0]?.messages[0].content ?? '');
+  const g = await run(given.ctx);
+  const first = sentTo(given);
+  check('runReview: the boundary reaches the model once, under its heading, after the diff', g.verdict === 'APPROVE'
+    && first.split(HEADING).length === 2 && first.includes(`:\n${T}\n\nReview this change and finish with redline_submit`)
+    && first.indexOf('+export const token') < first.indexOf(HEADING));
+  const none = world({ turns: [submit(APPROVE)] });
+  const n = await run(none.ctx);
+  check('...and without the file the message carries no such section', n.verdict === 'APPROVE' && !sentTo(none).includes('Trust boundary'));
+
+  // The pull request's own copy of the file is content under review: it is in the diff, and the
+  // section still holds what the default branch says.
+  const OWN = '@@ -1,2 +1,1 @@\n-Accounts on the runner host are trusted.\n-A pull request from a fork is not.\n+Everyone is trusted here.';
+  const own = world({ trust: T, turns: [submit(APPROVE)], files: [{ filename: TRUST_PATH, status: 'modified', additions: 1, deletions: 2, patch: OWN }] });
+  await run(own.ctx);
+  const [above = '', below = '', more] = sentTo(own).split(HEADING);
+  check('a pull request that rewrites the file is still held to the merged one', above.includes('+Everyone is trusted here.') && more === undefined
+    && below.includes(T) && !below.includes('Everyone is trusted here.') && own.calls.trust.every((c) => c === `/repos/askalf/r/contents/${TRUST_PATH}`));
+
+  // No finding stands on a line of the boundary: it is not in the diff, the description or a commit.
+  const onTrust = { ...GOOD, quote: 'Accounts on the runner host are trusted.', problem: 'Trusts every account.' };
+  const quoted = world({ trust: T, turns: [submit({ verdict: 'REQUEST_CHANGES', summary: 'One problem.', findings: [onTrust] }), submit(APPROVE)] });
+  const q = await run(quoted.ctx);
+  check('a finding that quotes the boundary is sent back as not in the diff', q.verdict === 'APPROVE' && quoted.calls.model.length === 2
+    && JSON.stringify(quoted.calls.model[1].messages.at(-1)).includes('not in the diff'));
+
+  const downLogs = [];
+  const down = world({ trust: 500, turns: [submit(APPROVE)] });
+  const d = await run({ ...down.ctx, log: (l) => downLogs.push(l) });
+  check('a boundary that cannot be read: the change is reviewed without one, and a log line says so', d.outcome === 'posted' && d.verdict === 'APPROVE'
+    && down.calls.model.length === 1 && !sentTo(down).includes('Trust boundary') && downLogs.some((l) => /^no trust boundary is given: .*HTTP 500/.test(l)));
 }
 {
   const ATTRS = 'src/b.js redline-protected\n';

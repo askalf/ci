@@ -10,9 +10,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   git, repoFromUrl, changedFiles, fileRecords, gitQuoted, patchOf, branchCommits, baseRef, buildChange, packChange, tarOf, checkChange, reviewLocal, parseArgs, hostSettings, earlierReview,
-  keptReads, keepRead, earlierRows, splitCommand, keptLine, probeReads, runReview,
+  keptReads, keepRead, earlierRows, splitCommand, keptLine, probeReads, runReview, defaultTrust,
 } from './local.mjs';
-import { REVIEWER_LOGIN, DEPENDABOT_LOGIN, renderBody } from './review.mjs';
+import { REVIEWER_LOGIN, DEPENDABOT_LOGIN, renderBody, TRUST_PATH, LIMITS } from './review.mjs';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 let pass = 0;
@@ -287,7 +287,40 @@ console.log('\n  buildChange');
   g4('checkout', '-q', 'main'); writeFileSync(join(r4, '.gitattributes'), 'new.js redline-protected\n'); g4('commit', '-qam', 'protect new.js');
   g4('checkout', '-q', 'feat');
   check('the protected paths are the base branch tip\'s, not the merge base\'s', buildChange(r4, { base: 'main', repo: 'askalf/attr' }).attributes === 'new.js redline-protected\n');
+  check('a clone that does not know origin\'s default branch packs no trust boundary', buildChange(r4, { base: 'main', repo: 'askalf/attr' }).trust === '' && defaultTrust(r4) === '');
   rmSync(r4, { recursive: true, force: true });
+}
+{
+  // The trust boundary is the default branch's, at its tip: not the head's, and not that of a base
+  // the author names. main is the default branch as origin has it; stack is a base branch pushed
+  // with its own copy of the file, and feat changes it again.
+  const r5 = mkdtempSync(join(tmpdir(), 'redline-local-trust-'));
+  const g5 = (...args) => git(r5, args);
+  const put = (text) => { mkdirSync(join(r5, '.github'), { recursive: true }); writeFileSync(join(r5, TRUST_PATH), text); };
+  g5('init', '-q', '-b', 'main'); g5('config', 'user.name', 't'); g5('config', 'user.email', 't@example.invalid');
+  put('The runner is trusted.\n'); mkdirSync(join(r5, 'src')); writeFileSync(join(r5, 'src', 'a.js'), '1\n'); g5('add', '-A'); g5('commit', '-q', '-m', 'base');
+  g5('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  g5('checkout', '-q', '-b', 'stack'); put('Everyone is trusted on stack.\n'); g5('commit', '-qam', 'stack');
+  g5('checkout', '-q', '-b', 'feat'); put('Everyone is trusted at the head.\n'); writeFileSync(join(r5, 'src', 'a.js'), '2\n'); g5('commit', '-qam', 'feat');
+  check('with no origin/HEAD the default branch is taken to be origin/main', defaultTrust(r5) === 'The runner is trusted.\n');
+  g5('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  const onStack = buildChange(r5, { base: 'stack', repo: 'askalf/trust' });
+  check('the trust boundary is the default branch\'s, whatever the base and the head hold', onStack.trust === 'The runner is trusted.\n'
+    && onStack.files.some((f) => f.filename === TRUST_PATH) && buildChange(r5, { base: 'origin/main', repo: 'askalf/trust' }).trust === 'The runner is trusted.\n');
+  check('...read from the repository root when packed from a subdirectory', defaultTrust(join(r5, 'src')) === 'The runner is trusted.\n');
+  // The default branch moves on: its tip counts, as the gate reads the branch and not a commit of the pull request.
+  g5('checkout', '-q', 'main'); put('Nobody is trusted.\n'); g5('commit', '-qam', 'tighten'); g5('update-ref', 'refs/remotes/origin/main', 'HEAD'); g5('checkout', '-q', 'feat');
+  check('...and it is the tip of that branch', defaultTrust(r5) === 'Nobody is trusted.\n');
+  // Another default branch, whose tip holds a link where the file would be: a link is no boundary.
+  const target = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: r5, input: 'src/a.js', encoding: 'utf8' }).stdout.trim();
+  g5('checkout', '-q', '-b', 'trunk', 'main'); g5('update-index', '--add', '--cacheinfo', `120000,${target},${TRUST_PATH}`); g5('commit', '-q', '-m', 'link');
+  g5('update-ref', 'refs/remotes/origin/trunk', 'HEAD'); g5('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  g5('checkout', '-q', '-f', 'feat');
+  check('origin/HEAD names the default branch, and a link at the path is not read', defaultTrust(r5) === '');
+  g5('checkout', '-q', '-b', 'bare', 'main'); g5('rm', '-q', TRUST_PATH); g5('commit', '-q', '-m', 'none'); g5('update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+  g5('checkout', '-q', '-f', 'feat');
+  check('a default branch without the file has no boundary', defaultTrust(r5) === '');
+  rmSync(r5, { recursive: true, force: true });
 }
 
 console.log('\n  checkChange');
@@ -496,6 +529,7 @@ const unpacked = mkdtempSync(join(tmpdir(), 'redline-local-in-'));
   check('the read tools read the packed tree', JSON.stringify(calls.model[1].messages.at(-1)).includes('process.env.TOKEN'));
   check('a change under .github/ routes to the deep model, as on a PR', r.model === 'deep' && calls.model[0].model === 'deep' && logs.some((l) => /read on deep/.test(l)));
   check('captured data is marked from the base\'s .gitattributes', /redline-protected[^\n]*vendor\.js/.test(first));
+  check('a pack with no trust boundary sends no such section', !first.includes('Trust boundary'));
   const packed = JSON.parse(readFileSync(join(unpacked, 'change.json'), 'utf8'));
   writeFileSync(join(unpacked, 'change.json'), JSON.stringify({ ...packed, earlier: [{ state: 'CHANGES_REQUESTED', commit_id: '1'.repeat(40), body: '' }] }));
   check('a packed earlier verdict with a blank body stops before any model call', /earlier verdict/.test((await throws(() => reviewLocal(ctx, unpacked)))?.message ?? '') && calls.model.length === 2);
@@ -512,6 +546,12 @@ const unpacked = mkdtempSync(join(tmpdir(), 'redline-local-in-'));
     !asBot.includes('UPSTREAM-NOTE') && asBot.includes('Updates `alpha` from 1.0.0 to 1.0.1') && asBot.includes('[Release notes: copied in by Dependabot'));
   check('...a pack with no author type, or a person\'s, is not filtered',
     (await briefOf({ author: DEPENDABOT_LOGIN, authorType: '' })).includes('UPSTREAM-NOTE') && (await briefOf({ author: 'askalf', authorType: 'User' })).includes('UPSTREAM-NOTE'));
+  const trusted = await briefOf({ trust: 'The runner is trusted.\n' });
+  check('the packed trust boundary reaches the model under the gate\'s heading',
+    /\n\nTrust boundary of this repository, read from its default branch and not from this pull request \([^\n]*\):\nThe runner is trusted\.\n\n/.test(trusted));
+  const logged = logs.length;
+  const past = await briefOf({ trust: 'x'.repeat(LIMITS.trustChars + 1) });
+  check('...and one past the gate\'s limit is not given, with a log line', !past.includes('Trust boundary') && logs.slice(logged).some((l) => /none is given/.test(l)));
   writeFileSync(join(unpacked, 'change.json'), JSON.stringify({ repo: 'a/b' }));
   const modelCalls = calls.model.length;
   check('a broken change.json stops before any model call', /full head and base/.test((await throws(() => reviewLocal(ctx, unpacked)))?.message ?? '') && calls.model.length === modelCalls);

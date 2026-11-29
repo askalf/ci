@@ -8,7 +8,7 @@
 //
 //   pack    runs in the repository to review. It writes a tar to stdout: change.json (the PR as
 //           review.mjs reads it from GitHub: files with per-file patches, commits, the base's
-//           .gitattributes, and with --pr the PR's title, body, author and earlier reviews) and tree/ (the
+//           .gitattributes, the default branch's trust boundary, and with --pr the PR's title, body, author and earlier reviews) and tree/ (the
 //           head's files as committed, for the read tools). --earlier <file>, given once per
 //           file and oldest first, adds an earlier Redline verdict the author kept: a CI
 //           review's verdict.json, or the saved output of an earlier `review` here. A review
@@ -50,7 +50,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
-  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, withModelsFile, REVIEWER_LOGIN, lastJudged,
+  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, TRUST_PATH, trustWithin, withModelsFile, REVIEWER_LOGIN, lastJudged,
 } from './review.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -63,6 +63,20 @@ export function git(cwd, args, { allowFail = false } = {}) {
     throw new Error(`git ${args[0]} failed: ${(r.stderr || r.error?.message || '').trim().slice(0, 300)}`);
   }
   return r.stdout;
+}
+
+/**
+ * The repository's trust boundary as this clone holds it: TRUST_PATH at the tip of origin's default
+ * branch, whatever --base names, as the gate reads the default branch whatever a pull request's
+ * base is. '' when the clone does not know that branch, or when its tip has no regular file there
+ * (a link is not followed).
+ */
+export function defaultTrust(cwd) {
+  const tip = git(cwd, ['rev-parse', '-q', '--verify', `${baseRef(cwd)}^{commit}`], { allowFail: true })?.trim();
+  if (!tip) return '';
+  const entry = git(cwd, ['ls-tree', '--full-tree', tip, '--', TRUST_PATH], { allowFail: true }) ?? '';
+  if (!/^100(?:644|755) blob /.test(entry)) return '';
+  return git(cwd, ['show', `${tip}:${TRUST_PATH}`], { allowFail: true }) ?? '';
 }
 
 /** owner/name from a GitHub remote URL (https or ssh), or null. Pure. */
@@ -289,7 +303,7 @@ export function buildChange(cwd, opts = {}) {
     authorType: opts.body === undefined ? String(pr?.user?.type ?? '') : '',
     head: { ref: headRef, sha: head },
     base: { ref: ref.replace(/^origin\//, ''), sha: base },
-    files, commits, attributes, reviews, earlier: opts.earlier ?? [], since,
+    files, commits, attributes, trust: defaultTrust(cwd), reviews, earlier: opts.earlier ?? [], since,
   };
 }
 
@@ -428,7 +442,7 @@ export async function reviewLocal(ctx, dir) {
   const judged = lastJudged(reviews, c.head.sha);
   const since = c.since && judged?.commit_id === c.since.head ? c.since : null;
   if (c.since && !since) ctx.log?.(`the pack's delta starts at ${c.since.head.slice(0, 7)}, which is not the head last judged, so the whole change is shown`);
-  const { review: r, verdict, notes } = await reviewChange(review, { pr, files: c.files, commits: c.commits, reviews, protectedSet, since });
+  const { review: r, verdict, notes } = await reviewChange(review, { pr, files: c.files, commits: c.commits, reviews, protectedSet, since, trust: trustWithin(c.trust, ctx.log) });
   return { verdict, body: renderBody(r, verdict, c.head.sha, notes), model: review.model };
 }
 

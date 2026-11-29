@@ -96,6 +96,21 @@ the last request and leaves the PR to a person, under the rule `round-cap`. A di
 artifact, is reused, and the run writes it to its own `verdict.json` so every finished run carries
 the verdict of its head.
 
+### The trust boundary
+
+A repository can state who its owners trust inside it, such as the accounts on a runner host or a
+job's own commands, in `.github/redline-trust.md`. The review asks GitHub for that file with no
+ref, so the answer is the default branch's, whatever the pull request's head or base branch holds.
+The text goes into the first message after the changed files, under a heading that says where it
+was read from and that it bounds who is weighed as an attacker. How a finding is weighed against
+it is the prompt's rule; this script only delivers the text.
+
+No file there, or anything GitHub does not send as a file's text, is no boundary. A file past 8,000
+characters is not given at all, and a read that fails gives none either: the log says so in both
+cases, and the change is reviewed without a boundary. The text is not added to what a finding may
+quote. A pull request that changes the file is reviewed under the one already on the default
+branch.
+
 ### A second lens
 
 A caller on a self-hosted runner can have every head the review approves read once more, in the
@@ -206,7 +221,10 @@ with no second artifact is skipped without a warning.
 The same review, of a local branch that has no PR head yet, so a round of findings costs a minute
 instead of a push, a CI run and a dispatch. `local.mjs pack` runs in the repository to review and
 writes a tar to stdout: the change as `review.mjs` reads a PR from GitHub (per-file patches, commits,
-the base commit's `.gitattributes`) and the head's tracked files. Both are what GitHub and the CI
+the base commit's `.gitattributes`, the trust boundary) and the head's tracked files. The trust
+boundary is `.github/redline-trust.md` at the tip of origin's default branch as the clone has it
+(`origin/HEAD`, else `origin/main`), whatever `--base` names, so a clone that has not fetched packs
+the boundary it last saw. Both are what GitHub and the CI
 checkout hold, whatever the local config says: each patch is its own diff record of the committed
 text in git's default form, from the repository root, and each file is its committed bytes (no
 export, eol or filter attribute applied; a symlink is a file holding its target). With `--pr <n>`
