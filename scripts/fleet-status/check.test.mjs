@@ -149,6 +149,33 @@ console.log('\n  the fixture passes');
   const results = checkCaller(FIXTURE);
   check('every check passes on the fixture', failing(results).length === 0, failing(results).join('\n'));
   check('the fixture exercises the matrix rule', results.some((r) => r.name.includes('Windows and macOS')));
+  // The fixture is the caller to copy, so it is run here against the events GitHub sends, read
+  // from run records (askalf/dario, 2026-11-29). A fork PR's pull_request_review run is filed
+  // under the base repository with no pull request listed, and the verdict post is a workflow_run
+  // run on the default branch. check.mjs holds a caller on the new triggers to both; only a caller
+  // still on the earlier triggers is exempt, until its pin carries the script that reads such a run.
+  // The condition is read with jobsOf, as the checker reads a folded if:, from the file as checked
+  // out with either line ending.
+  const lf = readFileSync(join(FIXTURE, 'fleet-status.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const HOME = 'askalf/example';
+  check('the fixture subscribes to the verdict post and the review relay finishing',
+    ['Redline post', 'Fleet review relay'].every((w) => workflowRunList(lf).includes(w))
+    && /^name: Redline post$/m.test(readFileSync(join(FIXTURE, 'redline-post.yml'), 'utf8')));
+  for (const [ending, own] of [['LF', lf], ['CRLF', lf.replace(/\n/g, '\r\n')]]) {
+    const cond = jobsOf(own).find((j) => j.id === 'status')?.cond ?? '';
+    const onRun = (event, headRepo, prs, head_branch) => evalIf(cond, { github: { repository: HOME, event_name: 'workflow_run',
+      event: { workflow_run: { event, head_branch, head_repository: { full_name: headRepo }, pull_requests: prs } } } });
+    check(`${ending}: the status job's if: is read whole`, cond.startsWith("(github.event_name == 'issue_comment'") && cond.endsWith("github.event.label.name == 'verified'))"));
+    check(`${ending}: the fixture's job runs when the verdict post finishes: a workflow_run run on the default branch, no PR listed`,
+      onRun('workflow_run', HOME, [], 'main') === true);
+    check(`${ending}: the fixture's job runs when a fork PR's review relay finishes: filed under this repository, no PR listed`,
+      onRun('pull_request_review', HOME, [], 'fix/typo') === true);
+    check(`${ending}: the fixture's job does not run for a same-repo PR's relay, a dispatched review, or a push finishing`,
+      !onRun('pull_request_review', HOME, [{ number: 7 }], 'feat/x') && !onRun('workflow_dispatch', HOME, [], 'main') && !onRun('push', HOME, [], 'main'));
+    check(`${ending}: the fixture's job still runs for a fork's CI and a same-repo PR's CI, and not for same-repo CI with no PR`,
+      onRun('pull_request', 'contributor/example', [], 'fix/typo') === true && onRun('pull_request', HOME, [{ number: 7 }], 'feat/x') === true
+      && !onRun('pull_request', HOME, [], 'feat/x'));
+  }
   check('the home and label are read from the status job', JSON.stringify(homeOf(readFileSync(join(FIXTURE, 'fleet-status.yml'), 'utf8'))) === '{"home":"askalf/example","label":"example-exec"}');
   const crlf = variant(Object.fromEntries(['fleet-status.yml', 'fleet-review-relay.yml', 'ci.yml'].map((f) => [f, (y) => y.replace(/\n/g, '\r\n')])));
   check('a CRLF checkout passes the same', failing(checkCaller(crlf)).length === 0, failing(checkCaller(crlf)).join('\n'));
@@ -320,11 +347,60 @@ const cases = [
   ['a relay that also fires on pushes', { 'fleet-review-relay.yml': (y) => y.replace('    types: [submitted, edited, dismissed]\n', '    types: [submitted, edited, dismissed]\n  push:\n') }, /relay fires on every review submitted, edited or dismissed/],
   ['a relay with a token',{ 'fleet-review-relay.yml': (y) => y.replace('permissions: {}', 'permissions:\n  contents: read') }, /relay has no token/],
   ['no relay', { 'fleet-review-relay.yml': null }, /relay is listed/],
+  // What a fork PR's lanes, and a head a PR leaves, depend on.
+  ['a fork\'s relay told by its head repository, which GitHub never sends', { [STATUS]: (y) => y.replace(
+    "(contains(fromJSON('[\"pull_request_review\",\"workflow_run\"]'), github.event.workflow_run.event) &&\n         github.event.workflow_run.pull_requests[0] == null)",
+    "(github.event.workflow_run.event == 'pull_request_review' &&\n         github.event.workflow_run.head_repository.full_name != github.repository)") }, /review relay finishing on a fork PR runs it/],
+  ['the verdict post finishing kept out', { [STATUS]: (y) => y.replace('["pull_request_review","workflow_run"]', '["pull_request_review"]') }, /verdict post finishing runs it/],
+  ['the verdict post not listed', { [STATUS]: (y) => y.replace(", 'Redline post']", ']') }, /verdict post, Redline post, is here and listed/],
+  ['no verdict post workflow', { 'redline-post.yml': null }, /verdict post, Redline post, is here and listed/],
+  ['the pull_request_target events not let in', { [STATUS]: (y) => y.replace("      github.event_name == 'pull_request_target' ||\n", '') }, /a PR opening, reopening, being pushed to and closing run it/],
+  ['a close let in for same-repo PRs alone', { [STATUS]: (y) => y.replace("      github.event_name == 'pull_request_target' ||\n",
+    "      (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository) ||\n") }, /a PR opening, reopening, being pushed to and closing run it/],
+  ['a fork PR opening kept out of the job', { [STATUS]: (y) => y.replace("      github.event_name == 'pull_request_target' ||\n",
+    "      (github.event_name == 'pull_request_target' && contains(fromJSON('[\"closed\",\"synchronize\"]'), github.event.action)) ||\n") }, /a PR opening, reopening, being pushed to and closing run it/],
+  ['no former head', { [STATUS]: (y) => y.replace(/\n {10}former-head: .*/, '') }, /exactly pr, head-repo, head-branch, per-commit, former-head/],
+  ['lanes per commit not asked for', { [STATUS]: (y) => y.replace("          per-commit: 'true'\n", '') }, /exactly pr, head-repo, head-branch, per-commit, former-head/],
+  ['a backfill that computes each PR alone beside a per-commit status job', { 'fleet-status-backfill.yml': (y) => y.replace("          per-commit: 'true'\n", '') }, /backfill's one step is the pinned action with all-open and per-commit/],
+  ['a backfill with lanes per commit turned off', { 'fleet-status-backfill.yml': (y) => y.replace("per-commit: 'true'", "per-commit: 'false'") }, /backfill computes lanes per commit, as the status job does/],
+  ['lanes per commit turned off', { [STATUS]: (y) => y.replace("per-commit: 'true'", "per-commit: 'false'") }, /computes lanes per commit/],
+  ['a fork PR opening not heard', { [STATUS]: (y) => y.replace('    types: [opened, reopened, closed, synchronize]\n', '    types: [closed, synchronize]\n') }, /runs on exactly the events its lanes read/],
+  ['a former head that is not the push\'s before', { [STATUS]: (y) => y.replace('former-head: ${{ github.event.before }}', 'former-head: ${{ github.event.after }}') }, /former head from the push event's before/],
+  ['a close not subscribed to', { [STATUS]: (y) => y.replace('    types: [opened, reopened, closed, synchronize]\n', '    types: [opened, reopened, synchronize]\n') }, /runs on exactly the events its lanes read/],
+  ['a push heard twice, on pull_request too', { [STATUS]: (y) => y.replace('    types: [ready_for_review, labeled, unlabeled]\n', '    types: [synchronize, ready_for_review, labeled, unlabeled]\n') }, /runs on exactly the events its lanes read/],
 ];
 for (const [name, edits, expect] of cases) {
   const names = caught(edits);
   check(`${name}: caught`, names.some((n) => expect.test(n)), names.join('\n') || '(nothing failed)');
 }
+// A caller whose pin has not moved: the earlier triggers, the three inputs, and either if: it can
+// have (the one main's callers hold, and the one that also lets in a base-repo relay and the verdict
+// post). Both pass, held to the rules as they were.
+const toEarlier = (y) => y
+  .replace('    types: [ready_for_review, labeled, unlabeled]\n  pull_request_target:\n    types: [opened, reopened, closed, synchronize]\n',
+    '    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]\n')
+  .replace("      github.event_name == 'pull_request_target' ||\n", '')
+  .replace(/\n {10}former-head: .*/, '').replace("          per-commit: 'true'\n", '');
+const toMains = (y) => toEarlier(y).replace(
+  "(github.event.workflow_run.head_repository.full_name != github.repository ||\n          github.event.workflow_run.pull_requests[0] != null)) ||\n        (contains(fromJSON('[\"pull_request_review\",\"workflow_run\"]'), github.event.workflow_run.event) &&\n         github.event.workflow_run.pull_requests[0] == null)))",
+  "github.event.workflow_run.head_repository.full_name == github.repository &&\n         github.event.workflow_run.pull_requests[0] != null) ||\n        (contains(fromJSON('[\"pull_request\",\"pull_request_target\",\"pull_request_review\"]'), github.event.workflow_run.event) &&\n         github.event.workflow_run.head_repository.full_name != github.repository)))");
+const BACKFILL = 'fleet-status-backfill.yml';
+const backfillAlone = (y) => y.replace("          per-commit: 'true'\n", '');
+for (const [what, edit] of [['with the if: that lets the new runs in', toEarlier], ['with the if: main\'s callers hold', toMains]]) {
+  const names = caught({ [STATUS]: edit, [BACKFILL]: backfillAlone });
+  check(`a caller on the earlier triggers, ${what}, passes`, names.length === 0, names.join('\n'));
+}
+{
+  const y = readFileSync(join(FIXTURE, STATUS), 'utf8');
+  check('the two earlier callers differ, and neither is the fixture', toMains(y) !== toEarlier(y) && toEarlier(y) !== y && /head_repository\.full_name != github\.repository\)\)\)/.test(toMains(y)));
+}
+check('a caller on the earlier triggers is not held to the verdict post', caught({ [STATUS]: toEarlier, [BACKFILL]: backfillAlone, 'redline-post.yml': null }).length === 0);
+check('a caller on the earlier triggers may not backfill per commit: its status job computes each PR alone',
+  caught({ [STATUS]: toEarlier }).join() === 'the backfill\'s one step is the pinned action with all-open alone, and no other key');
+check('a caller on the earlier triggers may not ask for lanes per commit: it does not hear a fork PR open or any PR close',
+  caught({ [BACKFILL]: backfillAlone, [STATUS]: (y) => toEarlier(y).replace('          head-branch:', "          per-commit: 'true'\n          head-branch:") }).some((n) => /exactly pr, head-repo, head-branch, and no other key/.test(n)));
+check('a caller on the earlier triggers may not pass a former head',
+  caught({ [BACKFILL]: backfillAlone, [STATUS]: (y) => toEarlier(y).replace('          head-branch:', '          former-head: ${{ github.event.before }}\n          head-branch:') }).some((n) => /exactly pr, head-repo, head-branch, and no other key/.test(n)));
 check('a self-test with no paths filter, which runs on every PR, passes',
   failing(checkCaller(variant({ 'fleet-status-self-test.yml': (y) => y.replace('    paths:\n      - .github/workflows/**\n', '') }))).length === 0);
 check('a self-test that runs on every PR but only when it opens is caught',

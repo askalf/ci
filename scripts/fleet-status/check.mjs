@@ -12,7 +12,8 @@
 //     no checkout, no run step. That is what lets a fork's events run it with a write token.
 //   - The self-test runs on pull_request (and a dispatch) alone, and runs fleet-status-check: on
 //     every PR that changes a workflow, or on every PR where it is a required check.
-//   - The backfill, where there is one, is a dispatch that runs actions/fleet-status over every open PR.
+//   - The backfill, where there is one, is a dispatch that runs actions/fleet-status over every open
+//     PR, reporting the way the status job does (per commit, or each PR on its own).
 //   - Every runs-on, read per job in each form YAML allows (expression, flow list, block list,
 //     bare label, labels: mapping), names only GitHub's labels, self-hosted, or this repository's
 //     own (<repo>-exec, <repo>-build). The own-code expression sends a fork's PR, a Dependabot PR
@@ -28,6 +29,10 @@
 //     needs contexts are UNKNOWN: a guard keeps a fork out only if it is false whatever they hold.
 //   - The status action gets the PR number on every event that has one, and never runs dry.
 //   - The review relay is listed, fires on pull_request_review alone, and has no token or action.
+//   - A PR opening, reopening, being pushed to and closing are heard on pull_request_target, for
+//     every PR; the action is asked for lanes per commit and given the push's former head; and the
+//     verdict post is listed. A caller still on the earlier triggers (EARLIER_TRIGGERS) is held to
+//     the rules as they were until its pin has moved, and may not ask for lanes per commit.
 //
 // The home repository is read from the status job's runs-on, so the same check runs in a fork
 // repository, where github.repository is the fork's. The status job runs on the repository's own
@@ -484,7 +489,9 @@ export function runsOnKeys(y) {
 export const STATUS_TRIGGERS = [
   'on:',
   '  pull_request:',
-  '    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]',
+  '    types: [ready_for_review, labeled, unlabeled]',
+  '  pull_request_target:',
+  '    types: [opened, reopened, closed, synchronize]',
   '  pull_request_review:',
   '    types: [submitted, edited, dismissed]',
   '  issue_comment:',
@@ -493,6 +500,25 @@ export const STATUS_TRIGGERS = [
   '    workflows: <list>',
   '    types: [completed]',
 ];
+
+/**
+ * The triggers of a caller that has not moved yet: no pull_request_target, and a PR opening and
+ * being pushed to on pull_request. Such a caller is held to the rules as they were, since the
+ * rules above need the fleet-status script its next pin carries. It does not hear a fork PR open
+ * or any PR close, so it may not ask for lanes per commit: its inputs are the earlier three, and
+ * the script then computes each PR on its own. It goes once every caller has moved.
+ */
+export const EARLIER_TRIGGERS = [
+  'on:',
+  '  pull_request:',
+  '    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]',
+  ...STATUS_TRIGGERS.slice(5),
+];
+
+/** The status step's inputs, exactly, and the earlier caller's. */
+export const STATUS_INPUTS = ['pr', 'head-repo', 'head-branch', 'per-commit', 'former-head'];
+export const EARLIER_INPUTS = STATUS_INPUTS.slice(0, 3);
+export const VERDICT_POST_NAME = 'Redline post';
 
 /** The self-test's triggers, exactly: every PR that opens, updates or reopens with a workflow change. */
 export const SELF_TEST_TRIGGERS = [
@@ -637,8 +663,12 @@ export function checkCaller(dir, opts = {}) {
   // The refresh list and the triggers beside it.
   const list = workflowRunList(own);
   check('fleet-status.yml lists workflows to refresh on', (list ?? []).length > 0);
+  // A caller is on the triggers above or, until its pin has moved, on the earlier ones; which it
+  // is decides the rules below that differ.
+  const triggers = triggerLines(own).join('\n');
+  const earlier = triggers === EARLIER_TRIGGERS.join('\n');
   check('fleet-status.yml runs on exactly the events its lanes read, and on a listed run completing',
-    triggerLines(own).join('\n') === STATUS_TRIGGERS.join('\n'));
+    earlier || triggers === STATUS_TRIGGERS.join('\n'));
   const missing = misfits(list, beside.map((w) => [w.name, w.y]));
   check(`the workflows that run on pull requests are all listed${missing.length ? ` (missing: ${missing.join(', ')})` : ''}`, missing.length === 0);
   check('the status job accepts workflow_run events from pull_request and pull_request_target runs',
@@ -657,7 +687,7 @@ export function checkCaller(dir, opts = {}) {
   try {
     cancels = cancel === '' || cancel === 'false' ? false
       : cancelExpr === null ? true
-        : ['pull_request', 'pull_request_review', 'issue_comment', 'workflow_run'].some((event_name) => evalIf(cancelExpr, { github: { event_name } }));
+        : ['pull_request', 'pull_request_target', 'pull_request_review', 'issue_comment', 'workflow_run'].some((event_name) => evalIf(cancelExpr, { github: { event_name } }));
   } catch { cancels = true; }
   check('no run is cancelled by a newer one (cancel-in-progress false, absent, or an expression false for every event)', !cancels);
 
@@ -699,7 +729,27 @@ export function checkCaller(dir, opts = {}) {
     && onComment('## Verification at abc1234', { action: 'deleted' }));
   check('a fork\'s CI finishing runs it, though the event lists no PR', onRun('pull_request', FORKED, []));
   check('a fork\'s pull_request_target run finishing runs it', onRun('pull_request_target', FORKED, []));
-  check('the review relay finishing on a fork runs it', onRun('pull_request_review', FORKED, []));
+  if (earlier) {
+    check('the review relay finishing on a fork runs it', onRun('pull_request_review', FORKED, []));
+  } else {
+    // GitHub files a fork PR's pull_request_review run under the base repository and lists no pull
+    // request on it, so the fork cannot be told by the run's head repository: the empty list is
+    // what marks it. The verdict post is a workflow_run run on the default branch, and lists none.
+    check('the review relay finishing on a fork PR runs it: a run filed under this repository that lists no PR',
+      onRun('pull_request_review', HOME, []));
+    check('the verdict post finishing runs it: a workflow_run run that lists no PR', onRun('workflow_run', HOME, []));
+    check('a dispatched run finishing does not', !onRun('workflow_dispatch', HOME, []));
+    // The relay's run waits on an approval of an outside contributor's workflows; the verdict post
+    // waits on none, so it is what moves a fork PR's review lane when the verdict is posted.
+    check(`the verdict post, ${VERDICT_POST_NAME}, is here and listed`, Boolean(byName(VERDICT_POST_NAME)) && (list ?? []).includes(VERDICT_POST_NAME));
+    // pull_request_target runs the default branch's workflow with a write token for every PR, a
+    // fork's included, which the one pinned step makes safe. It is where a PR arriving at a head
+    // (opened, reopened, pushed to) and leaving one (pushed to, closed) are heard: either changes
+    // what the PRs at that head show, and a fork's own pull_request event cannot post.
+    const onTarget = (action, headRepo) => runs({ event_name: 'pull_request_target', event: { action, pull_request: { head: { repo: { full_name: headRepo } } } } });
+    check('a PR opening, reopening, being pushed to and closing run it, for a fork\'s PR and a same-repo PR',
+      ['opened', 'reopened', 'closed', 'synchronize'].every((action) => onTarget(action, FORKED) && onTarget(action, HOME)));
+  }
   check('the review relay finishing on a same-repo PR does not (its review event already ran)',
     !onRun('pull_request_review', HOME, [{ number: 7 }]));
   check('same-repo CI finishing runs it with a PR, not without',
@@ -718,8 +768,18 @@ export function checkCaller(dir, opts = {}) {
   // its checks computes the lanes from nothing.
   check('the status token reads what the action reads and writes statuses, and nothing more',
     jobPermissions(own).join() === STATUS_PERMISSIONS.join() && /^permissions: \{\}$/m.test(own));
-  check('the status job\'s one step is the pinned action with exactly pr, head-repo and head-branch, and no other key',
-    onlyStep(own, STATUS_ACTION, ['pr', 'head-repo', 'head-branch']));
+  const inputs = earlier ? EARLIER_INPUTS : STATUS_INPUTS;
+  check(`the status job's one step is the pinned action with exactly ${inputs.join(', ')}, and no other key`,
+    onlyStep(own, STATUS_ACTION, inputs));
+  // The head a push moved the PR from is the event's own `before`; any other value would have the
+  // script compute a head the event says nothing about.
+  if (!earlier) {
+    // Lanes per commit are right only where every arrival and departure is heard, which is what
+    // the triggers above are; the two go together.
+    check('the action computes lanes per commit', /^ {10}per-commit: 'true'$/m.test(step));
+    check('the action gets the former head from the push event\'s before',
+      /^ {10}former-head: \$\{\{ github\.event\.before \}\}$/m.test(step));
+  }
   check(`the status job runs ${STATUS_ACTION} at a full commit sha, and no other action`,
     usesOf(own).length === 1 && new RegExp(`^${STATUS_ACTION}@[0-9a-f]{40}$`).test(usesOf(own)[0] ?? ''));
   check('the status job has no run step', !/^\s+(?:- )?run:/im.test(own));
@@ -771,8 +831,18 @@ export function checkCaller(dir, opts = {}) {
       usesOf(backfill.y).length === 1 && /^ {10}all-open: (?:'true'|"true"|true)$/m.test(bstep) && !/^\s+(?:- )?run:/im.test(backfill.y));
     check('the backfill is one job with only runs-on, timeout-minutes, permissions and steps',
       jobs(backfill.y).length === 1 && jobKeysOf(backfill.y, jobs(backfill.y)[0]).join() === 'runs-on,timeout-minutes,permissions,steps');
-    check('the backfill\'s one step is the pinned action with all-open alone, and no other key',
-      onlyStep(backfill.y, STATUS_ACTION, ['all-open']));
+    // The backfill writes the same statuses the status job does, so it reports the same way: per
+    // commit where the caller hears every arrival and departure, each PR on its own where it does
+    // not. A backfill that computed each PR alone beside a per-commit status job would turn a head
+    // an unapproved PR shares green, with no event to put it back.
+    if (earlier) {
+      check('the backfill\'s one step is the pinned action with all-open alone, and no other key',
+        onlyStep(backfill.y, STATUS_ACTION, ['all-open']));
+    } else {
+      check('the backfill\'s one step is the pinned action with all-open and per-commit, and no other key',
+        onlyStep(backfill.y, STATUS_ACTION, ['all-open', 'per-commit']));
+      check('the backfill computes lanes per commit, as the status job does', /^ {10}per-commit: 'true'$/m.test(bstep));
+    }
   }
 
   // runs-on: our own code on our runners, code nobody here wrote never, a fork repository never.
