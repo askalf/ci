@@ -154,23 +154,28 @@ console.log('\n  the fixture passes');
   // under the base repository with no pull request listed, and the verdict post is a workflow_run
   // run on the default branch. check.mjs does not hold callers to these yet: one still on the old
   // if: fails them, and cannot take the new if: before its pin carries the script that reads such a run.
-  const own = readFileSync(join(FIXTURE, 'fleet-status.yml'), 'utf8');
+  // The condition is read with jobsOf, as the checker reads a folded if:, from the file as checked
+  // out with either line ending.
+  const lf = readFileSync(join(FIXTURE, 'fleet-status.yml'), 'utf8').replace(/\r\n/g, '\n');
   const HOME = 'askalf/example';
-  const cond = (/^    if: >-\n((?: {6}.*\n)+)/m.exec(own)?.[1] ?? '').split('\n').map((l) => l.trim()).join(' ').trim();
-  const onRun = (event, headRepo, prs, head_branch) => evalIf(cond, { github: { repository: HOME, event_name: 'workflow_run',
-    event: { workflow_run: { event, head_branch, head_repository: { full_name: headRepo }, pull_requests: prs } } } });
   check('the fixture subscribes to the verdict post and the review relay finishing',
-    ['Redline post', 'Fleet review relay'].every((w) => workflowRunList(own).includes(w))
+    ['Redline post', 'Fleet review relay'].every((w) => workflowRunList(lf).includes(w))
     && /^name: Redline post$/m.test(readFileSync(join(FIXTURE, 'redline-post.yml'), 'utf8')));
-  check('the fixture\'s job runs when the verdict post finishes: a workflow_run run on the default branch, no PR listed',
-    onRun('workflow_run', HOME, [], 'main') === true);
-  check('the fixture\'s job runs when a fork PR\'s review relay finishes: filed under this repository, no PR listed',
-    onRun('pull_request_review', HOME, [], 'fix/typo') === true);
-  check('the fixture\'s job does not run for a same-repo PR\'s relay, a dispatched review, or a push finishing',
-    !onRun('pull_request_review', HOME, [{ number: 7 }], 'feat/x') && !onRun('workflow_dispatch', HOME, [], 'main') && !onRun('push', HOME, [], 'main'));
-  check('the fixture\'s job still runs for a fork\'s CI and a same-repo PR\'s CI, and not for same-repo CI with no PR',
-    onRun('pull_request', 'contributor/example', [], 'fix/typo') === true && onRun('pull_request', HOME, [{ number: 7 }], 'feat/x') === true
-    && !onRun('pull_request', HOME, [], 'feat/x'));
+  for (const [ending, own] of [['LF', lf], ['CRLF', lf.replace(/\n/g, '\r\n')]]) {
+    const cond = jobsOf(own).find((j) => j.id === 'status')?.cond ?? '';
+    const onRun = (event, headRepo, prs, head_branch) => evalIf(cond, { github: { repository: HOME, event_name: 'workflow_run',
+      event: { workflow_run: { event, head_branch, head_repository: { full_name: headRepo }, pull_requests: prs } } } });
+    check(`${ending}: the status job's if: is read whole`, cond.startsWith("(github.event_name == 'issue_comment'") && cond.endsWith("github.event.label.name == 'verified'))"));
+    check(`${ending}: the fixture's job runs when the verdict post finishes: a workflow_run run on the default branch, no PR listed`,
+      onRun('workflow_run', HOME, [], 'main') === true);
+    check(`${ending}: the fixture's job runs when a fork PR's review relay finishes: filed under this repository, no PR listed`,
+      onRun('pull_request_review', HOME, [], 'fix/typo') === true);
+    check(`${ending}: the fixture's job does not run for a same-repo PR's relay, a dispatched review, or a push finishing`,
+      !onRun('pull_request_review', HOME, [{ number: 7 }], 'feat/x') && !onRun('workflow_dispatch', HOME, [], 'main') && !onRun('push', HOME, [], 'main'));
+    check(`${ending}: the fixture's job still runs for a fork's CI and a same-repo PR's CI, and not for same-repo CI with no PR`,
+      onRun('pull_request', 'contributor/example', [], 'fix/typo') === true && onRun('pull_request', HOME, [{ number: 7 }], 'feat/x') === true
+      && !onRun('pull_request', HOME, [], 'feat/x'));
+  }
   check('the home and label are read from the status job', JSON.stringify(homeOf(readFileSync(join(FIXTURE, 'fleet-status.yml'), 'utf8'))) === '{"home":"askalf/example","label":"example-exec"}');
   const crlf = variant(Object.fromEntries(['fleet-status.yml', 'fleet-review-relay.yml', 'ci.yml'].map((f) => [f, (y) => y.replace(/\n/g, '\r\n')])));
   check('a CRLF checkout passes the same', failing(checkCaller(crlf)).length === 0, failing(checkCaller(crlf)).join('\n'));

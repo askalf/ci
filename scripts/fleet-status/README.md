@@ -10,7 +10,7 @@ statuses on every pull request head, and a merge waits on both:
 
 | piece | what it is |
 |---|---|
-| `actions/fleet-status` | runs `fleet-status.mjs` on the runner's own Node (a JavaScript action, no setup-node): reads the PR through the REST API in two parallel rounds and posts what differs from the head's newest statuses, then reads again and corrects a stale overwrite (three passes at most). `all-open: true` does every open same-repo PR, the backfill. A run in the repository that names no PR does every open fork PR. |
+| `actions/fleet-status` | runs `fleet-status.mjs` on the runner's own Node (a JavaScript action, no setup-node): lists the open PRs, reads each PR at the head through the REST API in two parallel rounds and posts what differs from the head's newest statuses, then reads again and corrects a stale overwrite (three passes at most). `all-open: true` does every open same-repo PR, the backfill. A run in the repository that names no PR does every open fork PR. |
 | `actions/fleet-status-check` | runs `check.mjs` over a caller's `.github/workflows`, as that repository's `self-test` job. |
 | `fleet-status.test.mjs` | the lane rules, and the CLI against a stubbed GitHub. |
 | `check.test.mjs` | the checker over `test-fixtures/caller`, a caller that passes, and over copies with one thing broken each. |
@@ -45,14 +45,20 @@ default branch and waits for nobody, so the lanes follow Redline's review as soo
 Neither run says which PR it was for, and there are few fork PRs open at a time, so the script
 reads them all; a PR whose lanes are already right gets no post.
 
-A run over several PRs posts per head, not per PR. A commit status sits on the commit, so two
-open PRs at one head (the same branch tip pushed to two forks) show the same statuses, while
-Redline's reviews belong to each PR. Per lane the least favourable result stands, failure before
+## One head, several pull requests
+
+A commit status sits on the commit, not on a PR, so two open PRs at one head (the same branch tip
+in two forks, or in a fork and this repository) show the same statuses, while Redline's reviews
+belong to each PR. Every run, for one PR or for many, lists the open PRs at the start of each
+pass. The PRs it was run for choose the heads; before a head gets a status, every open PR at it is
+read, whichever of them the run chose. Per lane the least favourable result stands, failure before
 pending before success, so no PR at that head shows a green lane that is not its own and the order
-GitHub lists them in decides nothing. A PR that cannot be read, or whose head takes no status,
-does not stop the others: the run posts the rest, names the ones it could not report and fails.
-A head listed for a PR that could not be read gets no post from the PRs beside it. A run for one
-PR computes that PR alone, as before.
+GitHub lists them in decides nothing. When one of them cannot be read, the head gets no post. A PR
+that moved to another head between passes is counted where it now is, and a PR at no chosen head
+is never read.
+
+A run that chose several PRs keeps going past a head it cannot read or post to: it reports the
+rest, names the PRs it chose there and exits 1. A run for one PR fails on its first error.
 
 ## A caller
 

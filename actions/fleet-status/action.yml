@@ -15,7 +15,7 @@
 #
 # The job needs `statuses: write` and `contents`, `pull-requests`, `issues` and `checks` read.
 name: Fleet status
-description: Post the fleet/verify and fleet/review statuses on a pull request's head, or on every open same-repo pull request.
+description: Post the fleet/verify and fleet/review statuses on a pull request's head, on every open fork pull request's, or on every open same-repo pull request's.
 
 inputs:
   token:
@@ -31,7 +31,7 @@ inputs:
     required: false
     default: ''
   head-branch:
-    description: A workflow_run's head branch, with head-repo.
+    description: A workflow_run's head branch. With a head-repo that is not this repository it names the fork's branch; with this repository as head-repo it names no PR and is not read.
     required: false
     default: ''
   all-open:
