@@ -16,7 +16,7 @@ import {
 } from './build.mjs';
 import { fetchCandidate, CANDIDATE_ARTIFACT, CANDIDATE_FILES } from './candidate.mjs';
 import {
-  TOOLS as FIX_TOOLS, AUTHOR, LIMITS, OUTCOMES, LESSONS, PROTECTED_ATTR, DEFAULT_MODEL, safeWritePath, stageable, commitSubject, descriptionProblem,
+  RUN_ACCOUNT_BOTH, TOOLS as FIX_TOOLS, AUTHOR, LIMITS, OUTCOMES, LESSONS, PROTECTED_ATTR, DEFAULT_MODEL, safeWritePath, stageable, commitSubject, descriptionProblem,
   hasAttributionTrailer, toolchainLines, lessonsAccess, sealResult,
 } from './fix.mjs';
 
@@ -439,14 +439,16 @@ if (!gitOk) {
     // pasted into the wrong line): refused before the candidate is read, so its bundle is never
     // fetched into the checkout, and the value is in no output file and not in the log.
     const SENTINEL = 'DK_SENTINEL_0123456789abcdefghijklmnop';
-    check('a build\'s run account: FIX_RUN_AS or FIX_RUN_VIA counts, a blank one is none, and a bad one says why without its value',
-      runAccountProblem('redline-run') === null && runAccountProblem('', '/opt/askalf/pitlane-runas') === null
+    check('a build\'s run account: FIX_RUN_AS or FIX_RUN_VIA counts and both do not, a blank one is none, and a bad one says why without its value',
+      runAccountProblem('redline-run') === null && runAccountProblem('', '/example/bin/run-as') === null
+        && runAccountProblem('redline-run', '/example/bin/run-as') === RUN_ACCOUNT_BOTH
         && runAccountProblem('', '') === NO_RUN_ACCOUNT && runAccountProblem(' ', ' ') === NO_RUN_ACCOUNT
         && /^FIX_RUN_VIA is not an absolute path/.test(runAccountProblem('', SENTINEL)) && !runAccountProblem('', SENTINEL).includes(SENTINEL));
     for (const [name, line, why] of [
       ['no run account', 'FIX_RUN_AS=', (notes) => notes === NO_RUN_ACCOUNT],
       ['a run account value that is no user name', `FIX_RUN_AS=${SENTINEL}`, (notes) => /^FIX_RUN_AS is not a user name/.test(notes)],
       ['a FIX_RUN_VIA that is no absolute path', `FIX_RUN_VIA=${SENTINEL}`, (notes) => /^FIX_RUN_VIA is not an absolute path/.test(notes)],
+      ['both run account settings', 'FIX_RUN_AS=redline-run\nFIX_RUN_VIA=/example/bin/run-as', (notes) => notes === RUN_ACCOUNT_BOTH],
     ]) {
       const v2 = fresh();
       const cliDir = mkdtempSync(join(tmpdir(), 'redline-build-verify-cli-'));

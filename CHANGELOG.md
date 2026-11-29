@@ -21,7 +21,9 @@ names the commit's date and the pull request it came from.
   through it, which must succeed, in place of `kill -1` and `ps`. A build's run account rule takes
   either setting; an env file that names both is refused. The access checks of the run account now
   count only an answer: a check it does not answer (a run account that cannot be reached, through
-  sudo or the command) refuses the run, where before it read as "cannot read the key".
+  sudo or the command) refuses the run, where before it read as "cannot read the key". And after a
+  reap of the run account's processes that does not succeed, the test gate no longer gives it the
+  checkout back or walks the gate's directories, and the run's own cleanup leaves its HOME.
 
 - A post GitHub refuses now says why. The reason of a refused review is in the `errors` list of
   GitHub's answer (a 422's `message` is only "Unprocessable Entity"), and the post step logged the

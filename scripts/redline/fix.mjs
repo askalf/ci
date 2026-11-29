@@ -1368,6 +1368,21 @@ export function runVia(value) {
   return s;
 }
 
+/** Why an env file's run account settings cannot be used together. */
+export const RUN_ACCOUNT_BOTH = 'FIX_RUN_AS and FIX_RUN_VIA both name a way to the run account; the env file must name one';
+
+/**
+ * An env file's run account settings as { runAs, via }: each checked (runAccount, runVia), and never
+ * both. Throws with the reason, which never holds a value. The build lane's preflight and the work
+ * itself both judge the settings here, so the two cannot disagree.
+ */
+export function runAccountSettings(runAs, via) {
+  const name = runAccount(runAs);
+  const command = runVia(via);
+  if (name && command) throw new Error(RUN_ACCOUNT_BOTH);
+  return { runAs: name, via: command };
+}
+
 /**
  * The argv that hands a command to the run account: sudo to `runAs`, or with `via` that command,
  * with --net when `net` (the package install). Pure.
@@ -1657,8 +1672,7 @@ export async function workCheckout(ctx, job) {
 
   let runAs;
   let via;
-  try { runAs = runAccount(ctx.runAs); via = runVia(ctx.runVia); } catch (e) { return refuse(e.message); }
-  if (runAs && via) return refuse('FIX_RUN_AS and FIX_RUN_VIA both name a way to the run account; the env file must name one');
+  try { ({ runAs, via } = runAccountSettings(ctx.runAs, ctx.runVia)); } catch (e) { return refuse(e.message); }
   // Whether the commands run as a run account; through FIX_RUN_VIA its name is learned below.
   const withRun = Boolean(runAs || via);
   // Where the directories the run account is given are made. A command handed over through
@@ -1701,11 +1715,15 @@ export async function workCheckout(ctx, job) {
   // Off until the run account has passed every check below, so a refused account (root, this
   // account, one that can read the key) is never sent kill -1, not even by the cleanup in finally.
   let armed = false;
+  // True from a reap that did not succeed until one that does: meanwhile a process of the run account
+  // may still run, so the checkout stays shut to it and nothing it can write is walked here.
+  let unreaped = false;
   // The directories the run account works in: the checkout and its HOME, and while the test gate
   // runs (gateTests), the gate's checkout and HOME as well.
   const workDirs = [root, home];
   const settle = () => {
     if (!withRun || !armed) return;
+    unreaped = true;
     if (via) {
       // The host side kills every process of the run account before it runs a command, so one more
       // command that succeeds is the proof; ps from here may not see that account's processes.
@@ -1721,6 +1739,7 @@ export async function workCheckout(ctx, job) {
       if (ps.status !== 0 && ps.status !== 1) throw new Error(`could not confirm that the run account has no process left (ps exited ${ps.status})`);
       if (round >= 4) throw new Error(`the run account still has ${live.length} process(es) after five kills`);
     }
+    unreaped = false;
     // What it made is reachable here again, whatever it did to its own modes and ACLs (a command
     // can strip the inherited ACL and set 700): as owner, it gives itself traversal first, then
     // this account an explicit ACL entry, recursively. Then this account must reach every path;
@@ -1989,9 +2008,13 @@ export async function workCheckout(ctx, job) {
         return result('test', testCmd, t.exit, t.out, t.timedOut);
       } finally {
         workDirs.splice(2);
-        if (withRun) letIn();
-        for (const d of [dir, gateHome, trust]) {
-          try { rmSync(d, { recursive: true, force: true }); } catch (e) { ctx.log?.(`::warning::could not remove ${d}: ${e.code ?? e.message}`); }
+        // After a reap that did not succeed, the checkout and HOME stay shut to the run account and
+        // the gate's directories, which it can write, are left to the host's cleanup.
+        if (!unreaped) {
+          if (withRun) letIn();
+          for (const d of [dir, gateHome, trust]) {
+            try { rmSync(d, { recursive: true, force: true }); } catch (e) { ctx.log?.(`::warning::could not remove ${d}: ${e.code ?? e.message}`); }
+          }
         }
       }
     };
@@ -2297,7 +2320,8 @@ export async function workCheckout(ctx, job) {
   } finally {
     // Cleanup never replaces the result: a failure here is a warning.
     try { settle(); } catch (e) { ctx.log?.(`::warning::${e.message}`); }
-    for (const dir of [home, gitHome]) {
+    // gitHome is this account's alone; HOME is the run account's, removed only once a reap succeeded.
+    for (const dir of unreaped ? [gitHome] : [home, gitHome]) {
       try { rmSync(dir, { recursive: true, force: true }); } catch (e) { ctx.log?.(`::warning::could not remove ${dir}: ${e.code ?? e.message}`); }
     }
   }

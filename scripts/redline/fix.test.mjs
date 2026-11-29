@@ -705,7 +705,7 @@ console.log('\n  the run account and the proxy');
   let pasted = '';
   try { runVia('dk_0123456789abcdefghij'); } catch (e) { pasted = e.message; }
   check('FIX_RUN_VIA: an absolute path or nothing; anything else throws, and the value is never in the error',
-    runVia('/opt/askalf/pitlane-runas') === '/opt/askalf/pitlane-runas' && runVia(' /x ') === '/x' && runVia('') === '' && runVia(undefined) === ''
+    runVia('/example/bin/run-as') === '/example/bin/run-as' && runVia(' /x ') === '/x' && runVia('') === '' && runVia(undefined) === ''
       && ['opt/x', '/a b', '/a/../b', '/a/./b', '/..', '/a;b', '/a$(id)', 'dk_0123456789abcdefghij'].every(viaRejects)
       && /^FIX_RUN_VIA is not an absolute path/.test(pasted) && !pasted.includes('dk_'));
   check('the way in: sudo to the account, or the host command, with --net for the install alone',
@@ -1575,15 +1575,20 @@ if (!gitOk) {
       // account's uid, the access checks as the sudo stand-in does, `true` as told, and runs the rest
       // as this account.
       const via = join(stub, 'runvia');
-      const viaStub = ({ trueWorks = true, name = 'gr-test', answers = true } = {}) => {
+      // `failAfterGate`: the `true` after a command of the test gate's (its HOME in the line before) fails.
+      // A logging ps stands in front of the real one, so a ps this process runs shows in the log.
+      const realPs = spawnSync('sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).stdout.trim();
+      const viaStub = ({ trueWorks = true, name = 'gr-test', answers = true, failAfterGate = false } = {}) => {
         writeFileSync(via, [
           '#!/bin/sh', `echo "via $*" >> '${log}'`, `echo "$(pwd -P) $*" >> '${log}.cwd'`,
           '[ "$1" = --net ] && shift', '[ "$1" = -- ] || exit 125', 'shift',
           ...accessLines({ answers }),
           `case "$1 $2" in "id -un") echo '${name}'; exit 0;; "id -u") echo ${process.getuid() + 1}; exit 0;; esac`,
+          ...(failAfterGate ? [`[ "$1" = true ] && case "$(tail -n 2 '${log}' | head -n 1)" in *redline-gate-home-*) exit 1;; esac`] : []),
           `[ "$1" = true ] && exit ${trueWorks ? 0 : 1}`,
           'exec "$@"', '',
         ].join('\n'), { mode: 0o755 });
+        writeFileSync(join(stub, 'ps'), `#!/bin/sh\necho "ps $*" >> '${log}'\nexec '${realPs}' "$@"\n`, { mode: 0o755 });
       };
       const env = { ...process.env, PATH: `${stub}:${process.env.PATH}` };
       const repoWithTests = () => makeRepo({ pkg: { name: 'r', private: true, scripts: { test: 'node test.mjs' } } });
@@ -1718,7 +1723,7 @@ if (!gitOk) {
             && ran.every((l) => !/GH_READ_TOKEN|DARIO_API_KEY/.test(l)));
         check('after every command one more through it must succeed before modes are reset; no kill -1 and no ps',
           ran.every((l) => { const i = calls.indexOf(l); return calls[i + 1] === 'via -- true' && /^via -- chmod -R g-x,u\+rwX /.test(calls[i + 2]) && /^via -- setfacl -R -m u:[^:]+:rwX,d:u:[^:]+:rwX /.test(calls[i + 3]); })
-            && !calls.some((l) => /kill -KILL -1/.test(l)));
+            && !calls.some((l) => /kill -KILL -1/.test(l)) && !calls.some((l) => l.startsWith('ps ')));
         const wd = readFileSync(`${log}.cwd`, 'utf8').split('\n').filter(Boolean);
         check('its probes and checks start in the workspace, which the run account always sees; the commands in their checkout',
           wd.filter((l) => / -- (id -un|id -u|true|chmod |setfacl |bash -c if test )/.test(l)).every((l) => l.startsWith(`${ws} `))
@@ -1746,8 +1751,30 @@ if (!gitOk) {
         rmSync(repo.dir, { recursive: true, force: true });
         rmSync(log, { force: true });
       }
+      {
+        // The reap after a command of the test gate fails: the checkout and HOME are never given back
+        // to the run account, and the gate's directories, which it can write, are not walked.
+        viaStub({ failAfterGate: true });
+        const repo = repoWithTests();
+        const w = world(repo, { turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
+        let r;
+        try { ({ record: r } = await runFix({ ...w.ctx, env, runVia: via, guardFiles: ['/etc/askalf/fix-exec.env'] })); } catch (e) { r = { outcome: 'refused', notes: e.message }; }
+        const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean);
+        const failedAt = calls.findIndex((l, i) => l === 'via -- true' && /redline-gate-home-/.test(calls[i - 1] ?? ''));
+        const gateHome = /HOME=(\S*redline-gate-home-[^/ ]+)/.exec(calls[failedAt - 1] ?? '')?.[1] ?? '';
+        const gateDir = calls.slice(0, failedAt).map((l) => /^setfacl -R -m u:gr-test:rwX,\S+ (\S*redline-gate-[^/ -][^/ ]*)$/.exec(l)?.[1]).filter(Boolean).pop() ?? '';
+        check('FIX_RUN_VIA: a failed reap in the test gate stops the run, and the checkout stays shut to the run account',
+          r.outcome === 'refused' && /could not confirm that the run account has no process left/.test(r.notes) && failedAt > 0
+            && !calls.slice(failedAt).some((l) => l === `setfacl -m u:gr-test:rwx ${repo.dir}`), r.notes);
+        check('and the gate\'s directories it could write are left as they are', gateHome !== '' && existsSync(gateHome) && gateDir !== '' && existsSync(gateDir), `${gateHome} ${gateDir}`);
+        const trustDir = /GIT_CONFIG_GLOBAL=(\S*redline-gate-trust-[^/ ]+)\/gitconfig/.exec(calls[failedAt - 1] ?? '')?.[1] ?? '';
+        for (const d of [gateHome, gateDir, trustDir]) if (d) rmSync(d, { recursive: true, force: true });
+        rmSync(w.out, { recursive: true, force: true });
+        rmSync(repo.dir, { recursive: true, force: true });
+        rmSync(log, { force: true });
+      }
       for (const [why, opts, re] of [
-        ['FIX_RUN_AS and FIX_RUN_VIA both set', { runAs: 'redline-run', runVia: '/opt/x' }, /both name a way to the run account/],
+        ['FIX_RUN_AS and FIX_RUN_VIA both set', { runAs: 'redline-run', runVia: '/example/bin/run-as' }, /both name a way to the run account/],
         ['a FIX_RUN_VIA that is no absolute path', { runVia: 'opt/x' }, /^FIX_RUN_VIA is not an absolute path/],
         ['an account FIX_RUN_VIA reaches with no plain user name', { runVia: via, stub: { name: 'Bad Name' } }, /has no plain user name/],
         ['an access check FIX_RUN_VIA does not answer', { runVia: via, stub: { answers: false } }, /did not answer a check of its access to fix-exec\.env/],
