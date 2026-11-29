@@ -27,7 +27,7 @@ inputs:
     required: false
     default: ''
   head-repo:
-    description: A workflow_run's head repository. When it is not this repository, the open PRs from it and head-branch get the statuses. When it is, and pr is empty, every open fork PR does.
+    description: A workflow_run's head repository. When it is not this repository, the open PRs from it and head-branch get the statuses. When it is this repository and pr is empty, the run names no PR (head-branch does not identify one), and every open fork PR gets them.
     required: false
     default: ''
   head-branch:

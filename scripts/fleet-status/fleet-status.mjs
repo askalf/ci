@@ -29,6 +29,9 @@
 // fork PR's review relay, whose run GitHub files under this repository and the fork's branch name,
 // and the verdict post, which runs on the default branch. Neither says which PR it was for, so
 // every open fork PR is computed. The fourth is the backfill: every open same-repo PR, every page.
+//
+// Each PR is computed on its own, from its own reviews, labels and comments. A status sits on the
+// commit, so two open PRs at one head show the same lanes and the last one computed stands there.
 
 import { pathToFileURL } from 'node:url';
 
@@ -148,15 +151,13 @@ export function statusesToPost(want, have) {
 }
 
 /**
- * The open PRs, in `pulls` (the repository's open PRs), whose head is in `headRepo` and, when
- * `headBranch` is given, is that branch.
- * @param {Array<{number:number, state?:string, head?:{ref?:string, repo?:{full_name?:string}|null}}>} pulls
+ * The open PRs, in `pulls` (from `GET /pulls?head=owner:branch`), whose head is `headRepo`'s
+ * branch. The head filter matches the owner, not the repository, so the repository is checked too.
+ * @param {Array<{number:number, state?:string, head?:{repo?:{full_name?:string}|null}}>} pulls
  * @param {string} headRepo
- * @param {string} [headBranch]
  */
-export function prsFromHead(pulls, headRepo, headBranch) {
-  return pulls.filter((p) => (p.state ?? 'open') === 'open' && p.head?.repo?.full_name === headRepo
-    && (headBranch === undefined || p.head?.ref === headBranch)).map((p) => p.number);
+export function prsFromHead(pulls, headRepo) {
+  return pulls.filter((p) => (p.state ?? 'open') === 'open' && p.head?.repo?.full_name === headRepo).map((p) => p.number);
 }
 
 /**
@@ -167,27 +168,6 @@ export function prsFromHead(pulls, headRepo, headBranch) {
  */
 export function forkPrs(pulls, repo) {
   return pulls.filter((p) => (p.state ?? 'open') === 'open' && p.head?.repo?.full_name !== repo).map((p) => p.number);
-}
-
-const WORST_FIRST = { failure: 0, pending: 1, success: 2 };
-
-/**
- * One set of lanes for a head that several open PRs share. A commit status sits on the commit, not
- * on a PR, so those PRs show the same statuses, while reviews and labels belong to each PR. Per
- * context the least favourable lane stands (failure, then pending, then success): no PR at the head
- * shows a green lane that is not its own. Among equals the first PR's stands, so pass the PRs'
- * lanes in a fixed order.
- * @param {Array<Array<{context:string, state:string, description:string}>>} wants each PR's lanes
- */
-export function sharedLanes(wants) {
-  const out = new Map();
-  for (const want of wants) {
-    for (const s of want) {
-      const has = out.get(s.context);
-      if (!has || WORST_FIRST[s.state] < WORST_FIRST[has.state]) out.set(s.context, s);
-    }
-  }
-  return [...out.values()];
 }
 
 /**
@@ -270,10 +250,9 @@ function ghAll(path, token) {
  * The CLI, and the action's step through actions/fleet-status/main.mjs. `env` holds GITHUB_TOKEN,
  * REPO and one of PR, HEAD_REPO with HEAD_BRANCH, HEAD_REPO equal to REPO, or ALL_OPEN=true;
  * DRY_RUN=true and TARGET_URL are optional. Resolves to the exit code: 0, 2 for a usage error, or
- * 1 when a run that chose several PRs could not report some of them (each is named on stderr and
- * the others are still reported). It rejects on a GitHub error that leaves nothing to report: the
- * list of open PRs could not be read, or the run chose one PR and a read or a post for its head
- * failed.
+ * 1 when a run over several PRs could not report some of them (each is named on stderr and the
+ * others are still reported). It rejects on a GitHub error that leaves nothing to report: the list
+ * of open PRs could not be read, or the run was for one PR and a read or a post for it failed.
  * @param {Record<string, string|undefined>} env
  * @param {string[]} args
  */
@@ -282,11 +261,10 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   const dryRun = args.includes('--dry-run') || env.DRY_RUN === 'true';
   const allOpen = env.ALL_OPEN === 'true';
   const fromFork = Boolean(headRepo && headBranch && headRepo !== repo);
-  const hasPr = /^\d+$/.test(prArg ?? '');
   // A run in this repository that names no PR: see the header. Every fork PR is chosen only when
   // the PR input is empty: one that is not a number is a mistake, never a reason to read them all.
-  const everyFork = Boolean(repo) && !allOpen && (prArg ?? '').trim() === '' && headRepo === repo;
-  if (!token || !repo || (!allOpen && !fromFork && !everyFork && !hasPr)) {
+  const everyFork = Boolean(repo) && !allOpen && !fromFork && (prArg ?? '').trim() === '' && headRepo === repo;
+  if (!token || !repo || (!allOpen && !fromFork && !everyFork && !/^\d+$/.test(prArg ?? ''))) {
     console.error('usage: GITHUB_TOKEN=... REPO=owner/name (PR=<number> | HEAD_REPO=fork/name HEAD_BRANCH=<ref> | HEAD_REPO=owner/name | ALL_OPEN=true) node fleet-status.mjs [--dry-run]');
     return 2;
   }
@@ -368,99 +346,60 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
     };
   }
 
-  // The open PRs, read fresh for each pass: which PRs the run is for, and which PRs sit at each
-  // head. A commit status is on the commit, not on a PR, so every open PR at a head shows the same
-  // lanes, while reviews and labels belong to each PR.
-  const openPulls = async () => (await ghAll(`/repos/${repo}/pulls?state=open`, token))
-    .filter((p) => (p.state ?? 'open') === 'open' && p.head?.sha).sort((a, b) => a.number - b.number);
   // A fork head's workflow_run event lists no pull requests, so they are found by the head branch.
-  // The backfill keeps the same-repo PRs: a fork's lanes follow its own events, and a run in this
-  // repository that names no PR is one of them, so it keeps the fork PRs.
-  const chosen = (pulls) => (allOpen ? prsFromHead(pulls, repo)
-    : fromFork ? prsFromHead(pulls, headRepo, headBranch)
-      : everyFork ? forkPrs(pulls, repo)
-        : [Number(prArg)]);
+  // The backfill reads every open PR and keeps the same-repo ones: a fork's lanes follow its own
+  // events, and a run in this repository that names no PR is one of them, so it keeps the fork PRs.
+  const prs = allOpen
+    ? prsFromHead(await ghAll(`/repos/${repo}/pulls?state=open`, token), repo)
+    : fromFork
+      ? prsFromHead(await ghAll(`/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${headRepo.split('/')[0]}:${headBranch}`)}`, token), headRepo)
+      : everyFork
+        ? forkPrs(await ghAll(`/repos/${repo}/pulls?state=open`, token), repo)
+        : [Number(prArg)];
+  if (!prs.length) {
+    console.log(allOpen ? 'no open same-repo PR; nothing to report'
+      : everyFork ? 'no open fork PR; nothing to report' : `no open PR from ${headRepo}:${headBranch}; nothing to report`);
+  }
 
-  // The run chooses PRs; their heads are what it reports. Before a head gets a status, every open
-  // PR at it is read, whichever PRs the run chose, and per lane the least favourable result stands
-  // (sharedLanes): a PR the run did not choose still shows what is posted there. When one of them
-  // cannot be read the head gets no post, since its lanes are not known. A PR at no chosen head is
-  // never read.
-  //
   // Post, then read everything again and correct what differs. Another run can read older data
   // and post after this one; the run that acts last re-reads after its own writes, so what stays
-  // on the head matches data at least as new as anything posted. Each pass lists the open PRs
-  // again, so a PR that moved to another head between passes is counted where it now is. Three
-  // passes bound a busy PR; the next event covers anything after that. What the head shows is the
-  // statuses list read with the facts; a write between that read and this run's post is what the
-  // next pass corrects.
+  // on the head matches data at least as new as anything posted. Three passes bound a busy PR;
+  // the next event covers anything after that. What the head shows is the statuses list read with
+  // the facts; a write between that read and this run's post is what the next pass corrects.
   //
-  // A run that chose several PRs keeps going past a head it cannot read or post to: the PRs it
-  // chose there are named at the end and the run fails. A run for one PR fails on its first error.
-  let several = false;
+  // A run over several PRs keeps going past one it cannot read or post to: that PR is named at the
+  // end and the run exits 1, and the others still get their lanes. A run for one PR rejects on its
+  // first error.
   const failed = new Map();
-  const fail = (numbers, err) => {
-    if (!several) throw err;
-    for (const n of numbers) failed.set(n, err instanceof Error ? err.message : String(err));
-  };
-  let waiting = null;
-  for (let pass = 1; pass <= 3 && (waiting === null || waiting.size); pass++) {
-    const pulls = await openPulls();
-    if (waiting === null) {
-      waiting = new Set(chosen(pulls));
-      several = waiting.size > 1;
-      if (!waiting.size) {
-        console.log(allOpen ? 'no open same-repo PR; nothing to report'
-          : everyFork ? 'no open fork PR; nothing to report' : `no open PR from ${headRepo}:${headBranch}; nothing to report`);
-      }
+  for (const pr of prs) {
+    if (prs.length > 1) console.log(`#${pr}`);
+    try { await report(pr); } catch (err) {
+      if (prs.length === 1) throw err;
+      failed.set(pr, err instanceof Error ? err.message : String(err));
     }
-    const heads = new Map();
-    for (const p of pulls) {
-      if (!heads.has(p.head.sha)) heads.set(p.head.sha, []);
-      heads.get(p.head.sha).push(p.number);
-    }
-    const now = waiting;
-    waiting = new Set();
-    for (const n of now) if (!pulls.some((p) => p.number === n)) console.log(`#${n} is not open; nothing to report`);
-    for (const [head, at] of heads) {
-      const ours = at.filter((n) => now.has(n));
-      if (!ours.length) continue;
-      try {
-        // In turn, so a pass reads one PR's two rounds at a time.
-        const reads = [];
-        for (const n of at) reads.push(await readFacts(n));
-        // A PR that closed or moved since the list is no longer at this head. One the run chose is
-        // read again where it now is.
-        const here = reads.filter((r) => r && r.facts.head === head);
-        if (here.length !== at.length) for (const n of ours) waiting.add(n);
-        if (!here.length) continue;
-        const want = sharedLanes(here.map((r) => laneStatuses(r.facts)));
-        if (pass === 1) {
-          if (several || at.length > 1) console.log(at.map((n) => `#${n}`).join(', '));
-          for (const s of want) console.log(`${s.context.padEnd(18)} ${s.state.padEnd(8)} ${s.description}`);
-        }
-        if (dryRun) continue;
-        const { statuses, url } = here[0];
-        if (statuses.status === 'rejected') throw statuses.reason;
-        const todo = statusesToPost(want, latestByContext(statuses.value));
-        if (!todo.length) continue;
-        if (pass > 1) console.log(`pass ${pass}: correcting ${todo.map((s) => s.context).join(', ')}`);
-        // One context each, so the order of the posts does not matter.
-        await Promise.all(todo.map((s) => gh(`/repos/${repo}/statuses/${head}`, token, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ ...s, target_url: targetUrl || url }),
-        })));
-        for (const n of ours) waiting.add(n);
-      } catch (err) {
-        for (const n of ours) waiting.delete(n);
-        fail(ours, err);
-      }
-    }
-    if (dryRun) break;
   }
-  for (const [n, why] of failed) console.error(`#${n}: not reported: ${why}`);
+  for (const [pr, why] of failed) console.error(`#${pr}: not reported: ${why}`);
   return failed.size ? 1 : 0;
+
+  async function report(pr) {
+    for (let pass = 1; pass <= 3; pass++) {
+      const read = await readFacts(pr);
+      if (!read) break;
+      const want = laneStatuses(read.facts);
+      if (pass === 1) for (const s of want) console.log(`${s.context.padEnd(18)} ${s.state.padEnd(8)} ${s.description}`);
+      if (dryRun) break;
+      if (read.statuses.status === 'rejected') throw read.statuses.reason;
+      const todo = statusesToPost(want, latestByContext(read.statuses.value));
+      if (!todo.length) break;
+      if (pass > 1) console.log(`pass ${pass}: correcting ${todo.map((s) => s.context).join(', ')}`);
+      // One context each, so the order of the posts does not matter.
+      await Promise.all(todo.map((s) => gh(`/repos/${repo}/statuses/${read.facts.head}`, token, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...s, target_url: targetUrl || read.url }),
+      })));
+    }
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

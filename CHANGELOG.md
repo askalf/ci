@@ -24,14 +24,12 @@ names the commit's date and the pull request it came from.
   and computes every open fork PR. A caller's `if:` lets in the two runs that arrive that way: a
   `pull_request_review` run that lists no pull request, and a listed workflow that itself runs on
   `workflow_run`, which is how a caller lists its `Redline post` so the lanes move when the
-  verdict is posted, with no approval in between. Every status run, a caller's existing ones
-  included once its pin moves, now lists the open pull requests (one more request per pass) and
-  posts per head: pull requests open at one commit share its statuses, so each is read before
-  anything is written there, the least favourable lane stands, and a head with one that cannot be
-  read gets no post. A run that chose several pull requests, the backfill among them, no longer
-  stops at the first it cannot read or post to; it reports the rest, names that one and fails. The
-  caller in `scripts/fleet-status/test-fixtures` lists
-  `Redline post` and has the new `if:`, and its tests run that `if:` against both event shapes.
+  verdict is posted, with no approval in between. A run over several pull requests, the backfill
+  among them, no longer stops at the first it cannot read or post to: it reports the rest, names
+  that one and exits 1. Each pull request is still computed on its own, so two open at one commit
+  share its statuses and the last one computed stands, as before. The caller in
+  `scripts/fleet-status/test-fixtures` lists `Redline post` and has the new `if:`, and its tests
+  run that `if:` against both event shapes.
   A caller moves to it after its pin reaches this change: the script it pins today stops with a
   usage error on such a run.
 - The fix and build lanes can reach the run account through a host command, `FIX_RUN_VIA` in the

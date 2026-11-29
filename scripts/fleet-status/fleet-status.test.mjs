@@ -16,7 +16,6 @@ import {
   collectPages,
   prsFromHead,
   forkPrs,
-  sharedLanes,
 } from './fleet-status.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -315,7 +314,6 @@ console.log('\n  required CI is the verification where the base branch requires 
       if (p.endsWith('/statuses')) return json(slice(fx.statuses.length > 1 ? fx.statuses.shift() : fx.statuses[0], url));
       if (p.endsWith('/check-runs')) return json({ check_runs: slice(fx.checkRuns, url) });
       if (/[/]pulls[/][0-9]+$/.test(p)) return json(fx.pr);
-      if (p.endsWith('/pulls')) return json(pageOf(url) > 1 || fx.pr.state !== 'open' ? [] : [fx.pr]);
       return json({ message: 'unexpected ' + p }, 404);
     };
     process.on('exit', () => process.stdout.write('POSTED ' + JSON.stringify(posted) + '\\nPEAK ' + peak + '\\nGETS ' + gets + '\\nPOSTPEAK ' + postPeak + '\\n'));
@@ -414,20 +412,19 @@ console.log('\n  required CI is the verification where the base branch requires 
   check('a fork PR is computed: with no required checks its label and comment do not verify it',
     fork.status === 0 && fork.lane(CONTEXTS.verify).join(' ') === "pending an outside contributor's PR: the operator verifies and merges");
 
-  // A status job's time is its round trips: a pass lists the open PRs, to know which share the
-  // head, reads in two rounds of four requests at once (what the PR number names, then what its
-  // base branch and head name) and posts its lanes together.
-  check('a pass lists the open PRs, then reads in two rounds of four requests at once', quiet.peak === 4 && quiet.gets === 9);
+  // A status job's time is its round trips: a pass reads in two rounds of four requests at once
+  // (what the PR number names, then what its base branch and head name) and posts its lanes together.
+  check('a pass reads in two rounds of four requests at once', quiet.peak === 4 && quiet.gets === 8);
   const twoPasses = run(fixture({ statuses: [[], settled] }));
   check('a run that posts reads one pass, posts both lanes at once, and reads one pass again',
-    twoPasses.status === 0 && twoPasses.posted.length === 2 && twoPasses.postPeak === 2 && twoPasses.gets === 18);
+    twoPasses.status === 0 && twoPasses.posted.length === 2 && twoPasses.postPeak === 2 && twoPasses.gets === 16);
   const verifiedByCi = [
     want(CONTEXTS.verify, 'success', `Required CI passed at ${HEAD.slice(0, 7)}`),
     want(CONTEXTS.review, 'pending', `Waiting on Redline at ${HEAD.slice(0, 7)}`),
   ];
   const settledByCi = run(fixture({ rules: requireTest, checkRuns: passingRun, statuses: [verifiedByCi] }));
   check('required checks add no read: one statuses read serves the checks and the lanes',
-    settledByCi.status === 0 && settledByCi.lane(CONTEXTS.verify)[0] === 'success' && settledByCi.posted.length === 0 && settledByCi.gets === 9);
+    settledByCi.status === 0 && settledByCi.lane(CONTEXTS.verify)[0] === 'success' && settledByCi.posted.length === 0 && settledByCi.gets === 8);
 
   // The action's entry: the runner hands inputs over as INPUT_<NAME> with the hyphens kept, and an
   // empty target-url links the run.
@@ -492,8 +489,6 @@ console.log('\n  fork PRs: an outside contributor\'s PR');
   const pull = (number, repo, state = 'open') => ({ number, state, head: { repo: repo === null ? null : { full_name: repo } } });
   check('a fork head resolves to its open PRs from that repository',
     prsFromHead([pull(7, 'someone/r'), pull(8, 'someone/other'), pull(9, 'someone/r', 'closed'), pull(10, null)], 'someone/r').join() === '7');
-  check('and, given a branch, to the ones from that branch alone',
-    prsFromHead([{ ...pull(7, 'someone/r'), head: { ref: 'a', repo: { full_name: 'someone/r' } } }, { ...pull(8, 'someone/r'), head: { ref: 'b', repo: { full_name: 'someone/r' } } }], 'someone/r', 'b').join() === '8');
   check('no open PR from the fork head resolves to none', prsFromHead([], 'someone/r').length === 0);
   check('the fork PRs are the open ones whose head is another repository, a deleted fork\'s included',
     forkPrs([pull(7, 'someone/r'), pull(8, 'o/r'), pull(9, 'someone/r', 'closed'), pull(10, null), pull(11, 'else/other')], 'o/r').join() === '7,10,11');
@@ -505,26 +500,19 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   const script = fileURLToPath(new URL('./fleet-status.mjs', import.meta.url));
   const stub = `
     const fx = JSON.parse(process.env.FLEET_STATUS_FIXTURE);
-    // seed: statuses a head already shows. pullsThen: the open PRs as each later list finds them.
-    const posted = [...(fx.seed ?? [])];
-    const seeded = posted.length;
-    let open = fx.pulls;
+    const posted = [];
     let lists = 0;
     const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
     globalThis.fetch = async (url, init = {}) => {
       const u = new URL(url);
       const p = u.pathname;
-      if (init.method !== 'POST' && Number(u.searchParams.get('page') ?? 1) > 1) return p.endsWith('/check-runs') ? json({ check_runs: [] }) : json([]);
-      if (p.endsWith('/pulls')) {
-        fx.asked = u.searchParams.get('head');
-        if (lists++ > 0 && fx.pullsThen?.length) open = fx.pullsThen.shift();
-        return json(open);
-      }
-      // A fixture with several PRs names each one's reviews, and the PRs whose reviews GitHub
-      // fails to serve or whose head takes no status; the list entry is the PR as read on its own.
+      // A fixture with several PRs (each read from the list entry) names each one's reviews, the
+      // PRs whose reviews GitHub fails to serve, and the heads that take no status.
       const n = Number(/[/]pulls[/]([0-9]+)/.exec(p)?.[1] ?? 0);
       if (init.method === 'POST' && (fx.refuse ?? []).some((sha) => p.endsWith(sha))) return json({ message: 'no' }, 422);
       if (init.method === 'POST') { posted.push({ path: p, ...JSON.parse(init.body) }); return json({}, 201); }
+      if (Number(u.searchParams.get('page') ?? 1) > 1) return p.endsWith('/check-runs') ? json({ check_runs: [] }) : json([]);
+      if (p.endsWith('/pulls')) { lists++; fx.asked = u.searchParams.get('head'); return json(fx.pulls); }
       if (p.endsWith('/files')) return json(fx.files);
       if (p.endsWith('/reviews')) return (fx.unreadable ?? []).includes(n) ? json({ message: 'no' }, 502) : json(fx.reviewsOf?.[n] ?? fx.reviews);
       if (p.endsWith('/comments')) return json([]);
@@ -532,11 +520,11 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       if (/[/]branches[/][^/]+$/.test(p)) return json(fx.branch ?? { protected: false });
       if (p.endsWith('/statuses')) return json(posted.filter((s) => s.path.endsWith(p.split('/').at(-2))).reverse());
       if (p.endsWith('/check-runs')) return json({ check_runs: fx.checkRuns });
-      if (fx.several && n) return json(open.find((x) => x.number === n) ?? { message: 'unexpected ' + p }, open.some((x) => x.number === n) ? 200 : 404);
+      if (fx.several && n) { const one = fx.pulls.find((x) => x.number === n); return one ? json(one) : json({ message: 'Not Found' }, 404); }
       if (/[/]pulls[/]7$/.test(p)) return json(fx.pr);
       return json({ message: 'unexpected ' + p }, 404);
     };
-    process.on('exit', () => process.stdout.write('ASKED ' + JSON.stringify(fx.asked ?? null) + '\\nPOSTED ' + JSON.stringify(posted.slice(seeded)) + '\\n'));
+    process.on('exit', () => process.stdout.write('ASKED ' + JSON.stringify(fx.asked ?? null) + '\\nLISTS ' + lists + '\\nPOSTED ' + JSON.stringify(posted) + '\\n'));
   `;
   const run = (fixture, env, ...args) => {
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(stub)}`, script, ...args], {
@@ -546,6 +534,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     return {
       status: r.status, out: r.stdout + r.stderr,
       asked: JSON.parse(/^ASKED (.*)$/m.exec(r.stdout)?.[1] ?? 'null'),
+      lists: Number(/^LISTS (\d+)$/m.exec(r.stdout)?.[1] ?? -1),
       posted: JSON.parse(/^POSTED (.*)$/m.exec(r.stdout)?.[1] ?? '[]'),
       lane: (c) => new RegExp(`^${c}\\s+(\\S+)\\s+(.*)$`, 'm').exec(r.stdout)?.slice(1) ?? [],
     };
@@ -568,11 +557,8 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   check('CLI: a fork PR where no checks are required leaves verify to the operator',
     noChecks.lane(CONTEXTS.verify).join(' ') === "pending an outside contributor's PR: the operator verifies and merges");
   const viaHead = run(fixture(), { HEAD_REPO: 'contributor/r', HEAD_BRANCH: 'fix/typo' }, '--dry-run');
-  check('CLI: a fork head with no PR number finds its PR by repository and branch among the open PRs',
-    viaHead.status === 0 && viaHead.asked === null && viaHead.lane(CONTEXTS.review)[0] === 'success');
-  const otherBranch = run(fixture({ pulls: [{ ...forkPr, head: { ...forkPr.head, ref: 'fix/other' } }] }), { HEAD_REPO: 'contributor/r', HEAD_BRANCH: 'fix/typo' });
-  check('CLI: another branch of the same fork is not the PR',
-    otherBranch.status === 0 && otherBranch.posted.length === 0 && /nothing to report/.test(otherBranch.out));
+  check('CLI: a fork head with no PR number finds its PR by owner and branch',
+    viaHead.status === 0 && viaHead.asked === 'contributor:fix/typo' && viaHead.lane(CONTEXTS.review)[0] === 'success');
   const elsewhere = run(fixture({ pulls: [{ ...forkPr, head: { ...forkPr.head, repo: { full_name: 'contributor/other' } } }] }),
     { HEAD_REPO: 'contributor/r', HEAD_BRANCH: 'fix/typo' });
   check('CLI: a same-named branch in another of the owner\'s repos is not the PR',
@@ -582,107 +568,58 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   // A run in this repository that names no PR. GitHub files a fork PR's pull_request_review run
   // under the base repository and the fork's branch name, and lists no pull request on it; the
   // verdict post runs on the default branch. Either way every open fork PR is computed, and a
-  // same-repo PR, which its own events cover, is not read.
+  // same-repo PR, which its own events cover, is not read (the stub has no answer for one).
+  const OTHER = 'b'.repeat(40);
   const ELSE = 'c'.repeat(40);
   const ownPr = { ...forkPr, number: 9, html_url: 'https://x/pull/9', user: { login: 'askalf' }, head: { sha: ELSE, ref: 'feat/x', repo: { full_name: 'o/r' } } };
+  const sweep = { HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' };
   for (const [what, branch] of [['a fork PR\'s review relay', 'fix/typo'], ['the verdict post', 'main']]) {
     const swept = run(fixture({ pulls: [ownPr, forkPr] }), { HEAD_REPO: 'o/r', HEAD_BRANCH: branch });
     check(`CLI: ${what}, a run in this repository with no PR number, posts the lanes on the open fork PR alone`,
-      swept.status === 0 && swept.asked === null && swept.posted.length === 2 && !/unexpected/.test(swept.out)
+      swept.status === 0 && swept.lists === 1 && swept.asked === null && swept.posted.length === 2 && !/unexpected/.test(swept.out)
       && swept.posted.every((s) => s.path === `/repos/o/r/statuses/${HEAD}` && s.state === 'success'));
   }
-  const noForks = run(fixture({ pulls: [ownPr] }), { HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' });
+  const noForks = run(fixture({ pulls: [ownPr] }), sweep);
   check('CLI: with no fork PR open it reports nothing',
     noForks.status === 0 && noForks.posted.length === 0 && /no open fork PR; nothing to report/.test(noForks.out));
-  const named = run(fixture({ several: true, pulls: [forkPr, ownPr], unreadable: [9] }), { PR: '7', HEAD_REPO: 'o/r', HEAD_BRANCH: 'feat/x' });
-  check('CLI: a run in this repository that names its PR reports that PR\'s head, and reads no PR at another head',
-    named.status === 0 && named.posted.length === 2 && named.posted.every((s) => s.path === `/repos/o/r/statuses/${HEAD}`));
-  check('CLI: a PR input that is not a number is a usage error beside this repository as the head, and posts nothing',
+  const named = run(fixture({ pulls: [forkPr, ownPr] }), { PR: '7', HEAD_REPO: 'o/r', HEAD_BRANCH: 'feat/x' });
+  check('CLI: a run in this repository that names its PR computes that PR and lists none',
+    named.status === 0 && named.lists === 0 && named.posted.length === 2);
+  check('CLI: a PR input that is not a number is a usage error beside this repository as the head: nothing is listed or posted',
     ['#7', '7a', 'seven'].every((bad) => {
-      const r = run(fixture({ pulls: [forkPr] }), { PR: bad, HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' });
-      return r.status === 2 && r.posted.length === 0 && r.asked === null;
+      const r = run(fixture({ pulls: [forkPr] }), { PR: bad, ...sweep });
+      return r.status === 2 && r.posted.length === 0 && r.lists === 0;
     }));
   check('CLI: a PR input of spaces alone is an empty one',
-    run(fixture({ pulls: [forkPr] }), { PR: '  ', HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' }).posted.length === 2);
-
-  // Two fork PRs at one head (the same branch tip pushed to two forks) share its statuses, so
-  // the list's order must decide nothing: the least favourable lane stands, whichever comes first.
-  const approvedAt = (sha) => [{ user: { login: REDLINE_LOGIN }, state: 'APPROVED', commit_id: sha, body: 'ok' }];
-  const twin = { ...forkPr, number: 8, html_url: 'https://x/pull/8', head: { ...forkPr.head, repo: { full_name: 'other/r' } } };
-  const sweep = { HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' };
-  for (const [order, pulls] of [['approved first', [forkPr, twin]], ['approved last', [twin, forkPr]]]) {
-    const shared = run(fixture({ several: true, pulls, reviewsOf: { 7: approvedAt(HEAD), 8: [] } }), sweep);
-    check(`CLI: two fork PRs at one head, one approved and one waiting (${order}): the head shows the review pending, posted once`,
-      shared.status === 0 && shared.posted.length === 2
-      && shared.posted.find((s) => s.context === CONTEXTS.review)?.state === 'pending'
-      && shared.posted.find((s) => s.context === CONTEXTS.verify)?.state === 'success' && /^#7, #8$/m.test(shared.out));
-  }
-  const sharedRed = run(fixture({ several: true, pulls: [forkPr, twin],
-    reviewsOf: { 7: approvedAt(HEAD), 8: [{ user: { login: REDLINE_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: HEAD, body: 'no' }] } }), sweep);
-  check('CLI: one approved and one with changes requested at a shared head shows the review red',
-    sharedRed.status === 0 && sharedRed.posted.find((s) => s.context === CONTEXTS.review)?.state === 'failure');
-  const sharedGreen = run(fixture({ several: true, pulls: [forkPr, twin] }), sweep);
-  check('CLI: both approved at a shared head shows it green',
-    sharedGreen.status === 0 && sharedGreen.posted.length === 2 && sharedGreen.posted.every((s) => s.state === 'success'));
+    run(fixture({ pulls: [forkPr] }), { PR: '  ', ...sweep }).posted.length === 2);
+  check('CLI: ALL_OPEN beside this repository as the head is still the backfill',
+    /no open same-repo PR/.test(run(fixture({ pulls: [forkPr] }), { ALL_OPEN: 'true', ...sweep }).out));
 
   // One fork PR that cannot be read, or whose head takes no status, does not stop the next one.
-  const OTHER = 'b'.repeat(40);
+  const approvedAt = (sha) => [{ user: { login: REDLINE_LOGIN }, state: 'APPROVED', commit_id: sha, body: 'ok' }];
   const later = { ...forkPr, number: 8, html_url: 'https://x/pull/8', head: { sha: OTHER, ref: 'fix/other', repo: { full_name: 'other/r' } } };
-  const laterOk = { 7: approvedAt(HEAD), 8: approvedAt(OTHER) };
-  const firstUnread = run(fixture({ several: true, pulls: [forkPr, later], reviewsOf: laterOk, unreadable: [7] }), sweep);
-  check('CLI: a first fork PR whose reviews cannot be read leaves the next one its lanes, and the run fails naming it',
+  const each = { 7: approvedAt(HEAD), 8: approvedAt(OTHER) };
+  const firstUnread = run(fixture({ several: true, pulls: [forkPr, later], reviewsOf: each, unreadable: [7] }), sweep);
+  check('CLI: a first fork PR whose reviews cannot be read leaves the next one its lanes, and the run exits 1 naming it',
     firstUnread.status === 1 && firstUnread.posted.length === 2 && firstUnread.posted.every((s) => s.path === `/repos/o/r/statuses/${OTHER}` && s.state === 'success')
     && /^#7: not reported: GET .*reviews.*HTTP 502/m.test(firstUnread.out) && !/^#8: not reported/m.test(firstUnread.out));
-  const firstRefused = run(fixture({ several: true, pulls: [forkPr, later], reviewsOf: laterOk, refuse: [HEAD] }), sweep);
-  check('CLI: a first fork PR whose head takes no status leaves the next one its lanes, and the run fails naming it',
+  const firstRefused = run(fixture({ several: true, pulls: [forkPr, later], reviewsOf: each, refuse: [HEAD] }), sweep);
+  check('CLI: a first fork PR whose head takes no status leaves the next one its lanes, and the run exits 1 naming it',
     firstRefused.status === 1 && firstRefused.posted.length === 2 && firstRefused.posted.every((s) => s.path === `/repos/o/r/statuses/${OTHER}`)
     && /^#7: not reported: POST .*HTTP 422/m.test(firstRefused.out));
-  const twinUnread = run(fixture({ several: true, pulls: [forkPr, twin, { ...later, number: 9 }], reviewsOf: { 7: approvedAt(HEAD), 9: approvedAt(OTHER) }, unreadable: [8] }), sweep);
-  check('CLI: a head shared with a PR that cannot be read gets no post, since that PR\'s lanes are not known; another head still does',
-    twinUnread.status === 1 && twinUnread.posted.length === 2 && twinUnread.posted.every((s) => s.path === `/repos/o/r/statuses/${OTHER}`)
-    && /^#7: not reported: GET .*pulls[/]8[/]reviews.*HTTP 502/m.test(twinUnread.out) && /^#8: not reported: GET/m.test(twinUnread.out));
-
-  // Every open PR at a head counts toward what is posted there, whichever PRs the run chose: a
-  // same-repo PR at a fork PR's head is not one the fork sweep chooses, and still shows its lanes.
-  const sameHead = { ...ownPr, head: { ...ownPr.head, sha: HEAD } };
-  for (const [order, pulls] of [['fork first', [forkPr, sameHead]], ['fork last', [sameHead, forkPr]]]) {
-    const across = run(fixture({ several: true, pulls, reviewsOf: { 7: approvedAt(HEAD), 9: [] } }), sweep);
-    check(`CLI: an approved fork PR and an unapproved same-repo PR at one head (${order}): the head shows the review pending`,
-      across.status === 0 && across.posted.find((s) => s.context === CONTEXTS.review)?.state === 'pending'
-      && !across.posted.some((s) => s.context === CONTEXTS.review && s.state === 'success') && /^#7, #9$/m.test(across.out));
-  }
-  const acrossOne = run(fixture({ several: true, pulls: [forkPr, sameHead], reviewsOf: { 7: approvedAt(HEAD), 9: [] } }), { PR: '7' });
-  check('CLI: a run for one PR counts the other open PR at its head too',
-    acrossOne.status === 0 && acrossOne.posted.find((s) => s.context === CONTEXTS.review)?.state === 'pending');
-  const acrossUnread = run(fixture({ several: true, pulls: [forkPr, sameHead], reviewsOf: { 7: approvedAt(HEAD) }, unreadable: [9] }), { PR: '7' });
-  check('CLI: a run for one PR posts nothing and fails when the other PR at its head cannot be read',
-    acrossUnread.status !== 0 && acrossUnread.posted.length === 0 && /HTTP 502/.test(acrossUnread.out));
-
-  // A PR that moves between passes is counted where it now is. #7's head already shows the right
-  // lanes, so pass one writes only #8's; by pass two #8 has moved onto #7's head with no verdict there.
-  const green = (sha) => [CONTEXTS.verify, CONTEXTS.review].map((context) => ({ path: `/repos/o/r/statuses/${sha}`, context,
-    state: 'success', description: context === CONTEXTS.verify ? `Required CI passed at ${sha.slice(0, 7)}` : `Redline approved ${sha.slice(0, 7)}` }));
-  const moved = run(fixture({ several: true, pulls: [forkPr, later], pullsThen: [[forkPr, { ...later, head: { ...later.head, sha: HEAD } }]],
-    reviewsOf: { 7: approvedAt(HEAD), 8: approvedAt(OTHER) }, seed: green(HEAD) }), sweep);
-  check('CLI: a PR that moves onto another PR\'s head between passes does not leave its own result there: both are read',
-    moved.status === 0 && moved.posted.filter((s) => s.path.endsWith(OTHER)).length === 2
-    && moved.posted.filter((s) => s.path.endsWith(HEAD)).map((s) => `${s.context} ${s.state}`).join() === `${CONTEXTS.review} pending`
-    && /^pass 2: correcting fleet\/review$/m.test(moved.out));
+  const allFine = run(fixture({ several: true, pulls: [forkPr, later], reviewsOf: each }), sweep);
+  check('CLI: two fork PRs at their own heads each get their lanes',
+    allFine.status === 0 && allFine.posted.length === 4 && [HEAD, OTHER].every((sha) => allFine.posted.filter((s) => s.path.endsWith(sha)).length === 2));
   const loneUnread = run(fixture({ unreadable: [7] }), { PR: '7' });
-  check('CLI: a run for one PR still fails on its first error', loneUnread.status !== 0 && loneUnread.posted.length === 0 && /HTTP 502/.test(loneUnread.out));
-
-  check('sharedLanes keeps the least favourable lane per context, and the first among equals',
-    JSON.stringify(sharedLanes([
-      [{ context: 'a', state: 'success', description: '1' }, { context: 'b', state: 'pending', description: '1' }],
-      [{ context: 'a', state: 'pending', description: '2' }, { context: 'b', state: 'pending', description: '2' }],
-      [{ context: 'a', state: 'failure', description: '3' }, { context: 'b', state: 'success', description: '3' }],
-    ]).map((s) => `${s.context}:${s.state}:${s.description}`)) === '["a:failure:3","b:pending:1"]');
-  check('CLI: ALL_OPEN beside this repository as the head is still the backfill',
-    /no open same-repo PR/.test(run(fixture({ pulls: [forkPr] }), { ALL_OPEN: 'true', HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' }).out));
+  check('CLI: a run for one PR still rejects on its first error, and is not reported as a PR left out',
+    loneUnread.status !== 0 && loneUnread.posted.length === 0 && /HTTP 502/.test(loneUnread.out) && !/not reported/.test(loneUnread.out));
+  const gone = run(fixture({ several: true, pulls: [forkPr] }), { PR: '12' });
+  check('CLI: a PR number that names no pull request fails with GitHub\'s 404, and posts nothing',
+    gone.status !== 0 && gone.posted.length === 0 && /pulls[/]12: HTTP 404/.test(gone.out));
 
   // The backfill: every open PR is read, and only the same-repo ones get lanes.
   const samePr = { ...forkPr, user: { login: 'askalf' }, head: { ...forkPr.head, ref: 'feat/x', repo: { full_name: 'o/r' } } };
-  const both = fixture({ pr: samePr, pulls: [samePr, { ...forkPr, number: 8, head: { ...forkPr.head, sha: OTHER } }] });
+  const both = fixture({ pr: samePr, pulls: [samePr, { ...forkPr, number: 8 }] });
   const backfill = run(both, { ALL_OPEN: 'true' });
   check('CLI: ALL_OPEN reads the open PRs without a head filter',
     backfill.status === 0 && backfill.asked === null);
