@@ -118,10 +118,9 @@ export const DEFAULT_MODEL = 'claude-opus-5-5';
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /**
- * The earlier change requests after which a fix round runs at `high`: two, so the reviewer's third
- * change request is the first answered at `high`. `high` makes every model turn several times
- * slower and a run takes as many turns, so it is kept for a pull request whose fixes the reviewer
- * has already sent back twice, and a second change request is answered as fast as the first.
+ * How many earlier change requests from the reviewer raise a FIX_EFFORT below `high` to `high`:
+ * two, so with such a setting the third change request is the first answered at `high`. A setting
+ * at or above `high` is not changed on any round (fixEffort).
  */
 export const HIGH_AFTER_ROUNDS = 2;
 
