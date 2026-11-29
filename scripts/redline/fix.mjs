@@ -118,17 +118,26 @@ export const DEFAULT_MODEL = 'claude-opus-5-5';
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /**
+ * The earlier change requests after which a fix round runs at `high`: two, so the reviewer's third
+ * change request is the first answered at `high`. `high` makes every model turn several times
+ * slower and a run takes as many turns, so it is kept for a pull request whose fixes the reviewer
+ * has already sent back twice, and a second change request is answered as fast as the first.
+ */
+export const HIGH_AFTER_ROUNDS = 2;
+
+/**
  * The effort one fix round runs at. A round is counted from the reviewer's change requests on the
- * pull request (priorRounds), not from fix runs: one with no earlier change request runs at
- * FIX_EFFORT, and one after an earlier change request runs at `high`, or at FIX_EFFORT when that
- * is higher. An earlier change request does not prove that a fix ran for it, or at what level; the
- * author may have answered it by hand, and then the first fix run is already at `high`. Unset or
- * not a level: undefined, and the request carries no effort field, exactly as before.
+ * pull request (priorRounds), not from fix runs: one with fewer than HIGH_AFTER_ROUNDS earlier
+ * change requests runs at FIX_EFFORT, and one after that many or more runs at `high`, or at
+ * FIX_EFFORT when that is higher. An earlier change request does not prove that a fix ran for it,
+ * or at what level; the author may have answered two by hand, and then the first fix run is
+ * already at `high`. Unset or not a level: undefined, and the request carries no effort field,
+ * exactly as before.
  */
 export function fixEffort(setting, rounds) {
   const s = String(setting ?? '').trim().toLowerCase();
   if (!EFFORT_LEVELS.includes(s)) return undefined;
-  if (!(rounds > 0)) return s;
+  if (!(rounds >= HIGH_AFTER_ROUNDS)) return s;
   return EFFORT_LEVELS.indexOf(s) >= EFFORT_LEVELS.indexOf('high') ? s : 'high';
 }
 

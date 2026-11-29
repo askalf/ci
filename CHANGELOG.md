@@ -13,6 +13,11 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- The fix lane answers a reviewer's second change request at `FIX_EFFORT`, as it answers the
+  first, and steps up to `high` from the third. It stepped up at the second. Measured on this
+  repository's own pull requests, a run at `high` took as many model turns as one at `medium`
+  (26 to 35 against 30) and three to five times as long for each, about half an hour against
+  twelve minutes, so the step now waits for a pull request whose fixes have been sent back twice.
 - A repository can state its trust boundary, who its owners trust inside it, in
   `.github/redline-trust.md`, and the review appends that text to the model's system prompt. It is
   read from the tip of the default branch, never from the pull request's head or base branch; only
