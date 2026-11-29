@@ -23,7 +23,8 @@ names the commit's date and the pull request it came from.
   count only an answer: a check it does not answer (a run account that cannot be reached, through
   sudo or the command) refuses the run, where before it read as "cannot read the key". And after a
   reap of the run account's processes that does not succeed, the test gate no longer gives it the
-  checkout back or walks the gate's directories, and the run's own cleanup leaves its HOME.
+  checkout back or walks the gate's directories, and the run's own cleanup removes its HOME only
+  once a later reap succeeds.
 
 - A post GitHub refuses now says why. The reason of a refused review is in the `errors` list of
   GitHub's answer (a 422's `message` is only "Unprocessable Entity"), and the post step logged the
