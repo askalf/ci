@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { creditHits } from './public-text.mjs';
 import {
   TOOLS, TICKET, INPUT_LIMITS, SHOWN, BUILD_VERSION, BUILD_SUBJECT_BANNED, ticketText, inputProblem, ticketQuery, taskBrief, buildSubject, summaryAsDescription,
-  buildRecord, buildProblem, saveBuild, exitCode, runBuild, NO_RUN_ACCOUNT, descriptionCreditProblem, readCandidate, CANDIDATE_REPLAY,
+  buildRecord, buildProblem, saveBuild, exitCode, runBuild, NO_RUN_ACCOUNT, runAccountProblem, descriptionCreditProblem, readCandidate, CANDIDATE_REPLAY,
 } from './build.mjs';
 import { fetchCandidate, CANDIDATE_ARTIFACT, CANDIDATE_FILES } from './candidate.mjs';
 import {
@@ -439,9 +439,14 @@ if (!gitOk) {
     // pasted into the wrong line): refused before the candidate is read, so its bundle is never
     // fetched into the checkout, and the value is in no output file and not in the log.
     const SENTINEL = 'DK_SENTINEL_0123456789abcdefghijklmnop';
+    check('a build\'s run account: FIX_RUN_AS or FIX_RUN_VIA counts, a blank one is none, and a bad one says why without its value',
+      runAccountProblem('redline-run') === null && runAccountProblem('', '/opt/askalf/pitlane-runas') === null
+        && runAccountProblem('', '') === NO_RUN_ACCOUNT && runAccountProblem(' ', ' ') === NO_RUN_ACCOUNT
+        && /^FIX_RUN_VIA is not an absolute path/.test(runAccountProblem('', SENTINEL)) && !runAccountProblem('', SENTINEL).includes(SENTINEL));
     for (const [name, line, why] of [
       ['no run account', 'FIX_RUN_AS=', (notes) => notes === NO_RUN_ACCOUNT],
       ['a run account value that is no user name', `FIX_RUN_AS=${SENTINEL}`, (notes) => /^FIX_RUN_AS is not a user name/.test(notes)],
+      ['a FIX_RUN_VIA that is no absolute path', `FIX_RUN_VIA=${SENTINEL}`, (notes) => /^FIX_RUN_VIA is not an absolute path/.test(notes)],
     ]) {
       const v2 = fresh();
       const cliDir = mkdtempSync(join(tmpdir(), 'redline-build-verify-cli-'));
@@ -1111,9 +1116,13 @@ if (!gitOk) {
       const stubs = ({ guardReadable = false } = {}) => {
         writeFileSync(join(stub, 'sudo'), [
           '#!/bin/sh', `echo "sudo $*" >> '${log}'`, 'shift 3; [ "$1" = -- ] && shift',
-          '[ "$1" = bash ] && [ "$4" = redline-access ] && set -- test "$5" "$6"',
+          // The access checks reach the account as `bash -c '<test, then yes or no>' redline-access <flag> <path>`.
+          'if [ "$1" = bash ] && [ "$4" = redline-access ]; then',
+          `  case "$5 $6" in "-r "*) ok=${guardReadable ? 0 : 1};; "-w "*/.git) ok=1;; *) test "$5" "$6"; ok=$?;; esac`,
+          '  [ "$ok" = 0 ] && echo yes || echo no; exit 0',
+          'fi',
           '[ "$1" = bash ] && [ "$3" = "kill -KILL -1" ] && exit 0',
-          `case "$1 $2" in "id -u") echo ${process.getuid() + 1}; exit 0;; "test -r") exit ${guardReadable ? 0 : 1};; "test -w") case "$3" in */.git) exit 1;; esac;; kill*|find*) exit 0;; esac`,
+          `case "$1 $2" in "id -u") echo ${process.getuid() + 1}; exit 0;; kill*|find*) exit 0;; esac`,
           'exec "$@"', '',
         ].join('\n'), { mode: 0o755 });
         writeFileSync(join(stub, 'setfacl'), `#!/bin/sh\necho "setfacl $*" >> '${log}'\n`, { mode: 0o755 });
