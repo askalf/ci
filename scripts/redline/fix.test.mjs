@@ -1747,6 +1747,9 @@ if (!gitOk) {
         check('FIX_RUN_VIA: when the command after a command fails, the run stops there, before the model is called',
           r.outcome === 'refused' && /could not confirm that the run account has no process left \(FIX_RUN_VIA exited 1\)/.test(r.notes) && w.calls.model.length === 0
             && failed > 0 && !calls.slice(failed + 1).some((l) => / -- env -i /.test(l)), r.notes);
+        // Every reap failed, so the run left the run account's HOME in place: the test removes it.
+        const leftHome = calls.map((l) => /^setfacl -m u:gr-test:rwx,\S+ (\S*redline-fix-home-[^/ ]+)$/.exec(l)?.[1]).find(Boolean);
+        if (leftHome) rmSync(leftHome, { recursive: true, force: true });
         rmSync(w.out, { recursive: true, force: true });
         rmSync(repo.dir, { recursive: true, force: true });
         rmSync(log, { force: true });

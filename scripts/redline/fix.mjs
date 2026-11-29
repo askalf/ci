@@ -58,7 +58,9 @@
 //     runner whose sandbox rules sudo out; that account's name is the one `id -un` prints through
 //     it. Before anything runs, the run account is proved to work, to be neither root nor this
 //     account, and to read neither the env file nor the brief; a check it does not answer refuses
-//     the run. Its processes are killed only once it has passed. It gets the checkout to write,
+//     the run. Through sudo its processes are killed only once it has passed; through FIX_RUN_VIA
+//     the host command kills them before every command, the first probe included, so the host
+//     command itself must keep that kill to the run account (README). It gets the checkout to write,
 //     its .git read-only, and a HOME of its own. This process's git reads nothing the run account
 //     can write: it has a HOME of its own with no global or system config, and works on a private
 //     copy of .git, so a command that replaces the checkout's .git (its directory is writable) or
