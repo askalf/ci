@@ -849,13 +849,16 @@ console.log('\n  reads kept between reviews');
   if (bits) chmodSync(shut, 0o755);
   check('read: a directory that is there and cannot be written is found before the command is run (where permission bits hold; else not run)',
     !bits || (noWrite.status === 2 && /a read cannot be kept in .*shut \(EACCES\), so the command is not run/.test(err(noWrite)) && !existsSync(join(kd, 'got.tar'))));
-  // runReview leaves no listener on the stream it passes the output to.
-  const sink = new PassThrough();
-  sink.resume();
-  const ranOnce = await runReview([process.execPath, '-e', "process.stdin.resume(); process.stdin.on('end', () => console.log('done'))"], Buffer.from('x'), { stdout: sink });
-  const ranNone = await runReview(['redline-no-such-command-for-this-test'], Buffer.from('x'), { stdout: sink });
-  check('runReview takes its listener off the stream when the command has ended, or could not be started',
-    ranOnce.status === 0 && ranOnce.out.toString() === 'done\n' && ranNone.status === null && sink.listenerCount('error') === 0);
+  // A write that fails after the command has ended is still heard: the stream fails its writes late, and runReview
+  // has resolved by then. Nothing is thrown, and what the command printed was captured whole.
+  const failing = new PassThrough();
+  failing.resume();
+  const ranLate = await runReview([process.execPath, '-e', "process.stdin.resume(); process.stdin.on('end', () => console.log('done'))"], Buffer.from('x'), { stdout: failing });
+  const heard = failing.listenerCount('error');
+  let thrown = null;
+  try { failing.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })); } catch (e) { thrown = e; }
+  check('runReview: a failure of the output stream that comes after the command has ended is still heard, and the capture is whole',
+    ranLate.status === 0 && ranLate.out.toString() === 'done\n' && heard === 1 && thrown === null);
   // A name that is a file, not a directory: read finds out before it runs the command, and pack says the reads cannot be listed.
   rmSync(join(kd, 'got.tar'), { force: true });
   const blocked = join(kd, 'says.txt');   // a file, where a directory is asked for

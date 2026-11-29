@@ -560,7 +560,9 @@ export function splitCommand(argv) {
  * Run `command` (its argv, no shell) with the pack on its stdin. Its stdout is passed on as it comes
  * and returned whole, as the bytes it was; its stderr is this process's. Passing on and capturing
  * are apart: when whoever reads `stdout` goes away (a closed pipe), the passing on stops and the
- * command is still read to its end, so its review is not lost with its reader. Resolves { status,
+ * command is still read to its end, so its review is not lost with its reader. The listener that
+ * hears the reader go stays on `stdout` after the command has ended: a write can still be queued
+ * then, and its failure must find someone listening. Resolves { status,
  * out, error }: status is the command's exit status, or null when it could not be started or a
  * signal ended it.
  */
@@ -569,16 +571,15 @@ export function runReview(command, tar, { stdout = process.stdout } = {}) {
     const child = spawn(command[0], command.slice(1), { stdio: ['pipe', 'pipe', 'inherit'] });
     const chunks = [];
     let passing = true;
-    const gone = () => { passing = false; };
-    stdout.on('error', gone);
-    child.on('error', (e) => { stdout.off('error', gone); done({ status: null, out: Buffer.alloc(0), error: e.message }); });
+    stdout.on('error', () => { passing = false; });
+    child.on('error', (e) => done({ status: null, out: Buffer.alloc(0), error: e.message }));
     child.stdout.on('data', (d) => {
       chunks.push(d);
       if (passing) { try { stdout.write(d); } catch { passing = false; } }
     });
     // A command that ends before it has read the whole pack closes the pipe; its status says what happened.
     child.stdin.on('error', () => {});
-    child.on('close', (status) => { stdout.off('error', gone); done({ status, out: Buffer.concat(chunks), error: null }); });
+    child.on('close', (status) => done({ status, out: Buffer.concat(chunks), error: null }));
     child.stdin.end(tar);
   });
 }
