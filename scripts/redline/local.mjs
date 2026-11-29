@@ -71,18 +71,21 @@ function ghRun(args) {
 }
 
 /**
- * The trust boundary a pack carries for the repository named `named` (null when nothing names
- * one), and the line that says so on stderr: { text, note }. The clone is not read for it. The
- * boundary is the one the gate would be given: github.com, where the gate asks, is asked the gate's
+ * The trust boundary a pack carries, and the line that says so on stderr: { text, note }. It is
+ * carried only for the repository `--repo` names (`repo`; null without the flag), as owner/name.
+ * Neither the clone nor its origin is read for it: which repository's boundary a review is held
+ * to is said outright or not at all. github.com, where the gate asks, is asked the gate's
  * question (TRUST_QUERY, through `gh api --hostname github.com graphql`, whatever host gh is set
- * to) about that repository, and the answer is read by the gate's own
- * trustFromAnswer. gh ends with a status other than 0 when the answer carries an error, the
- * missing path among them, and still prints the answer, so the answer is read whatever the
- * status. No answer, an error in it, a text past the limit and a repository nothing names all
- * pack no boundary, and the note says which.
+ * to) about that repository, and the answer is read by the gate's own trustFromAnswer. gh ends
+ * with a status other than 0 when the answer carries an error, the missing path among them, and
+ * still prints the answer, so the answer is read whatever the status. No `--repo`, one that is
+ * not owner/name, no answer, an error in it and a text past the limit all pack no boundary, and
+ * the note says which.
  */
-export function packedTrust(named, { run = ghRun } = {}) {
-  if (named === null) return { text: '', note: 'no trust boundary is packed: neither --repo nor origin names the repository' };
+export function packedTrust(repo, { run = ghRun } = {}) {
+  if (repo === null) return { text: '', note: 'no trust boundary is packed: --repo names no repository (origin is not read for it)' };
+  const named = String(repo);
+  if (!/^[\w.-]+\/[\w.-]+$/.test(named)) return { text: '', note: 'no trust boundary is packed: --repo is not an owner/name' };
   const v = trustVariables(named);
   const r = run(['api', '--hostname', 'github.com', 'graphql', '-f', `query=${TRUST_QUERY}`, '-f', `owner=${v.owner}`, '-f', `name=${v.name}`, '-f', `path=${v.path}`]);
   const said = [];
@@ -204,8 +207,13 @@ export function visibilityOf(repo) {
 }
 
 /** gh api, parsed; null when gh is missing or the call fails. */
-function ghApi(path) {
-  const r = spawnSync('gh', ['api', '--paginate', '--slurp', path], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+/**
+ * A REST read through gh, every page of it; null when gh fails or prints no JSON. It asks
+ * github.com whatever host gh is set to (GH_HOST), as packedTrust does, so a pack's pull request,
+ * reviews, visibility and trust boundary all come from the one host.
+ */
+export function ghApi(path, run = ghRun) {
+  const r = run(['api', '--hostname', 'github.com', '--paginate', '--slurp', path]);
   if (r.status !== 0) return null;
   try { const pages = JSON.parse(r.stdout); return pages.length === 1 && !Array.isArray(pages[0]) ? pages[0] : pages.flat(); } catch { return null; }
 }
@@ -279,9 +287,10 @@ export function buildChange(cwd, opts = {}) {
   // merge base only bounds the diff, and the tip may have changed .gitattributes since.
   const tip = git(cwd, ['rev-parse', `${ref}^{commit}`]).trim();
   const attributes = git(cwd, ['show', `${tip}:.gitattributes`], { allowFail: true }) ?? '';
-  // The trust boundary of the repository as named, from GitHub and not from this clone (fetchTrust;
-  // the command line passes packedTrust). Without a fetchTrust none is packed.
-  const trust = String(opts.fetchTrust?.(named)?.text ?? '');
+  // The trust boundary of the repository --repo names, from GitHub (fetchTrust; the command line
+  // passes packedTrust): null is passed without the flag, whatever origin names. Without a
+  // fetchTrust none is packed.
+  const trust = String(opts.fetchTrust?.(opts.repo || null)?.text ?? '');
   let pr = null;
   let reviews = [];
   // What kind of repository it is, for the brief's first line as the gate writes it (review.mjs
@@ -663,7 +672,7 @@ function changeFromArgs(args) {
   }
   const change = buildChange(cwd, {
     base: args.base, pr, repo: args.repo, title: args.title, fetchRepo: (r) => ghApi(`repos/${r}`),
-    fetchTrust: (named) => { const packed = packedTrust(named); if (packed.note) console.error(`redline local: ${packed.note}`); return packed; },
+    fetchTrust: (repo) => { const packed = packedTrust(repo); if (packed.note) console.error(`redline local: ${packed.note}`); return packed; },
     body: args['body-file'] === undefined ? undefined : readFileSync(args['body-file'], 'utf8'),
     earlier: earlier.rows,
   });

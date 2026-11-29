@@ -9,7 +9,7 @@ import { PassThrough } from 'node:stream';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  git, repoFromUrl, changedFiles, fileRecords, gitQuoted, patchOf, branchCommits, baseRef, buildChange, packChange, tarOf, checkChange, reviewLocal, parseArgs, hostSettings, earlierReview,
+  git, repoFromUrl, ghApi, changedFiles, fileRecords, gitQuoted, patchOf, branchCommits, baseRef, buildChange, packChange, tarOf, checkChange, reviewLocal, parseArgs, hostSettings, earlierReview,
   keptReads, keepRead, earlierRows, splitCommand, keptLine, probeReads, runReview, packedTrust,
 } from './local.mjs';
 import { REVIEWER_LOGIN, DEPENDABOT_LOGIN, renderBody, TRUST_PATH, TRUST_QUERY, LIMITS, systemWithTrust } from './review.mjs';
@@ -27,6 +27,14 @@ console.log('\n  repoFromUrl and parseArgs');
 check('https and ssh remotes name owner/repo', repoFromUrl('https://github.com/askalf/ci.git') === 'askalf/ci'
   && repoFromUrl('git@github.com:askalf/plumbline.git') === 'askalf/plumbline' && repoFromUrl('https://github.com/a/b') === 'a/b');
 check('a remote off GitHub names nothing', repoFromUrl('https://example.com/a/b.git') === null && repoFromUrl('') === null);
+{
+  const ran = [];
+  const page = (rows) => (args) => { ran.push(args); return { status: 0, stdout: JSON.stringify(rows) }; };
+  check('ghApi: a REST read asks github.com, whatever host gh is set to', JSON.stringify(ghApi('repos/askalf/ci/pulls/7', page([{ number: 7 }]))) === '{"number":7}'
+    && JSON.stringify(ran[0]) === JSON.stringify(['api', '--hostname', 'github.com', '--paginate', '--slurp', 'repos/askalf/ci/pulls/7']));
+  check('...pages of a list come back as one list, and a failed read as null', JSON.stringify(ghApi('x', page([[1, 2], [3]]))) === '[1,2,3]'
+    && ghApi('x', () => ({ status: 1, stdout: '[]' })) === null && ghApi('x', () => ({ status: 0, stdout: 'not json' })) === null);
+}
 check('flags take the next word; the rest is positional', JSON.stringify(parseArgs(['pack', '--pr', '7', '--base', 'origin/dev'])) === JSON.stringify({ _: ['pack'], pr: '7', base: 'origin/dev' }));
 check('a flag with no value is an error', !!(await throws(() => parseArgs(['pack', '--pr']))) && !!(await throws(() => parseArgs(['--pr', '--base', 'x']))));
 check('--earlier is kept once per file, in the order given', JSON.stringify(parseArgs(['pack', '--earlier', 'one.txt', '--pr', '7', '--earlier', 'two.json']).earlier) === JSON.stringify(['one.txt', 'two.json'])
@@ -305,11 +313,11 @@ console.log('\n  buildChange');
   check('the boundary packed is the one fetched for the repository --repo names', buildChange(r5, { base: 'main', repo: 'upstream/project', fetchTrust }).trust === 'The runner is trusted.\n'
     && askedFor.length === 1 && askedFor[0] === 'upstream/project');
   g5('remote', 'add', 'origin', 'https://github.com/someone/fork.git');
-  check('...with origin a fork, it is still asked for the named repository, and without --repo for origin\'s',
-    buildChange(r5, { base: 'main', repo: 'upstream/project', fetchTrust }).trust === 'The runner is trusted.\n' && askedFor[1] === 'upstream/project'
-    && buildChange(r5, { base: 'main', fetchTrust }).trust === 'The runner is trusted.\n' && askedFor[2] === 'someone/fork');
-  g5('remote', 'remove', 'origin');
-  check('...and a repository nothing names is asked for as null', buildChange(r5, { base: 'main', fetchTrust: (n) => { askedFor.push(n); return { text: '', note: '' }; } }).trust === '' && askedFor.at(-1) === null);
+  const noFlag = buildChange(r5, { base: 'main', fetchTrust: (repo) => { askedFor.push(repo); return { text: '', note: '' }; } });
+  check('...origin is not read for it: without --repo the reader is given null, though origin names the repository of the pack',
+    noFlag.trust === '' && noFlag.repo === 'someone/fork' && askedFor[1] === null);
+  check('...and with --repo beside a fork\'s origin, it is asked for the named repository',
+    buildChange(r5, { base: 'main', repo: 'upstream/project', fetchTrust }).trust === 'The runner is trusted.\n' && askedFor[2] === 'upstream/project');
   rmSync(r5, { recursive: true, force: true });
 }
 {
@@ -322,7 +330,7 @@ console.log('\n  buildChange');
   const T = 'The runner is trusted.\n';
   const got = packedTrust('upstream/project', { run: gh(JSON.stringify(fileOf(blob(T)))) });
   check('packedTrust: gh is asked on github.com, the gate\'s query, for the named repository and the boundary\'s path', ran.length === 1
-    && JSON.stringify(ran[0]) === JSON.stringify(['api', '--hostname', 'github.com', 'graphql', '-f', `query=${TRUST_QUERY}`, '-f', 'owner=upstream', '-f', 'name=project', '-f', `path=${TRUST_PATH}`]));
+    && JSON.stringify(ran[0]) === JSON.stringify(['api', '--hostname', 'github.com', 'graphql', '-f', `query=${TRUST_QUERY}`, '-f', 'owner=upstream', '-f', 'name=project', '-f', 'path=.github/redline-trust.md']));
   check('...and the text is packed, with a note of its length and where it came from', got.text === T
     && got.note === 'trust boundary: 23 characters from the default branch of upstream/project on GitHub');
   const absent = { ...fileOf(null), errors: [{ type: 'NOT_FOUND', path: ['repository', 'defaultBranchRef', 'target', 'file'], message: 'Could not resolve file for path' }] };
@@ -340,8 +348,10 @@ console.log('\n  buildChange');
   check('...no answer from gh packs none and is told', silent.every((p) => p.text === '' && p.note === 'no trust boundary is packed: gh gave no answer for a/b (is gh installed and signed in?)'));
   const before = ran.length;
   const unnamed = packedTrust(null, { run: gh('{}') });
-  check('...a repository nothing names is not asked for, and that is told', unnamed.text === '' && ran.length === before
-    && unnamed.note === 'no trust boundary is packed: neither --repo nor origin names the repository');
+  check('...without --repo gh is not asked, and that is told', unnamed.text === '' && ran.length === before
+    && unnamed.note === 'no trust boundary is packed: --repo names no repository (origin is not read for it)');
+  const odd = ['upstream', 'upstream/project/extra', 'upstream/pro ject', '/project', 'upstream/', 'a/b?x', ''].map((r) => packedTrust(r, { run: gh('{}') }));
+  check('...nor is a --repo that is not an owner/name, and that is told', ran.length === before && odd.every((p) => p.text === '' && p.note === 'no trust boundary is packed: --repo is not an owner/name'));
 }
 
 console.log('\n  checkChange');
@@ -651,8 +661,8 @@ console.log('\n  the pack command');
   rmSync(outside, { recursive: true, force: true });
 }
 {
-  // pack says on stderr what it packed as the trust boundary. This repository has no origin, so
-  // nothing names it on GitHub: gh is not run, and its own copy of the file is not read.
+  // pack says on stderr what it packed as the trust boundary. Without --repo gh is not run for it,
+  // and neither the repository's own copy of the file nor its origin is read.
   const rp = mkdtempSync(join(tmpdir(), 'redline-local-pack-'));
   const gp = (...args) => git(rp, args);
   gp('init', '-q', '-b', 'main'); gp('config', 'user.name', 't'); gp('config', 'user.email', 't@example.invalid');
@@ -661,8 +671,8 @@ console.log('\n  the pack command');
   gp('checkout', '-q', '-b', 'feat'); writeFileSync(join(rp, 'a.js'), '2\n'); gp('commit', '-qam', 'feat');
   const p = spawnSync(process.execPath, [fileURLToPath(new URL('./local.mjs', import.meta.url)), 'pack', '--base', 'main'],
     { cwd: rp, env: { ...process.env, GIT_CEILING_DIRECTORIES: tmpdir() } });
-  check('pack of a repository nothing names says that no trust boundary is packed', p.status === 0
-    && String(p.stderr ?? '').includes('redline local: no trust boundary is packed: neither --repo nor origin names the repository\n')
+  check('pack without --repo says that no trust boundary is packed', p.status === 0
+    && String(p.stderr ?? '').includes('redline local: no trust boundary is packed: --repo names no repository (origin is not read for it)\n')
     && !/trust boundary: [0-9]/.test(String(p.stderr ?? '')));
   rmSync(rp, { recursive: true, force: true });
 }

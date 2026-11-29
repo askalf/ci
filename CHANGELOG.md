@@ -17,7 +17,8 @@ names the commit's date and the pull request it came from.
   `.github/redline-trust.md`, and the review appends that text to the model's system prompt. It is
   read from the tip of the default branch, never from the pull request's head or base branch; only
   a regular file counts; a text past 8,000 characters is not given; and it is not text a finding
-  may quote. `local.mjs pack` asks GitHub the same question through `gh` and packs the answer.
+  may quote. `local.mjs pack --repo owner/name` asks GitHub the same question through `gh` and
+  packs the answer.
   What a boundary changes in a verdict is the prompt's rule. A repository without the file is
   reviewed as before.
 - The fix and build lanes can reach the run account through a host command, `FIX_RUN_VIA` in the

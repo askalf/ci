@@ -736,7 +736,7 @@ console.log('\n  the trust boundary');
   check('trustBoundary: the text of the file', await read(ctx) === T);
   const asked = calls.trust?.[0] ?? {};
   check('...asked for by repository and path, with no ref, so the default branch answers', calls.trust?.length === 1
-    && JSON.stringify(asked.variables) === JSON.stringify({ owner: 'askalf', name: 'r', path: TRUST_PATH })
+    && JSON.stringify(asked.variables) === JSON.stringify({ owner: 'askalf', name: 'r', path: '.github/redline-trust.md' }) && TRUST_PATH === '.github/redline-trust.md'
     && /repository\(owner:\$owner,name:\$name\)\{defaultBranchRef\{target\{\.\.\. on Commit\{file\(path:\$path\)/.test(asked.query ?? '') && !/\bref\b|qualifiedName|expression/.test(asked.query ?? ''));
   check('...a default branch without the file has no boundary', await read(at().ctx) === '' && logs.length === 0);
   check('...an executable regular file is read too', await read(at({ trust: { file: { mode: 0o100755, object: blob(T) } } }).ctx) === T);
