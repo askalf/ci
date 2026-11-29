@@ -1811,14 +1811,6 @@ export async function workCheckout(ctx, job) {
           if (runCan('-w', s)) return refuse(`the run account can connect to ${basename(s)}, dario's key socket, and spend its key`);
         }
       } catch (e) { return refuse(e.message); }
-      // Only this account may hand FIX_RUN_VIA a command: one the run account could hand it would
-      // pick its own network (--net) and run outside this process's checks. So the run account's own
-      // request, with and without --net, must fail.
-      if (via) {
-        for (const viaArgs of [['--', 'true'], ['--net', '--', 'true']]) {
-          if (asRun([via, ...viaArgs]).status === 0) return refuse('the run account can hand commands to FIX_RUN_VIA itself; only this account may');
-        }
-      }
       // This account's git works on a private copy of .git that the run account cannot reach: the
       // checkout's own .git, which a command could rename and replace (its directory is writable),
       // is never read by this process again.

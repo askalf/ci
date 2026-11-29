@@ -18,8 +18,8 @@ names the commit's date and the pull request it came from.
   runs one command as the runner's run account the way `sudo -n -u <account> --` does, with
   `--net` for the package install alone. The lane learns the account's name through it, makes the
   directories it gives the account beside the checkout, and after each command runs one more
-  through it, which must succeed, in place of `kill -1` and `ps`. A request the run account itself
-  makes to the command, with or without `--net`, must fail, or the run is refused. A build's run account rule takes
+  through it, which must succeed, in place of `kill -1` and `ps`. Only the exec account may hand the
+  command a command, which the host checks when it is set up. A build's run account rule takes
   either setting; an env file that names both is refused. The access checks of the run account now
   count only an answer: a check it does not answer (a run account that cannot be reached, through
   sudo or the command) refuses the run, where before it read as "cannot read the key". And after a

@@ -496,9 +496,9 @@ Each exec runner needs, on its host:
   included, so the checks below cannot guard it: the host command itself must be sure that the
   account it runs as is the runner's own run account, neither root nor the exec account, before
   it kills anything. And only the exec account may hand it a command, never the run account: a
-  test that could reach it would choose its own network with `--net`. Each run checks that a
-  request the run account makes to it (with and without `--net`) fails, and refuses the run if one
-  succeeds. A command there sees the job's workspace but not necessarily
+  test that could reach it would choose its own network with `--net`. That is the host's to check
+  when it is set up (a request made as the run account, with and without `--net`, is refused);
+  `fix.mjs` cannot tell a refusal from a request whose own client the host's kill took. A command there sees the job's workspace but not necessarily
   the runner's `/tmp`, so the directories the run account is given are made in the workspace,
   beside the checkout. An env file names `FIX_RUN_AS` or `FIX_RUN_VIA`, not both.
 - **ACLs**, for `setfacl`, on a filesystem mounted with ACL support. Every directory above the
