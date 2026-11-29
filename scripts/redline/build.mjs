@@ -34,8 +34,8 @@
 //     push. A build has no pull request yet, so a workflow change here would be the lane's own,
 //     made from a ticket's text.
 //   - The commands run as the run account and never as this one: on a runner (the CLI) a build
-//     whose env file names no FIX_RUN_AS is refused before anything is installed or run
-//     (NO_RUN_ACCOUNT). The fix lane may run without one, with a warning.
+//     whose env file names neither FIX_RUN_AS nor FIX_RUN_VIA is refused before anything is
+//     installed or run (NO_RUN_ACCOUNT). The fix lane may run without one, with a warning.
 //   - fix_describe writes the new pull request's description and is required: a change that comes
 //     without one is sent back once, and after that its summary stands in.
 //   - The commit subject keeps the model's own prefix (`ops:`, `docs:`) and gets no `fix:`. It is
@@ -59,7 +59,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import {
   TOOLS as FIX_TOOLS, LIMITS, OUTCOMES, LESSONS, PROTECTED_ATTR, DESCRIPTION_ATTRIBUTION,
-  cleanSubject, cleanNotes, descriptionProblem, fetchLessons, fixEffort, protectedPaths, renderNotes, runAccount, runProblem, toolchainLines,
+  cleanSubject, cleanNotes, descriptionProblem, fetchLessons, fixEffort, protectedPaths, renderNotes, runAccountSettings, runProblem, toolchainLines,
   workCheckout, sealResult, hostSetup, runToExit,
 } from './fix.mjs';
 import { creditHits } from './public-text.mjs';
@@ -458,18 +458,20 @@ async function buildTicket(ctx, record) {
 
 /**
  * Why the CLI refuses a build with no run account. A ticket's text directs the commands, and
- * without FIX_RUN_AS they would run as this account, which reads the env file and can use the key
- * socket: refused before anything is installed or run. An account that is this one or root is
- * refused once the work starts, as in the fix lane.
+ * without FIX_RUN_AS or FIX_RUN_VIA they would run as this account, which reads the env file and
+ * can use the key socket: refused before anything is installed or run. An account that is this one
+ * or root is refused once the work starts, as in the fix lane.
  */
-export const NO_RUN_ACCOUNT = 'a build runs commands a ticket asked for, so it needs a run account of its own: FIX_RUN_AS in the env file names none, and without one they would run as the account that reads the env file';
+export const NO_RUN_ACCOUNT = 'a build runs commands a ticket asked for, so it needs a run account of its own: neither FIX_RUN_AS nor FIX_RUN_VIA in the env file names one, and without one they would run as the account that reads the env file';
 
 /**
- * Why the named run account cannot run a build, or null: judged on the name the commands would
- * run as (runAccount), so a value that is blank once trimmed, `FIX_RUN_AS=" "`, is no account.
+ * Why the run account cannot run a build, or null: the settings judged as the work judges them
+ * (runAccountSettings: a name or a host command, never both), so a value that is blank once trimmed,
+ * `FIX_RUN_AS=" "`, is no account, and both named is refused before the candidate is read. An
+ * account that is this one or root is refused once the work starts.
  */
-export function runAccountProblem(name) {
-  try { return runAccount(name) ? null : NO_RUN_ACCOUNT; } catch (e) { return e.message; }
+export function runAccountProblem(name, via = '') {
+  try { const s = runAccountSettings(name, via); return s.runAs || s.via ? null : NO_RUN_ACCOUNT; } catch (e) { return e.message; }
 }
 
 /**
@@ -478,7 +480,7 @@ export function runAccountProblem(name) {
  * the checkout is touched.
  */
 export function startProblem(ctx) {
-  return inputProblem(ctx) ?? (ctx.requireRunAccount ? runAccountProblem(ctx.runAs) : null);
+  return inputProblem(ctx) ?? (ctx.requireRunAccount ? runAccountProblem(ctx.runAs, ctx.runVia) : null);
 }
 
 async function main() {
