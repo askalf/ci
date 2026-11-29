@@ -451,12 +451,19 @@ const KEPT = /^(\d{4,})\.txt$/;
 
 /**
  * The reads kept in `dir`, oldest first, as [{ file, bytes, text }] (text is the bytes read as
- * UTF-8): none when no directory is named or it is not there. Only a file named by a number is a read.
+ * UTF-8): none when no directory is named or there is none by that name. A directory that is
+ * there and cannot be listed throws: its reads are not known, which is not the same as none.
+ * Only a file named by a number is a read.
  */
 export function keptReads(dir) {
-  if (!dir || !existsSync(dir)) return [];
+  if (!dir) return [];
+  let names;
+  try { names = readdirSync(dir); } catch (e) {
+    if (e?.code === 'ENOENT') return [];
+    throw new Error(`the reads in ${dir} cannot be listed (${e?.code ?? e?.message})`);
+  }
   const n = (f) => Number(KEPT.exec(f)[1]);
-  return readdirSync(dir).filter((f) => KEPT.test(f)).sort((a, b) => n(a) - n(b)).map((f) => {
+  return names.filter((f) => KEPT.test(f)).sort((a, b) => n(a) - n(b)).map((f) => {
     const bytes = readFileSync(join(dir, f));
     return { file: join(dir, f), bytes, text: bytes.toString('utf8') };
   });
@@ -476,7 +483,9 @@ const KEEP_IO = { open: openSync, write: writeFileSync, close: closeSync, link: 
  * keepers never share a number: the one that lost looks again and takes the next. Bytes that are
  * kept already are not kept twice. Once the unnumbered file is this call's it is removed whatever
  * happens next; a removal that fails does not undo a read that got its number, and `leftover`
- * says so. The file name is the number: no word of the review goes into a path or a git argument.
+ * says so. The file name is the number. The one part of a review that reaches git is the commit
+ * its footer names, which earlierReview takes only as 40 hex characters: it is the argument of
+ * `git cat-file` and, when that finds a commit, of `git update-ref`.
  *
  * The commit the review judged gets the ref refs/redline/reads/<sha> when it is a commit of the
  * repository at `cwd`. Returns { file, head, count, known, pinned, leftover }: known is whether
@@ -535,16 +544,23 @@ export function splitCommand(argv) {
 
 /**
  * Run `command` (its argv, no shell) with the pack on its stdin. Its stdout is passed on as it comes
- * and returned whole, as the bytes it was; its stderr is this process's. Resolves { status, out,
- * error }: status is the command's exit status, or null when it could not be started or a signal
- * ended it.
+ * and returned whole, as the bytes it was; its stderr is this process's. Passing on and capturing
+ * are apart: when whoever reads `stdout` goes away (a closed pipe), the passing on stops and the
+ * command is still read to its end, so its review is not lost with its reader. Resolves { status,
+ * out, error }: status is the command's exit status, or null when it could not be started or a
+ * signal ended it.
  */
 export function runReview(command, tar, { stdout = process.stdout } = {}) {
   return new Promise((done) => {
     const child = spawn(command[0], command.slice(1), { stdio: ['pipe', 'pipe', 'inherit'] });
     const chunks = [];
+    let passing = true;
+    stdout.on('error', () => { passing = false; });
     child.on('error', (e) => done({ status: null, out: Buffer.alloc(0), error: e.message }));
-    child.stdout.on('data', (d) => { chunks.push(d); stdout.write(d); });
+    child.stdout.on('data', (d) => {
+      chunks.push(d);
+      if (passing) { try { stdout.write(d); } catch { passing = false; } }
+    });
     // A command that ends before it has read the whole pack closes the pipe; its status says what happened.
     child.stdin.on('error', () => {});
     child.on('close', (status) => done({ status, out: Buffer.concat(chunks), error: null }));
@@ -634,6 +650,11 @@ async function main() {
       process.exit(2);
     }
     const cwd = process.cwd();
+    // Before the review is paid for: the directory has to be one this call can make and list.
+    try { mkdirSync(args.reads, { recursive: true }); readdirSync(args.reads); } catch (e) {
+      console.error(`redline local: a read cannot be kept in ${args.reads} (${e?.code ?? e?.message}), so the command is not run`);
+      process.exit(2);
+    }
     const change = changeFromArgs(args);
     const r = await runReview(command, packChange(cwd, change));
     if (r.status !== 0 && r.status !== 1) {

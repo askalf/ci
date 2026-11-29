@@ -267,8 +267,13 @@ on stderr; an `--earlier` file that repeats a kept read is passed once. `local.m
 that is for a repository where Redline's reviews are not posted, since `--pr` reads the posted
 ones. `read` exits with the command's status: 0 on APPROVE, 1 on REQUEST_CHANGES, the command's
 own status above that, 2 when it could not be run or a signal ended it, and 3 when the command
-ended 0 or 1 but its output was not kept. The files and the refs stay until they are removed: to
-start over, remove the directory.
+ended 0 or 1 but its output was not kept. Where the system reports a signalled process by a
+status (Windows reports 1), that status is treated as any other: passed on above 1, and for 0 or
+1 held against the review, so a killed command whose output approves exits 3. `read` makes and
+lists the directory before it runs the command, and exits 2 without running it when it cannot.
+A reader of `read`'s output that goes away does not lose the review: the command is read to its
+end and the review is kept. The files and the refs stay until they are removed: to start over,
+remove the directory.
 
 Only committed work is reviewed, against the merge base with origin's default branch (`--base`
 names another). A local review spends the same model budget as one in CI, the deep key included

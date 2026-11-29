@@ -5,7 +5,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, linkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   git, repoFromUrl, changedFiles, fileRecords, gitQuoted, patchOf, branchCommits, baseRef, buildChange, packChange, tarOf, checkChange, reviewLocal, parseArgs, hostSettings, earlierReview,
@@ -725,12 +725,13 @@ console.log('\n  reads kept between reviews');
   const stub = join(kd, 'stub.mjs');
   writeFileSync(stub, [
     "import { readFileSync, writeFileSync } from 'node:fs';",
-    'const [out, said, status] = process.argv.slice(2);',
+    'const [out, said, status, slow] = process.argv.slice(2);',
     'const chunks = [];',
     "process.stdin.on('data', (d) => chunks.push(d));",
     "process.stdin.on('end', () => {",
     '  writeFileSync(out, Buffer.concat(chunks));',
-    "  process.stdout.write(readFileSync(said), () => { if (status === 'KILL') process.kill(process.pid, 'SIGKILL'); else process.exitCode = Number(status); });",
+    "  const rest = () => process.stdout.write(readFileSync(said), () => { if (status === 'KILL') process.kill(process.pid, 'SIGKILL'); else process.exitCode = Number(status); });",
+    "  if (slow) { process.stdout.write('starting\\n'); setTimeout(rest, 400); } else rest();",
     '});',
   ].join('\n'));
   const run = (...args) => spawnSync(process.execPath, [LOCAL, ...args], { cwd: rk });
@@ -814,6 +815,29 @@ console.log('\n  reads kept between reviews');
   check('read: a review that approves, from a command that ends 0, is printed, kept as the next read, and read exits 0',
     r5.status === 0 && Buffer.isBuffer(r5.stdout) && r5.stdout.equals(yes) && bytesOf(join(dir, '0007.txt')).equals(yes) && refOf(H5) === H5
     && /redline local: kept as .*0007\.txt; 6 read\(s\) are kept there\n/.test(err(r5)));
+  // Whoever reads read's output goes away after its first line; the command prints its review after that.
+  const H6 = commit({ 'e.js': 'export const e = 1;\n' }, 'fourth');
+  const late = Buffer.from(saved(H6, 'APPROVE', 'Printed after the reader had gone.'));
+  writeFileSync(join(kd, 'says.txt'), late);
+  const gone = await new Promise((done) => {
+    const child = spawn(process.execPath, [LOCAL, 'read', '--base', 'main', '--reads', dir, '--', process.execPath, stub, join(kd, 'got.tar'), join(kd, 'says.txt'), '0', 'slow'],
+      { cwd: rk, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.stdout.once('data', () => child.stdout.destroy());
+    child.on('close', (status) => done({ status, stderr }));
+  });
+  check('read: a reader of its output that goes away does not lose the review: it is kept, and read exits with the command\'s status',
+    gone.status === 0 && bytesOf(join(dir, '0008.txt')).equals(Buffer.concat([Buffer.from('starting\n'), late])) && refOf(H6) === H6
+    && /redline local: kept as .*0008\.txt; 7 read\(s\) are kept there\n/.test(gone.stderr));
+  // A name that is a file, not a directory: read finds out before it runs the command, and pack says the reads cannot be listed.
+  rmSync(join(kd, 'got.tar'), { force: true });
+  const blocked = join(kd, 'says.txt');   // a file, where a directory is asked for
+  const cannot = run('read', '--base', 'main', '--reads', blocked, '--', process.execPath, stub, join(kd, 'got.tar'), join(kd, 'says.txt'), '0');
+  const cannotPack = run('pack', '--base', 'main', '--reads', blocked);
+  check('read: a directory it cannot make or list is found before the command is run, and pack does not take it for an empty one',
+    cannot.status === 2 && /a read cannot be kept in .*, so the command is not run/.test(err(cannot)) && !existsSync(join(kd, 'got.tar'))
+    && cannotPack.status === 2 && /the reads in .* cannot be listed/.test(err(cannotPack)) && cannotPack.stdout.length === 0);
   for (const d of [rk, kd, got]) rmSync(d, { recursive: true, force: true });
 }
 
