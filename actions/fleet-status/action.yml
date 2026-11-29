@@ -34,6 +34,10 @@ inputs:
     description: A workflow_run's head branch. With a head-repo that is not this repository it names the fork's branch; with this repository as head-repo it names no PR and is not read.
     required: false
     default: ''
+  former-head:
+    description: The full sha a push moved the pull request from (a synchronize event's `before`). The PRs still at it get their lanes computed again. Empty on every other event.
+    required: false
+    default: ''
   all-open:
     description: "true: every open same-repo pull request, every page (the backfill)."
     required: false
