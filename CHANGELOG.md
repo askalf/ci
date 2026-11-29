@@ -13,6 +13,20 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- A fork pull request's `fleet/review` now follows Redline's verdict. It stayed at "Waiting on
+  Redline" after Redline approved the head, and the merge waited on it until someone re-ran one of
+  the pull request's checks. Two things kept the status job from running. GitHub files a fork
+  PR's `pull_request_review` run under the base repository, not the fork, so a caller's `if:`,
+  which told a fork's review relay by its head repository, skipped every one. And where a
+  repository holds an outside contributor's runs for approval, the relay's run waits for that
+  approval, so the review moved nothing until someone gave it. `fleet-status.mjs` now takes a run
+  in the repository that names no pull request (`head-repo` equal to the repository, `pr` empty)
+  and computes every open fork PR. A caller's `if:` lets in the two runs that arrive that way: a
+  `pull_request_review` run that lists no pull request, and a listed workflow that itself runs on
+  `workflow_run`, which is how a caller lists its `Redline post` so the lanes move when the
+  verdict is posted, with no approval in between. The caller in `scripts/fleet-status/test-fixtures`
+  has the new `if:`. A caller moves to it after its pin reaches this change: the script it pins
+  today stops with a usage error on such a run.
 - A post GitHub refuses now says why. The reason of a refused review is in the `errors` list of
   GitHub's answer (a 422's `message` is only "Unprocessable Entity"), and the post step logged the
   status and the message alone, so a second reviewer whose token belonged to the pull request's

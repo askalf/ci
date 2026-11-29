@@ -10,7 +10,7 @@ statuses on every pull request head, and a merge waits on both:
 
 | piece | what it is |
 |---|---|
-| `actions/fleet-status` | runs `fleet-status.mjs` on the runner's own Node (a JavaScript action, no setup-node): reads the PR through the REST API in two parallel rounds and posts what differs from the head's newest statuses, then reads again and corrects a stale overwrite (three passes at most). `all-open: true` does every open same-repo PR, the backfill. |
+| `actions/fleet-status` | runs `fleet-status.mjs` on the runner's own Node (a JavaScript action, no setup-node): reads the PR through the REST API in two parallel rounds and posts what differs from the head's newest statuses, then reads again and corrects a stale overwrite (three passes at most). `all-open: true` does every open same-repo PR, the backfill. A run in the repository that names no PR does every open fork PR. |
 | `actions/fleet-status-check` | runs `check.mjs` over a caller's `.github/workflows`, as that repository's `self-test` job. |
 | `fleet-status.test.mjs` | the lane rules, and the CLI against a stubbed GitHub. |
 | `check.test.mjs` | the checker over `test-fixtures/caller`, a caller that passes, and over copies with one thing broken each. |
@@ -20,10 +20,30 @@ statuses on every pull request head, and a merge waits on both:
 A fork's `pull_request` and `pull_request_review` events run the PR merge ref's workflow with a
 read-only token, so they cannot post a status. The lanes reach a fork PR through the events that
 run the default branch's workflow with a write token: `issue_comment` (a verification comment),
-and `workflow_run` after a fork run of a listed workflow finishes (its CI, or the review relay for
-a review). That is safe only because the job runs no PR code: its one step is this action at a
-pinned commit, which checks out nothing. `check.mjs` holds every caller to that shape, along with
-the job `if:` that keeps a fork's own `pull_request` events out.
+and `workflow_run` after a listed workflow finishes (the fork's CI, the review relay for a review,
+or the verdict post). That is safe only because the job runs no PR code: its one step is this
+action at a pinned commit, which checks out nothing. `check.mjs` holds every caller to that shape,
+along with the job `if:` that keeps a fork's own `pull_request` events out.
+
+## Which pull request a finished run was for
+
+| the finished run | what its `workflow_run` event says | what the script computes |
+|---|---|---|
+| a same-repo PR's CI | this repository, and the PR in `pull_requests` | that PR |
+| a fork PR's CI | the fork as `head_repository`, no `pull_requests` | the open PRs from that fork and branch |
+| a fork PR's review relay | this repository as `head_repository`, the fork's branch name as `head_branch`, no `pull_requests` | every open fork PR |
+| the verdict post (`Redline post`, itself on `workflow_run`) | this repository, the default branch, no `pull_requests` | every open fork PR |
+
+A `pull_request_review` run is filed under the base repository even when the PR is a fork's, so
+the fork cannot be told from its head repository; the empty `pull_requests` is what marks it (a
+same-repo PR's review run lists the PR, and that PR's own review event already ran the job).
+
+The verdict post is listed because the relay alone does not reach every fork PR. Where the
+repository holds an outside contributor's workflow runs for approval, the relay's run waits for
+someone to approve it, and until then a posted verdict moves no lane. The verdict post runs on the
+default branch and waits for nobody, so the lanes follow Redline's review as soon as it is posted.
+Neither run says which PR it was for, and there are few fork PRs open at a time, so the script
+reads them all; a PR whose lanes are already right gets no post.
 
 ## A caller
 

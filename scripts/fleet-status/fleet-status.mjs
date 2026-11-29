@@ -22,9 +22,13 @@
 // CLI (main(); the action runs it through actions/fleet-status/main.mjs):
 //   GITHUB_TOKEN=... REPO=owner/name PR=<number> node fleet-status.mjs [--dry-run]
 //   GITHUB_TOKEN=... REPO=owner/name HEAD_REPO=fork/name HEAD_BRANCH=<ref> node fleet-status.mjs
+//   GITHUB_TOKEN=... REPO=owner/name HEAD_REPO=owner/name node fleet-status.mjs
 //   GITHUB_TOKEN=... REPO=owner/name ALL_OPEN=true node fleet-status.mjs
 // The second form is the workflow_run path for a fork head, whose event lists no pull requests.
-// The third is the backfill: every open same-repo PR, every page.
+// The third is the workflow_run path for a run in this repository that names no pull request: a
+// fork PR's review relay, whose run GitHub files under this repository and the fork's branch name,
+// and the verdict post, which runs on the default branch. Neither says which PR it was for, so
+// every open fork PR is computed. The fourth is the backfill: every open same-repo PR, every page.
 
 import { pathToFileURL } from 'node:url';
 
@@ -154,6 +158,16 @@ export function prsFromHead(pulls, headRepo) {
 }
 
 /**
+ * The open PRs in `pulls` whose head is not in `repo`: the fork PRs. A deleted fork leaves
+ * head.repo null, and that is still not this repository.
+ * @param {Array<{number:number, state?:string, head?:{repo?:{full_name?:string}|null}}>} pulls
+ * @param {string} repo
+ */
+export function forkPrs(pulls, repo) {
+  return pulls.filter((p) => (p.state ?? 'open') === 'open' && p.head?.repo?.full_name !== repo).map((p) => p.number);
+}
+
+/**
  * Every row across pages. `page(n)` returns page n's rows; a page shorter than `size` is the last.
  * @param {(n: number) => Promise<unknown[]>} page
  */
@@ -231,8 +245,8 @@ function ghAll(path, token) {
 
 /**
  * The CLI, and the action's step through actions/fleet-status/main.mjs. `env` holds GITHUB_TOKEN,
- * REPO and one of PR, HEAD_REPO with HEAD_BRANCH, or ALL_OPEN=true; DRY_RUN=true and TARGET_URL are
- * optional. Resolves to the exit code; a GitHub error rejects.
+ * REPO and one of PR, HEAD_REPO with HEAD_BRANCH, HEAD_REPO equal to REPO, or ALL_OPEN=true;
+ * DRY_RUN=true and TARGET_URL are optional. Resolves to the exit code; a GitHub error rejects.
  * @param {Record<string, string|undefined>} env
  * @param {string[]} args
  */
@@ -241,8 +255,11 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   const dryRun = args.includes('--dry-run') || env.DRY_RUN === 'true';
   const allOpen = env.ALL_OPEN === 'true';
   const fromFork = Boolean(headRepo && headBranch && headRepo !== repo);
-  if (!token || !repo || (!allOpen && !fromFork && !/^\d+$/.test(prArg ?? ''))) {
-    console.error('usage: GITHUB_TOKEN=... REPO=owner/name (PR=<number> | HEAD_REPO=fork/name HEAD_BRANCH=<ref> | ALL_OPEN=true) node fleet-status.mjs [--dry-run]');
+  const hasPr = /^\d+$/.test(prArg ?? '');
+  // A run in this repository that names no PR: see the header. A PR number, where there is one, wins.
+  const everyFork = Boolean(repo) && !allOpen && !hasPr && headRepo === repo;
+  if (!token || !repo || (!allOpen && !fromFork && !everyFork && !hasPr)) {
+    console.error('usage: GITHUB_TOKEN=... REPO=owner/name (PR=<number> | HEAD_REPO=fork/name HEAD_BRANCH=<ref> | HEAD_REPO=owner/name | ALL_OPEN=true) node fleet-status.mjs [--dry-run]');
     return 2;
   }
 
@@ -324,13 +341,19 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   }
 
   // A fork head's workflow_run event lists no pull requests, so they are found by the head branch.
-  // The backfill reads every open PR and keeps the same-repo ones: a fork's lanes follow its own events.
+  // The backfill reads every open PR and keeps the same-repo ones: a fork's lanes follow its own
+  // events, and a run in this repository that names no PR is one of them, so it keeps the fork PRs.
   const prs = allOpen
     ? prsFromHead(await ghAll(`/repos/${repo}/pulls?state=open`, token), repo)
     : fromFork
       ? prsFromHead(await ghAll(`/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${headRepo.split('/')[0]}:${headBranch}`)}`, token), headRepo)
-      : [Number(prArg)];
-  if (!prs.length) console.log(allOpen ? 'no open same-repo PR; nothing to report' : `no open PR from ${headRepo}:${headBranch}; nothing to report`);
+      : everyFork
+        ? forkPrs(await ghAll(`/repos/${repo}/pulls?state=open`, token), repo)
+        : [Number(prArg)];
+  if (!prs.length) {
+    console.log(allOpen ? 'no open same-repo PR; nothing to report'
+      : everyFork ? 'no open fork PR; nothing to report' : `no open PR from ${headRepo}:${headBranch}; nothing to report`);
+  }
 
   // Post, then read everything again and correct what differs. Another run can read older data
   // and post after this one; the run that acts last re-reads after its own writes, so what stays

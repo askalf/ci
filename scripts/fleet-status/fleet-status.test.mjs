@@ -15,6 +15,7 @@ import {
   VERIFIER_LOGIN,
   collectPages,
   prsFromHead,
+  forkPrs,
 } from './fleet-status.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -489,6 +490,9 @@ console.log('\n  fork PRs: an outside contributor\'s PR');
   check('a fork head resolves to its open PRs from that repository',
     prsFromHead([pull(7, 'someone/r'), pull(8, 'someone/other'), pull(9, 'someone/r', 'closed'), pull(10, null)], 'someone/r').join() === '7');
   check('no open PR from the fork head resolves to none', prsFromHead([], 'someone/r').length === 0);
+  check('the fork PRs are the open ones whose head is another repository, a deleted fork\'s included',
+    forkPrs([pull(7, 'someone/r'), pull(8, 'o/r'), pull(9, 'someone/r', 'closed'), pull(10, null), pull(11, 'else/other')], 'o/r').join() === '7,10,11');
+  check('no open fork PR resolves to none', forkPrs([pull(8, 'o/r')], 'o/r').length === 0);
 }
 
 console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
@@ -553,6 +557,26 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   check('CLI: a same-named branch in another of the owner\'s repos is not the PR',
     elsewhere.status === 0 && elsewhere.posted.length === 0 && /nothing to report/.test(elsewhere.out));
   check('CLI: no PR number and no fork head is a usage error', run(fixture(), {}).status === 2);
+
+  // A run in this repository that names no PR. GitHub files a fork PR's pull_request_review run
+  // under the base repository and the fork's branch name, and lists no pull request on it; the
+  // verdict post runs on the default branch. Either way every open fork PR is computed, and a
+  // same-repo PR, which its own events cover, is not read.
+  const ownPr = { ...forkPr, number: 9, user: { login: 'askalf' }, head: { ...forkPr.head, ref: 'feat/x', repo: { full_name: 'o/r' } } };
+  for (const [what, branch] of [['a fork PR\'s review relay', 'fix/typo'], ['the verdict post', 'main']]) {
+    const swept = run(fixture({ pulls: [ownPr, forkPr] }), { HEAD_REPO: 'o/r', HEAD_BRANCH: branch });
+    check(`CLI: ${what}, a run in this repository with no PR number, posts the lanes on the open fork PR alone`,
+      swept.status === 0 && swept.asked === null && swept.posted.length === 2 && !/unexpected/.test(swept.out)
+      && swept.posted.every((s) => s.path === `/repos/o/r/statuses/${HEAD}` && s.state === 'success'));
+  }
+  const noForks = run(fixture({ pulls: [ownPr] }), { HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' });
+  check('CLI: with no fork PR open it reports nothing',
+    noForks.status === 0 && noForks.posted.length === 0 && /no open fork PR; nothing to report/.test(noForks.out));
+  const named = run(fixture({ pulls: null }), { PR: '7', HEAD_REPO: 'o/r', HEAD_BRANCH: 'feat/x' });
+  check('CLI: a run in this repository that names its PR computes that PR and lists none',
+    named.status === 0 && named.posted.length === 2 && !/unexpected|TypeError/.test(named.out));
+  check('CLI: ALL_OPEN beside this repository as the head is still the backfill',
+    /no open same-repo PR/.test(run(fixture({ pulls: [forkPr] }), { ALL_OPEN: 'true', HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' }).out));
 
   // The backfill: every open PR is read, and only the same-repo ones get lanes.
   const samePr = { ...forkPr, user: { login: 'askalf' }, head: { ...forkPr.head, ref: 'feat/x', repo: { full_name: 'o/r' } } };
