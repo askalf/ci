@@ -797,13 +797,23 @@ console.log('\n  reads kept between reviews');
   const bare = run('pack', '--base', 'main');
   check('pack passes the kept reads when it is given the directory, and says how many; without it, none',
     pk.status === 0 && pk.stdout.length > 1024 && /redline local: 5 read\(s\) kept in .* are passed as earlier verdicts/.test(err(pk))
-    && bare.status === 0 && bare.stdout.length > 1024 && !/are passed as earlier verdicts/.test(err(bare)));
+    && bare.status === 0 && bare.stdout.length > 1024 && !/are passed as earlier verdicts/.test(err(bare)) && !/no read is kept in/.test(err(bare)));
+  const empty = run('pack', '--base', 'main', '--reads', join(kd, 'no-such-reads'));
+  check('pack says so when the directory it is given holds no read', empty.status === 0 && empty.stdout.length > 1024
+    && /redline local: no read is kept in .*no-such-reads, so none is passed\n/.test(err(empty)) && !existsSync(join(kd, 'no-such-reads')));
   // A read removed from the middle leaves a gap, and the next one is numbered after the last.
   rmSync(join(dir, '0002.txt'), { force: true });
   writeFileSync(join(kd, 'gate2.json'), JSON.stringify({ event: 'REQUEST_CHANGES', head_sha: H4, body: 'The gate asks again.' }));
   const k6 = run('keep', '--reads', dir, join(kd, 'gate2.json'));
   check('a read is numbered after the last one kept, whatever was removed before it',
     k6.status === 0 && /kept as .*0006\.txt; 5 read\(s\)/.test(err(k6)) && existsSync(join(dir, '0006.txt')));
+  // read on a review that approves: status 0 all the way, and the review kept as the next read.
+  const H5 = commit({ 'd.js': 'export const d = 1;\n' }, 'third');
+  const yes = Buffer.from(saved(H5, 'APPROVE', 'Round four approves.'));
+  const r5 = read(yes, 0);
+  check('read: a review that approves, from a command that ends 0, is printed, kept as the next read, and read exits 0',
+    r5.status === 0 && Buffer.isBuffer(r5.stdout) && r5.stdout.equals(yes) && bytesOf(join(dir, '0007.txt')).equals(yes) && refOf(H5) === H5
+    && /redline local: kept as .*0007\.txt; 6 read\(s\) are kept there\n/.test(err(r5)));
   for (const d of [rk, kd, got]) rmSync(d, { recursive: true, force: true });
 }
 
