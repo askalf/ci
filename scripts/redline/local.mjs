@@ -66,13 +66,27 @@ export function git(cwd, args, { allowFail = false } = {}) {
 }
 
 /**
+ * The remote-tracking ref of origin's default branch as this clone records it: what
+ * refs/remotes/origin/HEAD points at, in full, or '' when the clone has no such record or it
+ * points outside refs/remotes/origin/. Nothing is guessed: a branch that is merely there is not
+ * taken for the default one.
+ */
+export function defaultBranchRef(cwd) {
+  const ref = git(cwd, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], { allowFail: true })?.trim() ?? '';
+  return ref.startsWith('refs/remotes/origin/') ? ref : '';
+}
+
+/**
  * The repository's trust boundary as this clone holds it: TRUST_PATH at the tip of origin's default
- * branch, whatever --base names, as the gate reads the default branch whatever a pull request's
- * base is. '' when the clone does not know that branch, or when its tip has no regular file there
- * (a link is not followed).
+ * branch (defaultBranchRef), whatever --base names, as the gate reads the default branch whatever a
+ * pull request's base is. '' when the clone does not record that branch, or when its tip has no
+ * regular file at the path: the entry's git mode decides, as in the gate, so a link is not
+ * followed.
  */
 export function defaultTrust(cwd) {
-  const tip = git(cwd, ['rev-parse', '-q', '--verify', `${baseRef(cwd)}^{commit}`], { allowFail: true })?.trim();
+  const ref = defaultBranchRef(cwd);
+  if (!ref) return '';
+  const tip = git(cwd, ['rev-parse', '-q', '--verify', `${ref}^{commit}`], { allowFail: true })?.trim();
   if (!tip) return '';
   const entry = git(cwd, ['ls-tree', '--full-tree', tip, '--', TRUST_PATH], { allowFail: true }) ?? '';
   if (!/^100(?:644|755) blob /.test(entry)) return '';
@@ -646,6 +660,9 @@ function changeFromArgs(args) {
     earlier: earlier.rows,
   });
   console.error(`redline local: ${change.files.length} file(s), ${change.commits.length} commit(s), ${change.base.ref}@${change.base.sha.slice(0, 7)}..${change.head.sha.slice(0, 7)}${change.number ? `, as ${change.repo}#${change.number}` : ''}`);
+  const trustRef = defaultBranchRef(cwd);
+  if (!trustRef) console.error('redline local: no trust boundary is packed: this clone does not record origin\'s default branch (git remote set-head origin --auto records it)');
+  else if (change.trust) console.error(`redline local: trust boundary: ${change.trust.length} characters from ${trustRef}`);
   if (earlier.kept) console.error(`redline local: ${earlier.kept} read(s) kept in ${args.reads} are passed as earlier verdicts, oldest first`);
   // Said too when the directory holds none, so that a mistyped --reads does not look like a first read.
   else if (args.reads !== undefined) console.error(`redline local: no read is kept in ${args.reads}, so none is passed`);

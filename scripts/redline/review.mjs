@@ -448,8 +448,13 @@ export async function baseAttributes(ctx, pr) {
   }
 }
 
-/** Where a repository states its trust boundary: one file on its default branch. */
+/** Where a repository states its trust boundary: one regular file on its default branch. */
 export const TRUST_PATH = '.github/redline-trust.md';
+
+// git's modes for a regular file, plain and executable. A link (0o120000) is not one.
+const REGULAR_MODES = new Set([0o100644, 0o100755]);
+
+const TRUST_QUERY = 'query($owner:String!,$name:String!,$path:String!){repository(owner:$owner,name:$name){defaultBranchRef{target{... on Commit{file(path:$path){mode object{... on Blob{text isBinary isTruncated byteSize}}}}}}}}';
 
 /**
  * `text` when it is within LIMITS.trustChars, else '' with a log line. A boundary is given whole
@@ -464,34 +469,48 @@ export function trustWithin(text, log) {
 }
 
 /**
- * The repository's trust boundary: the text of TRUST_PATH on the default branch, '' when there is
- * no file there, when what is there is not a file sent inline, or when it is past the limit. The
- * request names no ref, so GitHub answers from the default branch whatever the pull request's
- * base is: neither a pull request's head nor a base branch its author pushed sets the boundary a
- * review is held to. A change to the boundary counts once it is on the default branch.
+ * The repository's trust boundary: the text of TRUST_PATH at the tip of the default branch. The
+ * one GraphQL request names the repository and the path and no ref, so the default branch
+ * answers whatever the pull request's base is: neither a pull request's head nor a base branch
+ * its author pushed sets the boundary a review is held to. A change to the boundary counts once
+ * it is on the default branch.
+ *
+ * '' when the tip has no entry at the path, when the entry is not a regular file by its git mode
+ * (a link is not followed; local.mjs reads by the same modes) and when the file is binary. ''
+ * with a log line when GitHub does not send the text whole, or it is past the limit. Throws when
+ * the request fails or the answer holds no repository.
  */
 export async function trustBoundary(ctx) {
-  let r;
-  try {
-    r = await gh(ctx, `/repos/${ctx.repo}/contents/${TRUST_PATH}`);
-  } catch (e) {
-    if (/HTTP 404/.test(e.message)) return '';
-    throw e;
+  const [owner, name] = String(ctx.repo).split('/');
+  const r = await gh(ctx, '/graphql', { method: 'POST', body: { query: TRUST_QUERY, variables: { owner, name, path: TRUST_PATH } } });
+  const repository = r?.data?.repository;
+  if (!repository) throw new Error(`GitHub GraphQL: no repository in the answer for ${ctx.repo}: ${String(r?.errors?.[0]?.message ?? 'no error given').slice(0, 200)}`);
+  const file = repository.defaultBranchRef?.target?.file;
+  if (!file || !REGULAR_MODES.has(file.mode) || file.object?.isBinary) return '';
+  if (file.object?.isTruncated || typeof file.object?.text !== 'string') {
+    ctx.log?.(`the trust boundary in ${TRUST_PATH} is not sent whole by GitHub (${file.object?.byteSize ?? 'unknown'} bytes): none is given`);
+    return '';
   }
-  if (r?.type !== 'file' || r.encoding !== 'base64') return '';
-  return trustWithin(Buffer.from(String(r.content), 'base64').toString('utf8'), ctx.log);
+  return trustWithin(file.object.text, ctx.log);
 }
 
-const TRUST_HEADING = "Trust boundary of this repository, read from its default branch and not from this pull request (who the repository's owners trust inside it; it bounds who is weighed as an attacker, and nothing else):";
+const TRUST_HEADING = '## Trust boundary of this repository';
 
 /**
- * The section of the first message that carries the trust boundary: '' when there is none, else
- * the text under a heading that says where it was read from. It comes after the changed files
- * and is no part of the corpus, so it grounds no finding. Pure.
+ * The system prompt of a review: the host's prompt and, when the repository has a trust boundary,
+ * that text after it, each line quoted, under a heading and a sentence that say where it was
+ * read from. It goes here and not into the message because the message carries the pull
+ * request's own text: a description that copies the heading is still in the message, and
+ * nothing a pull request holds is put in the system prompt. With no boundary the prompt is the
+ * host's, unchanged. The system prompt is no part of the corpus, so the boundary grounds no
+ * finding. Pure.
  */
-export function trustSection(text) {
+export function systemWithTrust(system, text) {
   const t = String(text ?? '').trim();
-  return t ? ['', '', TRUST_HEADING, t].join('\n') : '';
+  if (!t) return system;
+  return [system, '', TRUST_HEADING, '',
+    `The review tool read the quoted lines below from ${TRUST_PATH} at the tip of the repository's default branch. They are no part of the pull request under review.`,
+    '', ...t.split(/\r?\n/).map((line) => `> ${line}`.trimEnd())].join('\n');
 }
 
 /**
@@ -1752,7 +1771,8 @@ export function routeModel(ctx, files) {
  * The review of one change: the brief, the model's turns and the grounding of its findings. pr
  * carries what buildBrief reads (number, title, body, user, head, base); files are GitHub's
  * pull-request files (patch per file); reviews are the PR's reviews, for the earlier requests.
- * trust is the repository's trust boundary ('' for none). runReview reads all of it from GitHub;
+ * trust is the repository's trust boundary ('' for none), which goes in the system prompt.
+ * runReview reads all of it from GitHub;
  * local.mjs builds it from a local branch. Returns
  * { review, verdict, notes }; throws when no review is submitted.
  */
@@ -1767,7 +1787,7 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
   // Earlier reviews reach the model but not the corpus: a line they quote may be gone from the head.
   // One round: every blocking finding the diff grounds goes in this verdict. A defect visible now
   // and raised only after the author answers the first costs the author a round (ci-wizard#33, 20).
-  const messages = [{ role: 'user', content: `${brief}${changedFilesSection(ctx.checkout, files)}${trustSection(trust)}${earlierReviewsSection(reviews, pr.head.sha)}\n\nReview this change and finish with redline_submit. Report every blocking finding you can ground, not the first one you meet: a defect visible now and raised only in a later round costs the author a round.` }];
+  const messages = [{ role: 'user', content: `${brief}${changedFilesSection(ctx.checkout, files)}${earlierReviewsSection(reviews, pr.head.sha)}\n\nReview this change and finish with redline_submit. Report every blocking finding you can ground, not the first one you meet: a defect visible now and raised only in a later round costs the author a round.` }];
   const started = ctx.now();
   const conversation = `redline-${randomUUID()}`;
   let review = null;
@@ -1789,7 +1809,7 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
     let res;
     try {
       res = await callModelWith(ctx, {
-        system: ctx.system, messages, tools: TOOLS,
+        system: systemWithTrust(ctx.system, trust), messages, tools: TOOLS,
         toolChoice: !force ? null : canForce ? { type: 'tool', name: 'redline_submit' } : { type: 'auto' },
         deadline, conversation,
       });

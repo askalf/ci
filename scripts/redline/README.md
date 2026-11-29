@@ -99,17 +99,22 @@ the verdict of its head.
 ### The trust boundary
 
 A repository can state who its owners trust inside it, such as the accounts on a runner host or a
-job's own commands, in `.github/redline-trust.md`. The review asks GitHub for that file with no
-ref, so the answer is the default branch's, whatever the pull request's head or base branch holds.
-The text goes into the first message after the changed files, under a heading that says where it
-was read from and that it bounds who is weighed as an attacker. How a finding is weighed against
-it is the prompt's rule; this script only delivers the text.
+job's own commands, in `.github/redline-trust.md`. The review asks GitHub for the entry at that
+path in the default branch's tip commit: the request names the repository and the path and no ref,
+so the pull request's head and base branch have no say. Only a regular file counts, by its git
+mode; a link there is not followed.
 
-No file there, or anything GitHub does not send as a file's text, is no boundary. A file past 8,000
-characters is not given at all, and a read that fails gives none either: the log says so in both
-cases, and the change is reviewed without a boundary. The text is not added to what a finding may
-quote. A pull request that changes the file is reviewed under the one already on the default
-branch.
+The text is appended to the system prompt, each line quoted, under a heading and a sentence that
+say where it was read from. The message that carries the pull request never holds it, and nothing
+from the pull request is put in the system prompt, so a description that copies the heading is
+only a description. How a finding is weighed against the boundary is the prompt's rule; this
+script only delivers the text.
+
+No entry at the path, an entry that is not a regular file, and a binary file are no boundary. A
+text GitHub does not send whole, or one past 8,000 characters, is not given at all, and a read
+that fails gives none either: the log says so in each of those three cases, and the change is
+reviewed without a boundary. The text is not added to what a finding may quote. A pull request
+that changes the file is reviewed under the one already on the default branch.
 
 ### A second lens
 
@@ -221,10 +226,7 @@ with no second artifact is skipped without a warning.
 The same review, of a local branch that has no PR head yet, so a round of findings costs a minute
 instead of a push, a CI run and a dispatch. `local.mjs pack` runs in the repository to review and
 writes a tar to stdout: the change as `review.mjs` reads a PR from GitHub (per-file patches, commits,
-the base commit's `.gitattributes`, the trust boundary) and the head's tracked files. The trust
-boundary is `.github/redline-trust.md` at the tip of origin's default branch as the clone has it
-(`origin/HEAD`, else `origin/main`), whatever `--base` names, so a clone that has not fetched packs
-the boundary it last saw. Both are what GitHub and the CI
+the base commit's `.gitattributes`, the trust boundary) and the head's tracked files. Both are what GitHub and the CI
 checkout hold, whatever the local config says: each patch is its own diff record of the committed
 text in git's default form, from the repository root, and each file is its committed bytes (no
 export, eol or filter attribute applied; a symlink is a file holding its target). With `--pr <n>`
@@ -235,6 +237,12 @@ review` runs on the runner host, where the env file and the prompt are, and call
 CI reads on: the env file's, with the pins of its `REDLINE_MODELS_FILE` laid over them, and it
 prints which. It posts nothing; it exits 0 on APPROVE, 1 on REQUEST_CHANGES and 2 when no review
 finished.
+
+The trust boundary in a pack is `.github/redline-trust.md` at the tip of origin's default branch
+as the clone records it (the branch `refs/remotes/origin/HEAD` points at), whatever `--base` names,
+read by the gate's rule: a regular file, no link followed. A clone that has not fetched packs the
+boundary it last saw. One with no `origin/HEAD` packs none and says so on stderr (`git remote
+set-head origin --auto` records it).
 
 ```sh
 node <ci checkout>/scripts/redline/local.mjs pack --pr 98 | ssh <runner host> /opt/askalf/redline-local.sh
