@@ -321,8 +321,8 @@ console.log('\n  buildChange');
   const blob = (text, over = {}) => ({ mode: 0o100644, object: { text, isBinary: false, isTruncated: false, byteSize: Buffer.byteLength(text), ...over } });
   const T = 'The runner is trusted.\n';
   const got = packedTrust('upstream/project', { run: gh(JSON.stringify(fileOf(blob(T)))) });
-  check('packedTrust: gh is asked the gate\'s query for the named repository and the boundary\'s path', ran.length === 1
-    && JSON.stringify(ran[0]) === JSON.stringify(['api', 'graphql', '-f', `query=${TRUST_QUERY}`, '-f', 'owner=upstream', '-f', 'name=project', '-f', `path=${TRUST_PATH}`]));
+  check('packedTrust: gh is asked on github.com, the gate\'s query, for the named repository and the boundary\'s path', ran.length === 1
+    && JSON.stringify(ran[0]) === JSON.stringify(['api', '--hostname', 'github.com', 'graphql', '-f', `query=${TRUST_QUERY}`, '-f', 'owner=upstream', '-f', 'name=project', '-f', `path=${TRUST_PATH}`]));
   check('...and the text is packed, with a note of its length and where it came from', got.text === T
     && got.note === 'trust boundary: 23 characters from the default branch of upstream/project on GitHub');
   const absent = { ...fileOf(null), errors: [{ type: 'NOT_FOUND', path: ['repository', 'defaultBranchRef', 'target', 'file'], message: 'Could not resolve file for path' }] };

@@ -239,8 +239,9 @@ CI reads on: the env file's, with the pins of its `REDLINE_MODELS_FILE` laid ove
 prints which. It posts nothing; it exits 0 on APPROVE, 1 on REQUEST_CHANGES and 2 when no review
 finished.
 
-The trust boundary in a pack is not read from the clone. `pack` asks GitHub the review's own
-question through `gh api graphql`, about the repository `--repo` or origin names, and reads the
+The trust boundary in a pack is not read from the clone. `pack` asks github.com the review's own
+question through `gh api --hostname github.com graphql`, whatever host `gh` is set to, about the
+repository `--repo` or origin names, and reads the
 answer with the review's own function. So a pack carries what the review in CI would be given at
 that moment: the file on that repository's default branch on GitHub, whatever the clone, `--base`
 or the branch under review holds. `pack` says on stderr how long the packed text is. It also says

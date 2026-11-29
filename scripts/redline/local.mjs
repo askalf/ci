@@ -73,8 +73,9 @@ function ghRun(args) {
 /**
  * The trust boundary a pack carries for the repository named `named` (null when nothing names
  * one), and the line that says so on stderr: { text, note }. The clone is not read for it. The
- * boundary is the one the gate would be given: GitHub is asked the gate's question (TRUST_QUERY,
- * through `gh api graphql`) about that repository, and the answer is read by the gate's own
+ * boundary is the one the gate would be given: github.com, where the gate asks, is asked the gate's
+ * question (TRUST_QUERY, through `gh api --hostname github.com graphql`, whatever host gh is set
+ * to) about that repository, and the answer is read by the gate's own
  * trustFromAnswer. gh ends with a status other than 0 when the answer carries an error, the
  * missing path among them, and still prints the answer, so the answer is read whatever the
  * status. No answer, an error in it, a text past the limit and a repository nothing names all
@@ -83,7 +84,7 @@ function ghRun(args) {
 export function packedTrust(named, { run = ghRun } = {}) {
   if (named === null) return { text: '', note: 'no trust boundary is packed: neither --repo nor origin names the repository' };
   const v = trustVariables(named);
-  const r = run(['api', 'graphql', '-f', `query=${TRUST_QUERY}`, '-f', `owner=${v.owner}`, '-f', `name=${v.name}`, '-f', `path=${v.path}`]);
+  const r = run(['api', '--hostname', 'github.com', 'graphql', '-f', `query=${TRUST_QUERY}`, '-f', `owner=${v.owner}`, '-f', `name=${v.name}`, '-f', `path=${v.path}`]);
   const said = [];
   try {
     let answer;
