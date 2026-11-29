@@ -52,17 +52,25 @@
 //     into a partial fix. Wall time is counted from the start, install included: at timeMs the
 //     model must finish, and no command or test runs past hardMs, inside the job's timeout.
 //   - Every command the checkout supplies (the install, the tests, node <file>) runs as the run
-//     account FIX_RUN_AS names in the env file, through sudo, from an empty environment: not the
-//     account that reads FIX_ENV_FILE. Before anything runs, the run account is proved to work,
-//     to be neither root nor this account, and to read neither the env file nor the brief; its
-//     processes are killed only once it has passed. It gets the checkout to write, its .git
-//     read-only, and a HOME of its own. This process's git reads nothing the run account can
-//     write: it has a HOME of its own with no global or system config, and works on a private
+//     account, from an empty environment: not the account that reads FIX_ENV_FILE. The env file
+//     names it with FIX_RUN_AS, reached through sudo, or with FIX_RUN_VIA, a host command that
+//     runs one command as the runner's run account the way `sudo -n -u <account> --` does, for a
+//     runner whose sandbox rules sudo out; that account's name is the one `id -un` prints through
+//     it. Before anything runs, the run account is proved to work, to be neither root nor this
+//     account, and to read neither the env file nor the brief; a check it does not answer refuses
+//     the run. Through sudo its processes are killed only once it has passed; through FIX_RUN_VIA
+//     the host command kills them before every command, the first probe included, so the host
+//     command itself must keep that kill to the run account (README). It gets the checkout to write,
+//     its .git read-only, and a HOME of its own. This process's git reads nothing the run account
+//     can write: it has a HOME of its own with no global or system config, and works on a private
 //     copy of .git, so a command that replaces the checkout's .git (its directory is writable) or
 //     writes a .gitconfig cannot make this process's git run its code. After every command the
-//     run account's processes are killed, so none can swap a file while this process reads it. FIX_PROXY sends the package managers through the host's proxy; the host's
-//     egress rule keeps the run account to that proxy. Without FIX_RUN_AS the commands run as this
-//     account, with a warning in the log (README: host setup).
+//     run account's processes are killed, so none can swap a file while this process reads it:
+//     through sudo by kill -1 and a ps that must find none; through FIX_RUN_VIA by one more
+//     command through it, which must succeed, since the host side kills every process of the run
+//     account before it runs one. FIX_PROXY sends the package managers through the host's proxy;
+//     the host's egress rule keeps the run account to that proxy. Without FIX_RUN_AS or
+//     FIX_RUN_VIA the commands run as this account, with a warning in the log (README: host setup).
 //   - Whatever would leave the runner (the diff, the bundle, fix.json, notes.md and the job log)
 //     is checked for the key and the read token: a diff or record that carries one is refused
 //     with nothing kept, and the log masks them.
@@ -1348,11 +1356,50 @@ export function runAccount(name) {
 }
 
 /**
- * argv run as `runAs` through sudo with exactly `env` and nothing inherited: sudo resets the
- * environment, and env -i starts from empty. Pure.
+ * FIX_RUN_VIA from the host's env file: the absolute path of a host command that runs one command
+ * as the runner's run account, `<path> [--net] -- <argv>`, the way `sudo -n -u <account> --` does
+ * (--net for the package install alone), or '' for none. Throws on anything that is no such path;
+ * the value is never in the error, for the reason runAccount gives.
  */
-export function asRunAccount(runAs, env, argv) {
-  return ['sudo', '-n', '-u', runAs, '--', 'env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...argv];
+export function runVia(value) {
+  const s = String(value ?? '').trim();
+  if (!s) return '';
+  if (!/^\/[A-Za-z0-9._/-]+$/.test(s) || s.split('/').some((part) => part === '.' || part === '..')) {
+    throw new Error('FIX_RUN_VIA is not an absolute path (letters, digits, ., _, - and /, with no . or .. part)');
+  }
+  return s;
+}
+
+/** Why an env file's run account settings cannot be used together. */
+export const RUN_ACCOUNT_BOTH = 'FIX_RUN_AS and FIX_RUN_VIA both name a way to the run account; the env file must name one';
+
+/**
+ * An env file's run account settings as { runAs, via }: each checked (runAccount, runVia), and never
+ * both. Throws with the reason, which never holds a value. The build lane's preflight and the work
+ * itself both judge the settings here, so the two cannot disagree.
+ */
+export function runAccountSettings(runAs, via) {
+  const name = runAccount(runAs);
+  const command = runVia(via);
+  if (name && command) throw new Error(RUN_ACCOUNT_BOTH);
+  return { runAs: name, via: command };
+}
+
+/**
+ * The argv that hands a command to the run account: sudo to `runAs`, or with `via` that command,
+ * with --net when `net` (the package install). Pure.
+ */
+export function runPrefix({ runAs = '', via = '' }, net = false) {
+  return via ? [via, ...(net ? ['--net'] : []), '--'] : ['sudo', '-n', '-u', runAs, '--'];
+}
+
+/**
+ * argv run as the run account with exactly `env` and nothing inherited: through sudo to `runAs`
+ * unless `prefix` says otherwise (runPrefix). sudo resets the environment, and env -i starts from
+ * empty. Pure.
+ */
+export function asRunAccount(runAs, env, argv, prefix = runPrefix({ runAs })) {
+  return [...prefix, 'env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...argv];
 }
 
 /**
@@ -1370,15 +1417,15 @@ export function runAccountUidProblem(uid, ownUid) {
 
 /**
  * Run argv in cwd with a hard time cap: coreutils timeout on the runner, node's own elsewhere.
- * With runAs, the command runs as that account (asRunAccount). argv is already allowlisted, so on
- * Windows (a developer box, never the runner) a package manager's .cmd shim may go through the
- * shell node requires for it.
+ * With a prefix (runPrefix), the command runs as the run account (asRunAccount). argv is already
+ * allowlisted, so on Windows (a developer box, never the runner) a package manager's .cmd shim may
+ * go through the shell node requires for it.
  */
-function run(cwd, env, argv, seconds, runAs = '') {
+function run(cwd, env, argv, seconds, prefix = []) {
   const win = process.platform === 'win32';
   const timed = win ? argv : ['timeout', '-k', '10', String(seconds), ...argv];
-  const wrapped = runAs && !win ? asRunAccount(runAs, env, timed) : timed;
-  const spawnEnv = runAs && !win ? { PATH: env.PATH ?? '' } : env;
+  const wrapped = prefix.length && !win ? asRunAccount('', env, timed, prefix) : timed;
+  const spawnEnv = prefix.length && !win ? { PATH: env.PATH ?? '' } : env;
   const r = spawnSync(wrapped[0], wrapped.slice(1), { cwd, env: spawnEnv, encoding: 'utf8', timeout: (seconds + 30) * 1000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, shell: win && PACKAGE_MANAGERS.includes(argv[0]) });
   const timedOut = r.status === 124 || r.error?.code === 'ETIMEDOUT';
   const exit = r.status ?? (timedOut ? 124 : r.signal ? 128 : -1);
@@ -1626,8 +1673,15 @@ export async function workCheckout(ctx, job) {
   const refuse = (why, extra = {}) => ({ record: job.record({ outcome: 'refused', ...extra, notes: renderNotes({ outcome: 'refused', reason: why }) }) });
 
   let runAs;
-  try { runAs = runAccount(ctx.runAs); } catch (e) { return refuse(e.message); }
-  const home = mkdtempSync(join(tmpdir(), 'redline-fix-home-'));
+  let via;
+  try { ({ runAs, via } = runAccountSettings(ctx.runAs, ctx.runVia)); } catch (e) { return refuse(e.message); }
+  // Whether the commands run as a run account; through FIX_RUN_VIA its name is learned below.
+  const withRun = Boolean(runAs || via);
+  // Where the directories the run account is given are made. A command handed over through
+  // FIX_RUN_VIA may not see this process's /tmp (a sandboxed runner's own), so there they are made
+  // beside the checkout, in the job's workspace; this process's own (gitHome) stay in /tmp.
+  const runTmp = via ? dirname(realpathSync(root)) : tmpdir();
+  const home = mkdtempSync(join(runTmp, 'redline-fix-home-'));
   const cenv = childEnv(ctx.env ?? process.env, home, ctx.proxy);
   const sudoEnv = { PATH: cenv.PATH };
   const me = userInfo().username;
@@ -1636,12 +1690,24 @@ export async function workCheckout(ctx, job) {
   const gitHome = mkdtempSync(join(tmpdir(), 'redline-fix-git-'));
   const genv = { ...cenv, HOME: gitHome, TMPDIR: gitHome, XDG_CONFIG_HOME: gitHome, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
     ...(process.platform === 'win32' ? { USERPROFILE: gitHome } : {}) };
-  const asRun = (args) => spawnSync('sudo', ['-n', '-u', runAs, '--', ...args], { env: sudoEnv, encoding: 'utf8', timeout: 120_000 });
+  // Through FIX_RUN_VIA a command starts where this one is asked from, so these start in the
+  // workspace, which the run account always sees (the checkout is shut to it during the test gate).
+  const asRun = (args) => {
+    const p = runPrefix({ runAs, via });
+    return spawnSync(p[0], [...p.slice(1), ...args], { env: sudoEnv, encoding: 'utf8', timeout: 120_000, ...(via ? { cwd: runTmp } : {}) });
+  };
   // Whether the run account may read (-r) or write (-w) a path, as the kernel decides it: bash's
   // own test calls faccessat, which honours ACLs. /usr/bin/test does not everywhere: Ubuntu 26.04's
   // (uutils) reads the mode bits only, so an ACL grant would read as no access, and a guard that
   // must find the key file unreadable would pass while an ACL lets the account read it.
-  const runCan = (flag, path) => asRun(['bash', '-c', 'test "$1" "$2"', 'redline-access', flag, path]).status === 0;
+  // A check counts only when it answers yes or no: a run account that cannot be reached, or that
+  // prints anything else, throws (a refusal), and never reads as "it cannot".
+  const runCan = (flag, path) => {
+    const r = asRun(['bash', '-c', 'if test "$1" "$2"; then echo yes; else echo no; fi', 'redline-access', flag, path]);
+    const said = r.status === 0 ? String(r.stdout ?? '').trim() : '';
+    if (said !== 'yes' && said !== 'no') throw new Error(`the run account did not answer a check of its access to ${basename(path)}`);
+    return said === 'yes';
+  };
   // After every command: no process of the run account outlives it (none can swap a file while
   // this process reads it), and what it created is readable here again, whatever modes it set.
   // kill -KILL -1, sent as the run account, signals all of its processes while the kernel holds
@@ -1651,12 +1717,21 @@ export async function workCheckout(ctx, job) {
   // Off until the run account has passed every check below, so a refused account (root, this
   // account, one that can read the key) is never sent kill -1, not even by the cleanup in finally.
   let armed = false;
+  // True from a reap that did not succeed until one that does: meanwhile a process of the run account
+  // may still run, so the checkout stays shut to it and nothing it can write is walked here.
+  let unreaped = false;
   // The directories the run account works in: the checkout and its HOME, and while the test gate
   // runs (gateTests), the gate's checkout and HOME as well.
   const workDirs = [root, home];
   const settle = () => {
-    if (!runAs || !armed) return;
-    for (let round = 0; ; round++) {
+    if (!withRun || !armed) return;
+    unreaped = true;
+    if (via) {
+      // The host side kills every process of the run account before it runs a command, so one more
+      // command that succeeds is the proof; ps from here may not see that account's processes.
+      const r = asRun(['true']);
+      if (r.status !== 0) throw new Error(`could not confirm that the run account has no process left (FIX_RUN_VIA exited ${r.status ?? r.signal ?? r.error?.code})`);
+    } else for (let round = 0; ; round++) {
       // bash's own kill, which calls kill(2) itself: Ubuntu 26.04's /usr/bin/kill does not stop
       // the account's processes for -1, and a chain that hops to new pids can slip past ps.
       asRun(['bash', '-c', 'kill -KILL -1']);
@@ -1666,6 +1741,7 @@ export async function workCheckout(ctx, job) {
       if (ps.status !== 0 && ps.status !== 1) throw new Error(`could not confirm that the run account has no process left (ps exited ${ps.status})`);
       if (round >= 4) throw new Error(`the run account still has ${live.length} process(es) after five kills`);
     }
+    unreaped = false;
     // What it made is reachable here again, whatever it did to its own modes and ACLs (a command
     // can strip the inherited ACL and set 700): as owner, it gives itself traversal first, then
     // this account an explicit ACL entry, recursively. Then this account must reach every path;
@@ -1698,8 +1774,10 @@ export async function workCheckout(ctx, job) {
   // pull request's own CI runs the suite where none of it exists.
   const shutOut = () => { for (const d of [root, home]) acl(['-m', `u:${runAs}:---`, d]); };
   const letIn = () => { for (const d of [root, home]) acl(['-m', `u:${runAs}:rwx`, d]); };
-  // Every command the checkout supplies goes through here.
-  const exec = (argv, seconds, extraEnv = {}) => { const r = run(root, { ...cenv, ...extraEnv }, argv, seconds, runAs); settle(); return r; };
+  // Every command the checkout supplies goes through here; `net` marks the package install, the one
+  // command FIX_RUN_VIA hands over with network.
+  const prefixFor = (net) => (withRun ? runPrefix({ runAs, via }, net) : []);
+  const exec = (argv, seconds, extraEnv = {}, net = false) => { const r = run(root, { ...cenv, ...extraEnv }, argv, seconds, prefixFor(net)); settle(); return r; };
   try {
     if (git(root, genv, ['rev-parse', 'HEAD'], { allowFail: true }) !== start) return refuse(words.notAtStart);
     if (changedPaths(root, genv).length) return refuse('the checkout is not clean');
@@ -1709,20 +1787,30 @@ export async function workCheckout(ctx, job) {
     // commit, each path checked against the blob its tree holds. Null: nothing there is written.
     const github = job.githubChanges === null ? null : editableGithub(job.githubChanges, headBlobs(root, genv, start));
 
-    if (runAs) {
+    if (withRun) {
       // The run account must work, must not read the key or the brief, may write the checkout
       // but not its .git (whose config a command could otherwise point git at its own code), and
       // gets a scratch HOME of its own. Default ACLs keep what it creates manageable here.
+      if (via) {
+        // The account FIX_RUN_VIA reaches, by name, for the ACLs below.
+        const who = asRun(['id', '-un']);
+        const name = who.status === 0 ? String(who.stdout ?? '').trim() : '';
+        if (who.status !== 0) return refuse('commands cannot run as the run account: FIX_RUN_VIA did not run `id -un`');
+        if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(name)) return refuse('the account FIX_RUN_VIA reaches has no plain user name');
+        runAs = name;
+      }
       const id = asRun(['id', '-u']);
-      if (id.status !== 0) return refuse(`commands cannot run as the run account: \`sudo -n -u ${runAs}\` failed`);
+      if (id.status !== 0) return refuse(`commands cannot run as the run account: ${via ? 'FIX_RUN_VIA' : `\`sudo -n -u ${runAs}\``} failed`);
       const uidProblem = runAccountUidProblem(id.stdout, process.getuid?.());
       if (uidProblem) return refuse(uidProblem);
-      for (const f of (ctx.guardFiles ?? []).filter(Boolean)) {
-        if (runCan('-r', f)) return refuse(`the run account can read ${basename(f)}, which holds what it must never see`);
-      }
-      for (const s of (ctx.guardSockets ?? []).filter(Boolean)) {
-        if (runCan('-w', s)) return refuse(`the run account can connect to ${basename(s)}, dario's key socket, and spend its key`);
-      }
+      try {
+        for (const f of (ctx.guardFiles ?? []).filter(Boolean)) {
+          if (runCan('-r', f)) return refuse(`the run account can read ${basename(f)}, which holds what it must never see`);
+        }
+        for (const s of (ctx.guardSockets ?? []).filter(Boolean)) {
+          if (runCan('-w', s)) return refuse(`the run account can connect to ${basename(s)}, dario's key socket, and spend its key`);
+        }
+      } catch (e) { return refuse(e.message); }
       // This account's git works on a private copy of .git that the run account cannot reach: the
       // checkout's own .git, which a command could rename and replace (its directory is writable),
       // is never read by this process again.
@@ -1732,11 +1820,13 @@ export async function workCheckout(ctx, job) {
         Object.assign(genv, { GIT_DIR: privateGit, GIT_WORK_TREE: realpathSync(root) });
       } catch (e) { return refuse(`the checkout's .git could not be copied aside: ${String(e.message).slice(0, 200)}`); }
       try { grant(root, home); } catch (e) { return refuse(e.message); }
-      if (!runCan('-w', root)) return refuse('the run account cannot write the checkout (check that every directory above it is searchable)');
-      if (runCan('-w', join(root, '.git'))) return refuse('the run account can write the checkout\'s .git');
+      try {
+        if (!runCan('-w', root)) return refuse('the run account cannot write the checkout (check that every directory above it is searchable)');
+        if (runCan('-w', join(root, '.git'))) return refuse('the run account can write the checkout\'s .git');
+      } catch (e) { return refuse(e.message); }
       armed = true;
     } else {
-      ctx.log?.(`::warning::FIX_RUN_AS is not set: the checkout's commands run as this account, which can ${(ctx.guardSockets ?? []).some(Boolean) ? 'spend the model key through dario\'s key socket' : 'read the model key'}`);
+      ctx.log?.(`::warning::FIX_RUN_AS is not set: with no run account (FIX_RUN_AS or FIX_RUN_VIA) the checkout's commands run as this account, which can ${(ctx.guardSockets ?? []).some(Boolean) ? 'spend the model key through dario\'s key socket' : 'read the model key'}`);
     }
 
     // Toolchain: detected once, installed once, before the model sees anything.
@@ -1755,7 +1845,7 @@ export async function workCheckout(ctx, job) {
       installNote = 'a verify run installs in the test gate\'s checkout alone';
     }
     if (plan.install) {
-      const r = exec(plan.install, LIMITS.installS, plan.installEnv);
+      const r = exec(plan.install, LIMITS.installS, plan.installEnv, true);
       installNote = `\`${plan.install.join(' ')}\` exited ${r.exit}${r.exit ? ` (tail: ${r.out.slice(-600).replace(/\s+/g, ' ')})` : ''}`
         + '; dependency install scripts were skipped, so run the build script first if the tests need its output';
       ctx.log?.(`install: ${installNote.slice(0, 200)}`);
@@ -1870,11 +1960,11 @@ export async function workCheckout(ctx, job) {
         return { command: 'package.json', exit: 1, out: `the change leaves no \`test\` script in package.json, and the start commit has one (\`${testArgv.join(' ')}\`)`, timedOut: false, tree, stage: 'manifest' };
       }
       ctx.log?.('  running the test script in a clean checkout of the change');
-      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'redline-gate-')));
-      const gateHome = mkdtempSync(join(tmpdir(), 'redline-gate-home-'));
+      const dir = realpathSync(mkdtempSync(join(runTmp, 'redline-gate-')));
+      const gateHome = mkdtempSync(join(runTmp, 'redline-gate-home-'));
       // The run account's git config for the gate: this checkout is safe, and nothing else is
       // set. In a directory of this account's, which the run account reads and cannot change.
-      const trust = mkdtempSync(join(tmpdir(), 'redline-gate-trust-'));
+      const trust = mkdtempSync(join(runTmp, 'redline-gate-trust-'));
       const genvGate = { ...genv, GIT_DIR: join(dir, '.git'), GIT_WORK_TREE: dir };
       const result = (stage, argv, exit, out, timedOut = false) => ({ command: argv.join(' '), exit, out, timedOut, tree, stage });
       try {
@@ -1890,17 +1980,17 @@ export async function workCheckout(ctx, job) {
         // The modes set outright: a file's creation mode passes through this account's umask.
         chmodSync(gitTrust, 0o644);
         chmodSync(trust, 0o755);
-        if (runAs) {
+        if (withRun) {
           grant(dir, gateHome);
           shutOut();
         }
         workDirs.push(dir, gateHome);
-        const env = { ...childEnv(ctx.env ?? process.env, gateHome, ctx.proxy), ...(runAs ? { GIT_CONFIG_GLOBAL: gitTrust } : {}) };
-        const gexec = (argv, seconds, extraEnv = {}) => { const r = run(dir, { ...env, ...extraEnv }, argv, seconds, runAs); settle(); return r; };
+        const env = { ...childEnv(ctx.env ?? process.env, gateHome, ctx.proxy), ...(withRun ? { GIT_CONFIG_GLOBAL: gitTrust } : {}) };
+        const gexec = (argv, seconds, extraEnv = {}, net = false) => { const r = run(dir, { ...env, ...extraEnv }, argv, seconds, prefixFor(net)); settle(); return r; };
         // A step with no time left is a failed step: a change is never reported without its tests.
-        const step = (stage, argv, cap, extraEnv = {}) => {
+        const step = (stage, argv, cap, extraEnv = {}, net = false) => {
           const s = secondsLeft(cap);
-          return s ? gexec(argv, s, extraEnv) : { exit: 124, out: `not run: the time budget was spent before the ${stage} in the clean checkout`, timedOut: true };
+          return s ? gexec(argv, s, extraEnv, net) : { exit: 124, out: `not run: the time budget was spent before the ${stage} in the clean checkout`, timedOut: true };
         };
         let install = p.install;
         if (p.berry) {
@@ -1909,7 +1999,7 @@ export async function workCheckout(ctx, job) {
           if (!install) return result('install', ['yarn', '--version'], v.exit || 1, `\`yarn --version\` gave no yarn 2+ version (exit ${v.exit}), so no install could skip dependencies' builds:\n${v.out}`, v.timedOut);
         }
         if (install) {
-          const i = step('install', install, LIMITS.installS, p.installEnv);
+          const i = step('install', install, LIMITS.installS, p.installEnv, true);
           if (i.exit !== 0) return result('install', install, i.exit, i.out, i.timedOut);
         }
         if (ranBuild && p.scripts.includes('build')) {
@@ -1920,9 +2010,13 @@ export async function workCheckout(ctx, job) {
         return result('test', testCmd, t.exit, t.out, t.timedOut);
       } finally {
         workDirs.splice(2);
-        if (runAs) letIn();
-        for (const d of [dir, gateHome, trust]) {
-          try { rmSync(d, { recursive: true, force: true }); } catch (e) { ctx.log?.(`::warning::could not remove ${d}: ${e.code ?? e.message}`); }
+        // After a reap that did not succeed, the checkout and HOME stay shut to the run account and
+        // the gate's directories, which it can write, are left to the host's cleanup.
+        if (!unreaped) {
+          if (withRun) letIn();
+          for (const d of [dir, gateHome, trust]) {
+            try { rmSync(d, { recursive: true, force: true }); } catch (e) { ctx.log?.(`::warning::could not remove ${d}: ${e.code ?? e.message}`); }
+          }
         }
       }
     };
@@ -2228,7 +2322,8 @@ export async function workCheckout(ctx, job) {
   } finally {
     // Cleanup never replaces the result: a failure here is a warning.
     try { settle(); } catch (e) { ctx.log?.(`::warning::${e.message}`); }
-    for (const dir of [home, gitHome]) {
+    // gitHome is this account's alone; HOME is the run account's, removed only once a reap succeeded.
+    for (const dir of unreaped ? [gitHome] : [home, gitHome]) {
       try { rmSync(dir, { recursive: true, force: true }); } catch (e) { ctx.log?.(`::warning::could not remove ${dir}: ${e.code ?? e.message}`); }
     }
   }
@@ -2280,7 +2375,7 @@ export function hostSetup(env, work) {
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(),
       dryRun: env.DRY_RUN === '1' || env.DRY_RUN === 'true',
       // The run account and the proxy are host settings, from the same env file as the key.
-      runAs: secrets.FIX_RUN_AS || '', proxy: secrets.FIX_PROXY || '',
+      runAs: secrets.FIX_RUN_AS || '', runVia: secrets.FIX_RUN_VIA || '', proxy: secrets.FIX_PROXY || '',
       guardFiles: [env.FIX_ENV_FILE, env.FIX_PROMPT_FILE],
       // A key socket is a credential the run account must not be able to use.
       guardSockets: [darioSocket],
