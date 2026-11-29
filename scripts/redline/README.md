@@ -495,7 +495,10 @@ Each exec runner needs, on its host:
   from the runner may not see them. That kill comes before every command, `fix.mjs`'s first probe
   included, so the checks below cannot guard it: the host command itself must be sure that the
   account it runs as is the runner's own run account, neither root nor the exec account, before
-  it kills anything. A command there sees the job's workspace but not necessarily
+  it kills anything. And only the exec account may hand it a command, never the run account: a
+  test that could reach it would choose its own network with `--net`. Each run checks that a
+  request the run account makes to it (with and without `--net`) fails, and refuses the run if one
+  succeeds. A command there sees the job's workspace but not necessarily
   the runner's `/tmp`, so the directories the run account is given are made in the workspace,
   beside the checkout. An env file names `FIX_RUN_AS` or `FIX_RUN_VIA`, not both.
 - **ACLs**, for `setfacl`, on a filesystem mounted with ACL support. Every directory above the
@@ -516,7 +519,9 @@ The concrete accounts, paths, rules and hand checks are kept with the hosts, not
 Each run proves the setup before it runs anything: the run account can be reached (through sudo
 or `FIX_RUN_VIA`), it is neither root nor the exec account (`id -u`), it cannot read the env file
 or the brief or connect to the key socket, it can write the checkout, and it cannot write `.git`.
-Each of these checks must answer yes or no: one the run account does not answer is a refusal.
+`id -u` (and, through `FIX_RUN_VIA`, `id -un`) must print a uid (and a user name); each file or
+socket access check must answer yes or no. A check the run account does not answer that way is a
+refusal.
 Through sudo its processes are killed only after it has passed all of these, so a refused account
 is never sent `kill -1`; through `FIX_RUN_VIA` the host command kills them before every command,
 and is what keeps that kill to the run account (above). The

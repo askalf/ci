@@ -1578,10 +1578,12 @@ if (!gitOk) {
       // `failAfterGate`: the `true` after a command of the test gate's (its HOME in the line before) fails.
       // A logging ps stands in front of the real one, so a ps this process runs shows in the log.
       const realPs = spawnSync('sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).stdout.trim();
-      const viaStub = ({ trueWorks = true, name = 'gr-test', answers = true, failAfterGate = false } = {}) => {
+      // A request the run account makes to it fails (exit 125), as a host's must, unless `nestedWorks`.
+      const viaStub = ({ trueWorks = true, name = 'gr-test', answers = true, failAfterGate = false, nestedWorks = false } = {}) => {
         writeFileSync(via, [
           '#!/bin/sh', `echo "via $*" >> '${log}'`, `echo "$(pwd -P) $*" >> '${log}.cwd'`,
           '[ "$1" = --net ] && shift', '[ "$1" = -- ] || exit 125', 'shift',
+          `[ "$1" = '${via}' ] && exit ${nestedWorks ? 0 : 125}`,
           ...accessLines({ answers }),
           `case "$1 $2" in "id -un") echo '${name}'; exit 0;; "id -u") echo ${process.getuid() + 1}; exit 0;; esac`,
           ...(failAfterGate ? [`[ "$1" = true ] && case "$(tail -n 2 '${log}' | head -n 1)" in *redline-gate-home-*) exit 1;; esac`] : []),
@@ -1710,6 +1712,8 @@ if (!gitOk) {
         check('FIX_RUN_VIA: the run account is named by id -un through it, then proved as through sudo',
           at(/^via -- id -un$/) === 0 && at(/^via -- id -u$/) === 1 && at(/^via -- bash -c if test .* redline-access -r \/etc\/askalf\/fix-exec\.env$/) === 2
             && at(/^via -- bash -c if test .* redline-access -w \/run\/model\/key\.sock$/) === 3 && !calls.some((l) => l.startsWith('sudo ')), calls.slice(0, 5).join(' | '));
+        check('and the run account\'s own request to it, with and without --net, is tried and fails before anything else runs',
+          calls[4] === `via -- ${via} -- true` && calls[5] === `via -- ${via} --net -- true` && !calls.slice(0, 6).some((l) => / -- env -i /.test(l)), calls.slice(4, 6).join(' | '));
         check('its ACLs name that account, and its HOME and the gate\'s directories are made beside the checkout, not in this process\'s /tmp',
           at(new RegExp(`^setfacl -R -m u:gr-test:rwX,d:u:gr-test:rwX,d:u:[^ ]+:rwX ${repo.dir}$`)) > 3
             && calls.some((l) => l.startsWith('setfacl -m u:gr-test:rwx,') && l.includes(` ${ws}/redline-fix-home-`))
@@ -1782,6 +1786,7 @@ if (!gitOk) {
         ['an account FIX_RUN_VIA reaches with no plain user name', { runVia: via, stub: { name: 'Bad Name' } }, /has no plain user name/],
         ['an access check FIX_RUN_VIA does not answer', { runVia: via, stub: { answers: false } }, /did not answer a check of its access to fix-exec\.env/],
         ['a FIX_RUN_VIA command that cannot run', { runVia: join(stub, 'no-such-command') }, /FIX_RUN_VIA did not run `id -un`/],
+        ['a FIX_RUN_VIA the run account can hand commands to', { runVia: via, stub: { nestedWorks: true } }, /the run account can hand commands to FIX_RUN_VIA itself/],
       ]) {
         viaStub(opts.stub ?? {});
         const repo = repoWithTests();
