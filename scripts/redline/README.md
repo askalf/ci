@@ -242,6 +242,40 @@ node <ci checkout>/scripts/redline/local.mjs pack --pr 98 --earlier verdict.json
   | ssh <runner host> /opt/askalf/redline-local.sh | tee review2.txt
 ```
 
+`local.mjs read` is pack, the review and the capture in one command, so the reads of a change
+follow one another without anything threaded by hand:
+
+```sh
+node <ci checkout>/scripts/redline/local.mjs read --reads <dir> --pr 98 -- ssh <runner host> /opt/askalf/redline-local.sh
+```
+
+`--reads <dir>` names the directory the reads of this change are kept in; `read` does nothing
+without it, and you choose it: one directory per change, outside the tree that is reviewed (a
+directory under `.git/` does). `read` packs with `pack`'s other flags, runs the command after
+`--` with the pack on its stdin (the words are the command's argv: no shell reads them), prints
+the review as it comes and keeps it. A kept read is the bytes that were printed, in a numbered
+file. It is written whole before it gets its number, by a hard link, so a pack finds it whole or
+not at all and two keepers never share a number. When the commit it judged is one of the
+repository, that commit gets a ref, `refs/redline/reads/<sha>`, so a squash or a rebase does not
+leave it to be pruned before the next read compares the two trees; a verdict of a commit that is
+not in the clone is kept without one, and the line that says a read was kept says when no ref was
+written. A review is kept only when it is one review of the head that was packed and its verdict
+is the one the command's status gives. With `--reads <dir>`, `pack` and `read` pass every read
+kept there as an earlier verdict, oldest first and before any `--earlier` file, and say how many
+on stderr; an `--earlier` file that repeats a kept read is passed once. `local.mjs keep --reads
+<dir> <file>` keeps a verdict fetched by hand, a CI review's `verdict.json`, as the newest read;
+that is for a repository where Redline's reviews are not posted, since `--pr` reads the posted
+ones. `read` exits with the command's status: 0 on APPROVE, 1 on REQUEST_CHANGES, the command's
+own status above that, 2 when it could not be run or a signal ended it, and 3 when the command
+ended 0 or 1 but its output was not kept. Where the system reports a signalled process by a
+status (Windows reports 1), that status is treated as any other: passed on above 1, and for 0 or
+1 held against the review, so a killed command whose output approves exits 3. Before it runs the
+command, `read` makes the directory and makes and removes a file in it, as keeping will, and
+exits 2 without running the command when it cannot.
+A reader of `read`'s output that goes away does not lose the review: the command is read to its
+end and the review is kept. The files and the refs stay until they are removed: to start over,
+remove the directory.
+
 Only committed work is reviewed, against the merge base with origin's default branch (`--base`
 names another). A local review spends the same model budget as one in CI, the deep key included
 when the change routes there.
