@@ -361,6 +361,8 @@ const cases = [
     "      (github.event_name == 'pull_request_target' && contains(fromJSON('[\"closed\",\"synchronize\"]'), github.event.action)) ||\n") }, /a PR opening, reopening, being pushed to and closing run it/],
   ['no former head', { [STATUS]: (y) => y.replace(/\n {10}former-head: .*/, '') }, /exactly pr, head-repo, head-branch, per-commit, former-head/],
   ['lanes per commit not asked for', { [STATUS]: (y) => y.replace("          per-commit: 'true'\n", '') }, /exactly pr, head-repo, head-branch, per-commit, former-head/],
+  ['a backfill that computes each PR alone beside a per-commit status job', { 'fleet-status-backfill.yml': (y) => y.replace("          per-commit: 'true'\n", '') }, /backfill's one step is the pinned action with all-open and per-commit/],
+  ['a backfill with lanes per commit turned off', { 'fleet-status-backfill.yml': (y) => y.replace("per-commit: 'true'", "per-commit: 'false'") }, /backfill computes lanes per commit, as the status job does/],
   ['lanes per commit turned off', { [STATUS]: (y) => y.replace("per-commit: 'true'", "per-commit: 'false'") }, /computes lanes per commit/],
   ['a fork PR opening not heard', { [STATUS]: (y) => y.replace('    types: [opened, reopened, closed, synchronize]\n', '    types: [closed, synchronize]\n') }, /runs on exactly the events its lanes read/],
   ['a former head that is not the push\'s before', { [STATUS]: (y) => y.replace('former-head: ${{ github.event.before }}', 'former-head: ${{ github.event.after }}') }, /former head from the push event's before/],
@@ -382,19 +384,23 @@ const toEarlier = (y) => y
 const toMains = (y) => toEarlier(y).replace(
   "(github.event.workflow_run.head_repository.full_name != github.repository ||\n          github.event.workflow_run.pull_requests[0] != null)) ||\n        (contains(fromJSON('[\"pull_request_review\",\"workflow_run\"]'), github.event.workflow_run.event) &&\n         github.event.workflow_run.pull_requests[0] == null)))",
   "github.event.workflow_run.head_repository.full_name == github.repository &&\n         github.event.workflow_run.pull_requests[0] != null) ||\n        (contains(fromJSON('[\"pull_request\",\"pull_request_target\",\"pull_request_review\"]'), github.event.workflow_run.event) &&\n         github.event.workflow_run.head_repository.full_name != github.repository)))");
+const BACKFILL = 'fleet-status-backfill.yml';
+const backfillAlone = (y) => y.replace("          per-commit: 'true'\n", '');
 for (const [what, edit] of [['with the if: that lets the new runs in', toEarlier], ['with the if: main\'s callers hold', toMains]]) {
-  const names = caught({ [STATUS]: edit });
+  const names = caught({ [STATUS]: edit, [BACKFILL]: backfillAlone });
   check(`a caller on the earlier triggers, ${what}, passes`, names.length === 0, names.join('\n'));
 }
 {
   const y = readFileSync(join(FIXTURE, STATUS), 'utf8');
   check('the two earlier callers differ, and neither is the fixture', toMains(y) !== toEarlier(y) && toEarlier(y) !== y && /head_repository\.full_name != github\.repository\)\)\)/.test(toMains(y)));
 }
-check('a caller on the earlier triggers is not held to the verdict post', caught({ [STATUS]: toEarlier, 'redline-post.yml': null }).length === 0);
+check('a caller on the earlier triggers is not held to the verdict post', caught({ [STATUS]: toEarlier, [BACKFILL]: backfillAlone, 'redline-post.yml': null }).length === 0);
+check('a caller on the earlier triggers may not backfill per commit: its status job computes each PR alone',
+  caught({ [STATUS]: toEarlier }).join() === 'the backfill\'s one step is the pinned action with all-open alone, and no other key');
 check('a caller on the earlier triggers may not ask for lanes per commit: it does not hear a fork PR open or any PR close',
-  caught({ [STATUS]: (y) => toEarlier(y).replace('          head-branch:', "          per-commit: 'true'\n          head-branch:") }).some((n) => /exactly pr, head-repo, head-branch, and no other key/.test(n)));
+  caught({ [BACKFILL]: backfillAlone, [STATUS]: (y) => toEarlier(y).replace('          head-branch:', "          per-commit: 'true'\n          head-branch:") }).some((n) => /exactly pr, head-repo, head-branch, and no other key/.test(n)));
 check('a caller on the earlier triggers may not pass a former head',
-  caught({ [STATUS]: (y) => toEarlier(y).replace('          head-branch:', '          former-head: ${{ github.event.before }}\n          head-branch:') }).some((n) => /exactly pr, head-repo, head-branch, and no other key/.test(n)));
+  caught({ [BACKFILL]: backfillAlone, [STATUS]: (y) => toEarlier(y).replace('          head-branch:', '          former-head: ${{ github.event.before }}\n          head-branch:') }).some((n) => /exactly pr, head-repo, head-branch, and no other key/.test(n)));
 check('a self-test with no paths filter, which runs on every PR, passes',
   failing(checkCaller(variant({ 'fleet-status-self-test.yml': (y) => y.replace('    paths:\n      - .github/workflows/**\n', '') }))).length === 0);
 check('a self-test that runs on every PR but only when it opens is caught',

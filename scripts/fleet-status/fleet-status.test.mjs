@@ -769,6 +769,19 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     run(fixture(), { PR: '7', FORMER_HEAD: HEAD, ...alone }).status === 2 && run(fixture(), { PR: '7', PER_COMMIT: 'yes' }).status === 2);
   check('CLI, each PR on its own: a PR number that names no pull request fails with the 404',
     /pulls[/]12: HTTP 404/.test(run(fixture({ several: true, pulls: [forkPr] }), { PR: '12', ...alone }).out));
+  // The backfill, with the inputs a caller's backfill passes. It chooses the same-repo PRs, and a
+  // head one of them shares with an unapproved fork PR stays pending: every open PR there counts.
+  const backfillShared = { several: true, pulls: [forkPr, sameHead], reviewsOf: { 9: approvedAt(HEAD), 7: [] }, seed: held(HEAD) };
+  const backfillPerCommit = run(fixture(backfillShared), { ALL_OPEN: 'true' });
+  check('CLI: the backfill per commit leaves a head an unapproved fork PR shares pending, and reads that PR though it did not choose it',
+    backfillPerCommit.status === 0 && backfillPerCommit.posted.length === 0 && /^#7, #9$/m.test(backfillPerCommit.out)
+    && backfillPerCommit.lane(CONTEXTS.review)[0] === 'pending');
+  const backfillUnread = run(fixture({ ...backfillShared, unreadable: [7] }), { ALL_OPEN: 'true' });
+  check('CLI: the backfill per commit posts nothing on a head whose fork PR cannot be read, and exits 1',
+    backfillUnread.status === 1 && backfillUnread.posted.length === 0);
+  const backfillAlone = run(fixture(backfillShared), { ALL_OPEN: 'true', ...alone });
+  check('CLI, each PR on its own: the backfill computes the same-repo PR alone, as a caller that has not moved gets',
+    backfillAlone.status === 0 && backfillAlone.posted.map((s) => `${s.context} ${s.state}`).join() === `${CONTEXTS.review} success`);
   check('CLI: ALL_OPEN beside this repository as the head is still the backfill',
     /no open same-repo PR/.test(run(fixture({ pulls: [forkPr] }), { ALL_OPEN: 'true', HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' }).out));
 

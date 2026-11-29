@@ -38,7 +38,8 @@ names the commit's date and the pull request it came from.
   together with `per-commit`, to the verdict post in its list, and to an `if:` run against the
   events as GitHub sends them. A caller still on the earlier triggers is held to the rules as they
   were and may not ask for `per-commit`, so after the pin bump it reports as it did, each pull
-  request on its own, until it moves. One pull request or head that cannot be read or posted to
+  request on its own, until it moves. The backfill reports the way the status job does, and the
+  check holds its inputs to that. One pull request or head that cannot be read or posted to
   no longer stops the rest of a run. A caller moves after its pin reaches this change: the script
   it pins today stops with a usage error on a run that names no pull request.
 - The fix and build lanes can reach the run account through a host command, `FIX_RUN_VIA` in the

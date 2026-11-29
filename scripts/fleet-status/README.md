@@ -10,7 +10,7 @@ statuses on every pull request head, and a merge waits on both:
 
 | piece | what it is |
 |---|---|
-| `actions/fleet-status` | runs `fleet-status.mjs` on the runner's own Node (a JavaScript action, no setup-node): lists the open PRs, reads each PR at the head through the REST API in two parallel rounds and posts what differs from the head's newest statuses, then reads again and corrects a stale overwrite (three passes at most). `all-open: true` does every open same-repo PR, the backfill. A run in the repository that names no PR does every open fork PR. |
+| `actions/fleet-status` | runs `fleet-status.mjs` on the runner's own Node (a JavaScript action, no setup-node): reads the PR through the REST API in two parallel rounds and posts what differs from the head's newest statuses, then reads again and corrects a stale overwrite (three passes at most). By default each chosen PR is computed on its own, and a named run lists nothing. With `per-commit: 'true'` it lists the open PRs and reads every one at a head before posting there, so a green lane covers every PR sharing the commit. `all-open: true` chooses every open same-repo PR, the backfill. A run in the repository that names no PR chooses every open fork PR. |
 | `actions/fleet-status-check` | runs `check.mjs` over a caller's `.github/workflows`, as that repository's `self-test` job. |
 | `fleet-status.test.mjs` | the lane rules, and the CLI against a stubbed GitHub. |
 | `check.test.mjs` | the checker over `test-fixtures/caller`, a caller that passes, and over copies with one thing broken each. |
@@ -73,7 +73,11 @@ fails the run. A named PR that is open but in neither of two lists of the open P
 as well, since what stands at its head cannot be told.
 
 Lanes per commit are right only where all of those events are heard, so `per-commit` and the
-triggers go together and `fleet-status-check` holds a caller to both or to neither. Without
+triggers go together and `fleet-status-check` holds a caller to both or to neither. Everything
+that writes the lanes in a repository reports the same way: the backfill passes `per-commit`
+exactly when the status job does, and so must anything else that runs `fleet-status.mjs` there
+(a refresh script sets `PER_COMMIT=true`). One writer computing each PR alone beside the others
+would turn a head an unapproved PR shares green, with no event to put it back. Without
 `per-commit` each PR is computed on its own, as it was: the last one computed stands at a shared
 head, and no PR's lane waits on another PR's close that the caller would never hear. That is what
 a caller still on the earlier triggers gets.

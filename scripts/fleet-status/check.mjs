@@ -12,7 +12,8 @@
 //     no checkout, no run step. That is what lets a fork's events run it with a write token.
 //   - The self-test runs on pull_request (and a dispatch) alone, and runs fleet-status-check: on
 //     every PR that changes a workflow, or on every PR where it is a required check.
-//   - The backfill, where there is one, is a dispatch that runs actions/fleet-status over every open PR.
+//   - The backfill, where there is one, is a dispatch that runs actions/fleet-status over every open
+//     PR, reporting the way the status job does (per commit, or each PR on its own).
 //   - Every runs-on, read per job in each form YAML allows (expression, flow list, block list,
 //     bare label, labels: mapping), names only GitHub's labels, self-hosted, or this repository's
 //     own (<repo>-exec, <repo>-build). The own-code expression sends a fork's PR, a Dependabot PR
@@ -830,8 +831,18 @@ export function checkCaller(dir, opts = {}) {
       usesOf(backfill.y).length === 1 && /^ {10}all-open: (?:'true'|"true"|true)$/m.test(bstep) && !/^\s+(?:- )?run:/im.test(backfill.y));
     check('the backfill is one job with only runs-on, timeout-minutes, permissions and steps',
       jobs(backfill.y).length === 1 && jobKeysOf(backfill.y, jobs(backfill.y)[0]).join() === 'runs-on,timeout-minutes,permissions,steps');
-    check('the backfill\'s one step is the pinned action with all-open alone, and no other key',
-      onlyStep(backfill.y, STATUS_ACTION, ['all-open']));
+    // The backfill writes the same statuses the status job does, so it reports the same way: per
+    // commit where the caller hears every arrival and departure, each PR on its own where it does
+    // not. A backfill that computed each PR alone beside a per-commit status job would turn a head
+    // an unapproved PR shares green, with no event to put it back.
+    if (earlier) {
+      check('the backfill\'s one step is the pinned action with all-open alone, and no other key',
+        onlyStep(backfill.y, STATUS_ACTION, ['all-open']));
+    } else {
+      check('the backfill\'s one step is the pinned action with all-open and per-commit, and no other key',
+        onlyStep(backfill.y, STATUS_ACTION, ['all-open', 'per-commit']));
+      check('the backfill computes lanes per commit, as the status job does', /^ {10}per-commit: 'true'$/m.test(bstep));
+    }
   }
 
   // runs-on: our own code on our runners, code nobody here wrote never, a fork repository never.
