@@ -242,6 +242,40 @@ node <ci checkout>/scripts/redline/local.mjs pack --pr 98 --earlier verdict.json
   | ssh <runner host> /opt/askalf/redline-local.sh | tee review2.txt
 ```
 
+`local.mjs read` is pack, the review and the capture in one command, so the reads of a change
+follow one another without anything threaded by hand:
+
+```sh
+node <ci checkout>/scripts/redline/local.mjs read --reads <dir> --pr 98 -- ssh <runner host> /opt/askalf/redline-local.sh
+```
+
+`--reads <dir>` names the directory the reads of this change are kept in; `read` does nothing
+without it, and you choose it: one directory per change, outside the tree that is reviewed (a
+directory under `.git/` does). `read` packs with `pack`'s other flags, runs the command after
+`--` with the pack on its stdin (the words are the command's argv: no shell reads them), prints
+the review as it comes and keeps it. A kept read is the bytes that were printed, in a numbered
+file. It is written whole before it gets its number, by a hard link, so a pack finds it whole or
+not at all and two keepers never share a number. When the commit it judged is one of the
+repository, that commit gets a ref, `refs/redline/reads/<sha>`, so a squash or a rebase does not
+leave it to be pruned before the next read compares the two trees; a verdict of a commit that is
+not in the clone is kept without one, and the line that says a read was kept says when no ref was
+written. A review is kept only when it is one review of the head that was packed and its verdict
+is the one the command's status gives. With `--reads <dir>`, `pack` and `read` pass every read
+kept there as an earlier verdict, oldest first and before any `--earlier` file, and say how many
+on stderr; an `--earlier` file that repeats a kept read is passed once. `local.mjs keep --reads
+<dir> <file>` keeps a verdict fetched by hand, a CI review's `verdict.json`, as the newest read;
+that is for a repository where Redline's reviews are not posted, since `--pr` reads the posted
+ones. `read` exits with the command's status: 0 on APPROVE, 1 on REQUEST_CHANGES, the command's
+own status above that, 2 when it could not be run or a signal ended it, and 3 when the command
+ended 0 or 1 but its output was not kept. Where the system reports a signalled process by a
+status (Windows reports 1), that status is treated as any other: passed on above 1, and for 0 or
+1 held against the review, so a killed command whose output approves exits 3. Before it runs the
+command, `read` makes the directory and makes and removes a file in it, as keeping will, and
+exits 2 without running the command when it cannot.
+A reader of `read`'s output that goes away does not lose the review: the command is read to its
+end and the review is kept. The files and the refs stay until they are removed: to start over,
+remove the directory.
+
 Only committed work is reviewed, against the merge base with origin's default branch (`--base`
 names another). A local review spends the same model budget as one in CI, the deep key included
 when the change routes there.
@@ -352,7 +386,8 @@ in the env file, so no runner holds the key itself: the socket is the credential
 exec accounts can connect to it, never an account that runs untrusted code. `DARIO_API_KEY` in
 the same file still works, and is what a host without the socket uses.
 The commands the checkout supplies (the install, the PR's tests, the model's `node <file>`) run
-as a separate run account, named by `FIX_RUN_AS` in the env file; see the host setup below. The
+as a separate run account, named by `FIX_RUN_AS` in the env file or reached through `FIX_RUN_VIA`;
+see the host setup below. The
 script also checks everything that leaves the runner for the key and the read token: the diff,
 the staged blobs (a clean filter can stage bytes the working tree lacks; each is sized first,
 refused past 1 MB, and an unreadable one is a refusal), `fix.json` and `notes.md`; one carrying
@@ -391,7 +426,7 @@ commit as askalf. What differs:
 - Nothing under `.github/` is in the commit, whatever the ticket asks: `fix_edit` and `fix_write`
   refuse every path there, and a change a command makes there in the checkout is left out of the commit. The
   fix lane may commit a workflow its pull request already changes; a build has no pull request yet.
-- On a runner a build needs a run account: an env file with no `FIX_RUN_AS` is refused before the
+- On a runner a build needs a run account: an env file with neither `FIX_RUN_AS` nor `FIX_RUN_VIA` is refused before the
   checkout is touched, since a ticket's text directs the commands and they would otherwise run as
   the account that reads the env file. The fix lane may run without one, with a warning.
 - The base must be a commit of the calling repository's default branch: the workflow compares the
@@ -460,7 +495,7 @@ its own token, as pushing a fix is. The title and the brief are in the build ste
 which the run's log prints, so on a public repository they are public.
 
 The env file is the fix lane's, read under the same names: the key socket or the key, `FIX_MODEL`,
-`FIX_RUN_AS`, `FIX_PROXY`, the lessons settings, and `FIX_EFFORT`, which applies as it is set,
+`FIX_RUN_AS` or `FIX_RUN_VIA`, `FIX_PROXY`, the lessons settings, and `FIX_EFFORT`, which applies as it is set,
 since a build has no earlier round. The builder's prompt is a host file of its own (the
 `prompt-file` input, default `/etc/askalf/build-prompt.md`), with the env file's owner and mode,
 and the script reads its path from `FIX_PROMPT_FILE` as `fix.mjs` does. `build-tools.json` is this
@@ -484,6 +519,22 @@ Each exec runner needs, on its host:
   `sudo -n -u <run account> -- env -i ...`, then, as the same account, kills every process it has
   (`kill -KILL -1`; `ps` must then show none) and gives the exec account back whatever it locked
   (`chmod`, `setfacl`). Either check failing refuses the run.
+- **Or a host command in place of sudo**, for a runner whose sandbox rules `sudo` out.
+  `FIX_RUN_VIA=<absolute path>` names a command that runs one command as that runner's run
+  account: `<path> [--net] -- <argv>` behaves as `sudo -n -u <run account> -- <argv>` does, giving
+  back the command's stdout, stderr and exit status and nothing else. `fix.mjs` learns the account's
+  name from `id -un` through it and passes `--net` for the package install alone; every other
+  command needs no network. After each command it runs one more through it, which must succeed:
+  the host side must kill every process of the run account before it runs a command, since `ps`
+  from the runner may not see them. That kill comes before every command, `fix.mjs`'s first probe
+  included, so the checks below cannot guard it: the host command itself must be sure that the
+  account it runs as is the runner's own run account, neither root nor the exec account, before
+  it kills anything. And only the exec account may hand it a command, never the run account: a
+  test that could reach it would choose its own network with `--net`. That is the host's to check
+  when it is set up (a request made as the run account, with and without `--net`, is refused);
+  `fix.mjs` cannot tell a refusal from a request whose own client the host's kill took. A command there sees the job's workspace but not necessarily
+  the runner's `/tmp`, so the directories the run account is given are made in the workspace,
+  beside the checkout. An env file names `FIX_RUN_AS` or `FIX_RUN_VIA`, not both.
 - **ACLs**, for `setfacl`, on a filesystem mounted with ACL support. Every directory above the
   runner's work directory, and the tool cache setup-node installs into, must be searchable by the
   run account. The run account cannot write `.git`, so a test that runs git in the checkout fails
@@ -495,17 +546,22 @@ Each exec runner needs, on its host:
 - **dario's key socket**, in a directory the exec accounts can reach and the run accounts cannot.
   Firewall rules do not see unix sockets, so the directory's mode is the guard.
 - **The env file**, holding `DARIO_SOCKET` (or `DARIO_API_KEY` on a host without the socket),
-  `FIX_RUN_AS` and `FIX_PROXY`.
+  `FIX_RUN_AS` (or `FIX_RUN_VIA`) and `FIX_PROXY`.
 
 The concrete accounts, paths, rules and hand checks are kept with the hosts, not here.
 
-Each run proves the setup before it runs anything: sudo to the run account works, the run account
-is neither root nor the exec account (`id -u`), it cannot read the env file or the brief or
-connect to the key socket, it can write the checkout, and it cannot write `.git`. Its processes are
-killed only after it has passed all of these, so a refused account is never sent `kill -1`. The
+Each run proves the setup before it runs anything: the run account can be reached (through sudo
+or `FIX_RUN_VIA`), it is neither root nor the exec account (`id -u`), it cannot read the env file
+or the brief or connect to the key socket, it can write the checkout, and it cannot write `.git`.
+`id -u` (and, through `FIX_RUN_VIA`, `id -un`) must print a uid (and a user name); each file or
+socket access check must answer yes or no. A check the run account does not answer that way is a
+refusal.
+Through sudo its processes are killed only after it has passed all of these, so a refused account
+is never sent `kill -1`; through `FIX_RUN_VIA` the host command kills them before every command,
+and is what keeps that kill to the run account (above). The
 script's own git then works on a private copy of `.git`, with a HOME of its own and no global or
 system config, so nothing the run account writes (a replaced `.git`, a `.gitconfig`) reaches it. A
-run that fails any of these is `refused`, and its notes say which. Without `FIX_RUN_AS` the commands
+run that fails any of these is `refused`, and its notes say which. Without `FIX_RUN_AS` or `FIX_RUN_VIA` the commands
 run as the exec account, and the job log warns that they could read the key (or, with the socket,
 spend it).
 

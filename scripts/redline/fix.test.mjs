@@ -2,9 +2,9 @@
 // The model and GitHub are stubbed through ctx.fetch; git is real, on throwaway repositories under
 // the temp directory. Nothing leaves the machine.
 
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync, chmodSync, statSync, readdirSync, fstatSync, closeSync, openSync, linkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync, chmodSync, statSync, readdirSync, fstatSync, closeSync, openSync, linkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createServer as createNetServer } from 'node:net';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,7 @@ import {
   parseReviewUrl, parseReviewBody, inlineItems, formatFinding, detectRunner, allowedCommands, allowedArgv, safeWritePath, stageable, editableGithub, LANE_WORKFLOWS,
   protectedFromCheckAttr, protectedPaths, PROTECTED_ATTR, descriptionProblem,
   commitSubject, hasAttributionTrailer, neutraliseRefs, cleanNotes, summariseTests, renderNotes, fixRecord, fixProblem, saveFix, exitCode,
-  failingTests, FAILING_NAMES_MAX, runSecrets, leaksSecret, maskSecrets, berryInstall, runAccount, asRunAccount, proxyEnv,
+  failingTests, FAILING_NAMES_MAX, runSecrets, leaksSecret, maskSecrets, berryInstall, runAccount, runVia, runPrefix, asRunAccount, proxyEnv,
   runAccountUidProblem, TOOLS, FINISH_REQUIRED, askForFinish, checkFinish, runLoop, buildBrief, childEnv, onlyOrigins, runFix,
   LIMITS, OUTCOMES, AUTHOR, FIX_VERSION, DEFAULT_MODEL, SUBJECT_BANNED, EFFORT_LEVELS, fixEffort, priorRounds, REVIEW_PAGES_MAX,
   HISTORY, FIX_POSTER, appliedFixComments, fixVerdicts, historyFinding, allReviews, repoFixHistory, formatHistory,
@@ -701,6 +701,17 @@ console.log('\n  the run account and the proxy');
     runAccountUidProblem('1002\n', 1001) === null && /is root/.test(runAccountUidProblem('0\n', 1001))
       && /is this account/.test(runAccountUidProblem('1001\n', 1001)) && /could not be read/.test(runAccountUidProblem('', 1001))
       && /could not be read/.test(runAccountUidProblem('uid=0(root)', 1001)) && /could not be read/.test(runAccountUidProblem(undefined, 1001)));
+  const viaRejects = (v) => { try { runVia(v); return false; } catch { return true; } };
+  let pasted = '';
+  try { runVia('dk_0123456789abcdefghij'); } catch (e) { pasted = e.message; }
+  check('FIX_RUN_VIA: an absolute path or nothing; anything else throws, and the value is never in the error',
+    runVia('/example/bin/run-as') === '/example/bin/run-as' && runVia(' /x ') === '/x' && runVia('') === '' && runVia(undefined) === ''
+      && ['opt/x', '/a b', '/a/../b', '/a/./b', '/..', '/a;b', '/a$(id)', 'dk_0123456789abcdefghij'].every(viaRejects)
+      && /^FIX_RUN_VIA is not an absolute path/.test(pasted) && !pasted.includes('dk_'));
+  check('the way in: sudo to the account, or the host command, with --net for the install alone',
+    runPrefix({ runAs: 'redline-run' }).join(' ') === 'sudo -n -u redline-run --' && runPrefix({ runAs: 'redline-run' }, true).join(' ') === 'sudo -n -u redline-run --'
+      && runPrefix({ via: '/v' }).join(' ') === '/v --' && runPrefix({ via: '/v' }, true).join(' ') === '/v --net --'
+      && asRunAccount('', { PATH: '/bin' }, ['npm', 'ci'], runPrefix({ via: '/v' }, true)).join(' ') === '/v --net -- env -i PATH=/bin npm ci');
   const p = proxyEnv('http://127.0.0.1:3128');
   check('FIX_PROXY reaches every package manager, and nothing is exempt from it',
     ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'npm_config_proxy', 'npm_config_https_proxy', 'YARN_HTTP_PROXY', 'YARN_HTTPS_PROXY'].every((k) => p[k] === 'http://127.0.0.1:3128')
@@ -1541,17 +1552,43 @@ if (!gitOk) {
       // process of an account that does not exist.
       const stub = mkdtempSync(join(tmpdir(), 'redline-runas-'));
       const log = join(stub, 'calls.log');
-      const stubs = ({ guardReadable = false, socketWritable = false, sudoWorks = true, uid = process.getuid() + 1 } = {}) => {
+      // The access checks reach the account as `bash -c '<test, then yes or no>' redline-access <flag> <path>`;
+      // with answers false the stand-in prints nothing, as a run account that cannot be reached does not.
+      const accessLines = ({ answers = true, guardReadable = false, socketWritable = false } = {}) => [
+        'if [ "$1" = bash ] && [ "$4" = redline-access ]; then',
+        `  case "$5 $6" in "-r "*) ok=${guardReadable ? 0 : 1};; "-w "*/.git) ok=1;; "-w "*.sock) ok=${socketWritable ? 0 : 1};; *) test "$5" "$6"; ok=$?;; esac`,
+        answers ? '  [ "$ok" = 0 ] && echo yes || echo no; exit 0' : '  exit 0',
+        'fi',
+      ];
+      const stubs = ({ guardReadable = false, socketWritable = false, sudoWorks = true, uid = process.getuid() + 1, answers = true } = {}) => {
         writeFileSync(join(stub, 'sudo'), [
           '#!/bin/sh', `echo "sudo $*" >> '${log}'`, ...(sudoWorks ? [] : ['exit 1']),
           'shift 3; [ "$1" = -- ] && shift',
-          // The access checks reach the account as `bash -c 'test "$1" "$2"' redline-access <flag> <path>`.
-          '[ "$1" = bash ] && [ "$4" = redline-access ] && set -- test "$5" "$6"',
+          ...accessLines({ answers, guardReadable, socketWritable }),
           '[ "$1" = bash ] && [ "$3" = "kill -KILL -1" ] && exit 0',
-          `case "$1 $2" in "id -u") echo ${uid}; exit 0;; "test -r") exit ${guardReadable ? 0 : 1};; "test -w") case "$3" in */.git) exit 1;; *.sock) exit ${socketWritable ? 0 : 1};; esac;; kill*|find*) exit 0;; esac`,
+          `case "$1 $2" in "id -u") echo ${uid}; exit 0;; kill*|find*) exit 0;; esac`,
           'exec "$@"', '',
         ].join('\n'), { mode: 0o755 });
         writeFileSync(join(stub, 'setfacl'), `#!/bin/sh\necho "setfacl $*" >> '${log}'\n`, { mode: 0o755 });
+      };
+      // A stand-in FIX_RUN_VIA: logs what it is given, answers id -un with `name` and id -u with another
+      // account's uid, the access checks as the sudo stand-in does, `true` as told, and runs the rest
+      // as this account.
+      const via = join(stub, 'runvia');
+      // `failAfterGate`: the `true` after a command of the test gate's (its HOME in the line before) fails.
+      // A logging ps stands in front of the real one, so a ps this process runs shows in the log.
+      const realPs = spawnSync('sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).stdout.trim();
+      const viaStub = ({ trueWorks = true, name = 'gr-test', answers = true, failAfterGate = false } = {}) => {
+        writeFileSync(via, [
+          '#!/bin/sh', `echo "via $*" >> '${log}'`, `echo "$(pwd -P) $*" >> '${log}.cwd'`,
+          '[ "$1" = --net ] && shift', '[ "$1" = -- ] || exit 125', 'shift',
+          ...accessLines({ answers }),
+          `case "$1 $2" in "id -un") echo '${name}'; exit 0;; "id -u") echo ${process.getuid() + 1}; exit 0;; esac`,
+          ...(failAfterGate ? [`[ "$1" = true ] && case "$(tail -n 2 '${log}' | head -n 1)" in *redline-gate-home-*) exit 1;; esac`] : []),
+          `[ "$1" = true ] && exit ${trueWorks ? 0 : 1}`,
+          'exec "$@"', '',
+        ].join('\n'), { mode: 0o755 });
+        writeFileSync(join(stub, 'ps'), `#!/bin/sh\necho "ps $*" >> '${log}'\nexec '${realPs}' "$@"\n`, { mode: 0o755 });
       };
       const env = { ...process.env, PATH: `${stub}:${process.env.PATH}` };
       const repoWithTests = () => makeRepo({ pkg: { name: 'r', private: true, scripts: { test: 'node test.mjs' } } });
@@ -1563,8 +1600,8 @@ if (!gitOk) {
         const calls = readFileSync(log, 'utf8').split('\n');
         const at = (re) => calls.findIndex((l) => re.test(l));
         check('the run account is proved first: it works, is another account, cannot read the guard files and cannot connect to the key socket',
-          at(/^sudo -n -u redline-run -- id -u$/) === 0 && at(/^sudo -n -u redline-run -- bash -c test "\$1" "\$2" redline-access -r \/etc\/askalf\/fix-exec\.env$/) === 1
-            && at(/^sudo -n -u redline-run -- bash -c test "\$1" "\$2" redline-access -w \/run\/model\/key\.sock$/) === 2);
+          at(/^sudo -n -u redline-run -- id -u$/) === 0 && at(/^sudo -n -u redline-run -- bash -c if test "\$1" "\$2"; then echo yes; else echo no; fi redline-access -r \/etc\/askalf\/fix-exec\.env$/) === 1
+            && at(/^sudo -n -u redline-run -- bash -c if test "\$1" "\$2"; then echo yes; else echo no; fi redline-access -w \/run\/model\/key\.sock$/) === 2);
         check('it may write the checkout, reads .git only, and has a HOME of its own',
           at(new RegExp(`^setfacl -R -m u:redline-run:rwX,d:u:redline-run:rwX,d:u:[^ ]+:rwX ${repo.dir}$`)) > 1
             && at(new RegExp(`^setfacl -R -m u:redline-run:rX,d:u:redline-run:rX ${repo.dir}/\\.git$`)) > 1 && at(/^setfacl -m u:redline-run:rwx,.* \/.*redline-fix-home-/) > 1);
@@ -1638,6 +1675,121 @@ if (!gitOk) {
         const { record: r } = await runFix({ ...w.ctx, env, runAs: 'redline-run' });
         check('a run account sudo cannot reach is refused, and is never sent kill -1',
           r.outcome === 'refused' && /cannot run as the run account/.test(r.notes) && w.calls.model.length === 0 && !readFileSync(log, 'utf8').includes(' -- bash -c kill '));
+        rmSync(w.out, { recursive: true, force: true });
+        rmSync(repo.dir, { recursive: true, force: true });
+        rmSync(log, { force: true });
+      }
+      {
+        // Before, a check the run account did not answer read as "it cannot read the key".
+        stubs({ answers: false });
+        const repo = repoWithTests();
+        const w = world(repo, { turns: [finish()] });
+        const { record: r } = await runFix({ ...w.ctx, env, runAs: 'redline-run', guardFiles: ['/etc/askalf/fix-exec.env'] });
+        check('an access check the run account does not answer refuses the run, and is never sent kill -1',
+          r.outcome === 'refused' && /did not answer a check of its access to fix-exec\.env/.test(r.notes) && w.calls.model.length === 0
+            && !readFileSync(log, 'utf8').includes(' -- env -i ') && !readFileSync(log, 'utf8').includes(' -- bash -c kill '));
+        rmSync(w.out, { recursive: true, force: true });
+        rmSync(repo.dir, { recursive: true, force: true });
+        rmSync(log, { force: true });
+      }
+      {
+        viaStub();
+        stubs();
+        const repo = repoWithTests();
+        const w = world(repo, { turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), tool('fix_run', { command: 'node test.mjs' }), finish()] });
+        // This process's own temporary directories go elsewhere, so the run account's can be told apart.
+        const own = mkdtempSync(join(tmpdir(), 'redline-own-tmp-'));
+        const ws = dirname(realpathSync(repo.dir));
+        const saved = process.env.TMPDIR;
+        process.env.TMPDIR = own;
+        let r;
+        try { ({ record: r } = await runFix({ ...w.ctx, env, runVia: via, guardFiles: ['/etc/askalf/fix-exec.env'], guardSockets: ['/run/model/key.sock'] })); }
+        finally { if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved; }
+        const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean);
+        const at = (re) => calls.findIndex((l) => re.test(l));
+        check('FIX_RUN_VIA: the run account is named by id -un through it, then proved as through sudo',
+          at(/^via -- id -un$/) === 0 && at(/^via -- id -u$/) === 1 && at(/^via -- bash -c if test .* redline-access -r \/etc\/askalf\/fix-exec\.env$/) === 2
+            && at(/^via -- bash -c if test .* redline-access -w \/run\/model\/key\.sock$/) === 3 && !calls.some((l) => l.startsWith('sudo ')), calls.slice(0, 5).join(' | '));
+        check('its ACLs name that account, and its HOME and the gate\'s directories are made beside the checkout, not in this process\'s /tmp',
+          at(new RegExp(`^setfacl -R -m u:gr-test:rwX,d:u:gr-test:rwX,d:u:[^ ]+:rwX ${repo.dir}$`)) > 3
+            && calls.some((l) => l.startsWith('setfacl -m u:gr-test:rwx,') && l.includes(` ${ws}/redline-fix-home-`))
+            && calls.some((l) => l.includes(`GIT_CONFIG_GLOBAL=${ws}/redline-gate-trust-`))
+            && !calls.some((l) => l.includes(`${own}/redline-fix-home-`) || l.includes(`${own}/redline-gate-`)));
+        const ran = calls.filter((l) => / -- env -i /.test(l));
+        const installs = ran.filter((l) => /timeout -k 10 \d+ npm install /.test(l));
+        check('every command goes through it from a clean environment, and the install alone with --net',
+          installs.length === 2 && installs.every((l) => /^via --net -- env -i /.test(l)) && ran.filter((l) => l.startsWith('via --net ')).length === 2
+            && ran.some((l) => /^via -- env -i .*timeout -k 10 \d+ node test\.mjs$/.test(l)) && ran.some((l) => /^via -- env -i .*timeout -k 10 \d+ npm test$/.test(l))
+            && ran.every((l) => !/GH_READ_TOKEN|DARIO_API_KEY/.test(l)));
+        check('after every command one more through it must succeed before modes are reset; no kill -1 and no ps',
+          ran.every((l) => { const i = calls.indexOf(l); return calls[i + 1] === 'via -- true' && /^via -- chmod -R g-x,u\+rwX /.test(calls[i + 2]) && /^via -- setfacl -R -m u:[^:]+:rwX,d:u:[^:]+:rwX /.test(calls[i + 3]); })
+            && !calls.some((l) => /kill -KILL -1/.test(l)) && !calls.some((l) => l.startsWith('ps ')));
+        const wd = readFileSync(`${log}.cwd`, 'utf8').split('\n').filter(Boolean);
+        check('its probes and checks start in the workspace, which the run account always sees; the commands in their checkout',
+          wd.filter((l) => / -- (id -un|id -u|true|chmod |setfacl |bash -c if test )/.test(l)).every((l) => l.startsWith(`${ws} `))
+            && wd.filter((l) => / -- env -i .*timeout -k 10 \d+ node test\.mjs$/.test(l)).every((l) => l.startsWith(`${realpathSync(repo.dir)} `)), wd.slice(0, 3).join(' | '));
+        check('and the fix goes through', r.outcome === 'fixed' && r.files.join() === 'src/b.js' && fixProblem(r) === null, r.notes);
+        rmSync(`${log}.cwd`, { force: true });
+        rmSync(own, { recursive: true, force: true });
+        rmSync(w.out, { recursive: true, force: true });
+        rmSync(repo.dir, { recursive: true, force: true });
+        rmSync(log, { force: true });
+      }
+      {
+        // The settle after the install fails: nothing the run account wrote is read, nothing more runs.
+        viaStub({ trueWorks: false });
+        const repo = repoWithTests();
+        const w = world(repo, { turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
+        let r;
+        try { ({ record: r } = await runFix({ ...w.ctx, env, runVia: via, guardFiles: ['/etc/askalf/fix-exec.env'] })); } catch (e) { r = { outcome: 'refused', notes: e.message }; }
+        const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean);
+        const failed = calls.indexOf('via -- true');
+        check('FIX_RUN_VIA: when the command after a command fails, the run stops there, before the model is called',
+          r.outcome === 'refused' && /could not confirm that the run account has no process left \(FIX_RUN_VIA exited 1\)/.test(r.notes) && w.calls.model.length === 0
+            && failed > 0 && !calls.slice(failed + 1).some((l) => / -- env -i /.test(l)), r.notes);
+        // Every reap failed, so the run left the run account's HOME in place: the test removes it.
+        const leftHome = calls.map((l) => /^setfacl -m u:gr-test:rwx,\S+ (\S*redline-fix-home-[^/ ]+)$/.exec(l)?.[1]).find(Boolean);
+        if (leftHome) rmSync(leftHome, { recursive: true, force: true });
+        rmSync(w.out, { recursive: true, force: true });
+        rmSync(repo.dir, { recursive: true, force: true });
+        rmSync(log, { force: true });
+      }
+      {
+        // The reap after a command of the test gate fails: the checkout and HOME are never given back
+        // to the run account, and the gate's directories, which it can write, are not walked.
+        viaStub({ failAfterGate: true });
+        const repo = repoWithTests();
+        const w = world(repo, { turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
+        let r;
+        try { ({ record: r } = await runFix({ ...w.ctx, env, runVia: via, guardFiles: ['/etc/askalf/fix-exec.env'] })); } catch (e) { r = { outcome: 'refused', notes: e.message }; }
+        const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean);
+        const failedAt = calls.findIndex((l, i) => l === 'via -- true' && /redline-gate-home-/.test(calls[i - 1] ?? ''));
+        const gateHome = /HOME=(\S*redline-gate-home-[^/ ]+)/.exec(calls[failedAt - 1] ?? '')?.[1] ?? '';
+        const gateDir = calls.slice(0, failedAt).map((l) => /^setfacl -R -m u:gr-test:rwX,\S+ (\S*redline-gate-[^/ -][^/ ]*)$/.exec(l)?.[1]).filter(Boolean).pop() ?? '';
+        check('FIX_RUN_VIA: a failed reap in the test gate stops the run, and the checkout stays shut to the run account',
+          r.outcome === 'refused' && /could not confirm that the run account has no process left/.test(r.notes) && failedAt > 0
+            && !calls.slice(failedAt).some((l) => l === `setfacl -m u:gr-test:rwx ${repo.dir}`), r.notes);
+        check('and the gate\'s directories it could write are left as they are', gateHome !== '' && existsSync(gateHome) && gateDir !== '' && existsSync(gateDir), `${gateHome} ${gateDir}`);
+        const trustDir = /GIT_CONFIG_GLOBAL=(\S*redline-gate-trust-[^/ ]+)\/gitconfig/.exec(calls[failedAt - 1] ?? '')?.[1] ?? '';
+        for (const d of [gateHome, gateDir, trustDir]) if (d) rmSync(d, { recursive: true, force: true });
+        rmSync(w.out, { recursive: true, force: true });
+        rmSync(repo.dir, { recursive: true, force: true });
+        rmSync(log, { force: true });
+      }
+      for (const [why, opts, re] of [
+        ['FIX_RUN_AS and FIX_RUN_VIA both set', { runAs: 'redline-run', runVia: '/example/bin/run-as' }, /both name a way to the run account/],
+        ['a FIX_RUN_VIA that is no absolute path', { runVia: 'opt/x' }, /^FIX_RUN_VIA is not an absolute path/],
+        ['an account FIX_RUN_VIA reaches with no plain user name', { runVia: via, stub: { name: 'Bad Name' } }, /has no plain user name/],
+        ['an access check FIX_RUN_VIA does not answer', { runVia: via, stub: { answers: false } }, /did not answer a check of its access to fix-exec\.env/],
+        ['a FIX_RUN_VIA command that cannot run', { runVia: join(stub, 'no-such-command') }, /FIX_RUN_VIA did not run `id -un`/],
+      ]) {
+        viaStub(opts.stub ?? {});
+        const repo = repoWithTests();
+        const w = world(repo, { turns: [finish()] });
+        const { stub: _, ...set } = opts;
+        const { record: r } = await runFix({ ...w.ctx, env, ...set, guardFiles: ['/etc/askalf/fix-exec.env'] });
+        const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
+        check(`${why}: refused before anything runs`, r.outcome === 'refused' && re.test(r.notes) && w.calls.model.length === 0 && !calls.includes(' -- env -i '), r.notes);
         rmSync(w.out, { recursive: true, force: true });
         rmSync(repo.dir, { recursive: true, force: true });
         rmSync(log, { force: true });

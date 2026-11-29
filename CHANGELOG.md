@@ -27,6 +27,20 @@ names the commit's date and the pull request it came from.
   verdict is posted, with no approval in between. The caller in `scripts/fleet-status/test-fixtures`
   has the new `if:`. A caller moves to it after its pin reaches this change: the script it pins
   today stops with a usage error on such a run.
+- The fix and build lanes can reach the run account through a host command, `FIX_RUN_VIA` in the
+  env file, on a runner whose sandbox rules `sudo` out (no new privileges, no setuid). The command
+  runs one command as the runner's run account the way `sudo -n -u <account> --` does, with
+  `--net` for the package install alone. The lane learns the account's name through it, makes the
+  directories it gives the account beside the checkout, and after each command runs one more
+  through it, which must succeed, in place of `kill -1` and `ps`. Only the exec account may hand the
+  command a command, which the host checks when it is set up. A build's run account rule takes
+  either setting; an env file that names both is refused. The access checks of the run account now
+  count only an answer: a check it does not answer (a run account that cannot be reached, through
+  sudo or the command) refuses the run, where before it read as "cannot read the key". And after a
+  reap of the run account's processes that does not succeed, the test gate no longer gives it the
+  checkout back or walks the gate's directories, and the run's own cleanup removes its HOME only
+  once a later reap succeeds.
+
 - A post GitHub refuses now says why. The reason of a refused review is in the `errors` list of
   GitHub's answer (a 422's `message` is only "Unprocessable Entity"), and the post step logged the
   status and the message alone, so a second reviewer whose token belonged to the pull request's
