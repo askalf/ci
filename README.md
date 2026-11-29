@@ -292,11 +292,12 @@ chooses: there the review's key and rubric are that caller's repository secrets
 ([Without a runner host](#without-a-runner-host)). The fix and build lanes have no hosted mode.
 
 `fix-exec.env` may also set `FIX_EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`). A fix run
-answering the reviewer's first change request on a pull request sends that level as
-`output_config.effort`; a run answering a later change request from the same reviewer sends `high` or
-the setting when that is higher. The count is of change requests, not of fix runs: if an earlier
-request was answered by hand, the first fix run already sends `high`. Unset, no request names an
-effort.
+answering the reviewer's first or second change request on a pull request sends that level as
+`output_config.effort`; a run answering the third or a later change request from the same reviewer
+sends the setting or `high`, whichever is higher, so only `low` and `medium` are raised. The count
+is of change requests, not of fix runs: with `FIX_EFFORT=medium`, if two earlier requests were
+answered by hand, the first fix run already sends `high`. Unset, no request names an effort on any
+round.
 
 A fix run also reads the repository's earlier fixes by this lane and puts them in the brief as
 background, below the findings it answers: the newest five `## Fix at` comments ci posted as `askalf`

@@ -14,7 +14,7 @@ import {
   commitSubject, hasAttributionTrailer, neutraliseRefs, cleanNotes, summariseTests, renderNotes, fixRecord, fixProblem, saveFix, exitCode,
   failingTests, FAILING_NAMES_MAX, runSecrets, leaksSecret, maskSecrets, berryInstall, runAccount, runVia, runPrefix, asRunAccount, proxyEnv,
   runAccountUidProblem, TOOLS, FINISH_REQUIRED, askForFinish, checkFinish, runLoop, buildBrief, childEnv, onlyOrigins, runFix,
-  LIMITS, OUTCOMES, AUTHOR, FIX_VERSION, DEFAULT_MODEL, SUBJECT_BANNED, EFFORT_LEVELS, fixEffort, priorRounds, REVIEW_PAGES_MAX,
+  LIMITS, OUTCOMES, AUTHOR, FIX_VERSION, DEFAULT_MODEL, SUBJECT_BANNED, EFFORT_LEVELS, HIGH_AFTER_ROUNDS, fixEffort, priorRounds, REVIEW_PAGES_MAX,
   HISTORY, FIX_POSTER, appliedFixComments, fixVerdicts, historyFinding, allReviews, repoFixHistory, formatHistory,
   LESSONS, lessonsAccess, lessonQuery, fetchLessons,
   runIdentity, alteredInTransit, alteredLines, fixRead, fixSearch, UNFINISHED_PREFIX, unfinished, CONNECTION_CUT_CHARS, occurrences, shownText, shownView, writeWhole, WRITE_IO, WriteFailed, openRegular,
@@ -797,8 +797,11 @@ console.log('\n  FIX_EFFORT: the level per round');
   check('the levels are the wire values, lowest first', EFFORT_LEVELS.join() === 'low,medium,high,xhigh,max');
   check('unset, empty or not a level: no effort', fixEffort('', 0) === undefined && fixEffort(undefined, 0) === undefined && fixEffort('turbo', 0) === undefined && fixEffort('client', 1) === undefined);
   check('the first round runs at the setting, any case', fixEffort('medium', 0) === 'medium' && fixEffort(' LOW ', 0) === 'low');
-  check('a later round runs at high when the setting is lower', fixEffort('low', 1) === 'high' && fixEffort('medium', 3) === 'high');
-  check('a later round keeps a setting at or above high', fixEffort('high', 2) === 'high' && fixEffort('xhigh', 1) === 'xhigh' && fixEffort('max', 1) === 'max');
+  check('high starts after two earlier change requests', HIGH_AFTER_ROUNDS === 2);
+  check('the second round runs at the setting too', fixEffort('medium', 1) === 'medium' && fixEffort('low', 1) === 'low');
+  check('the third round and later run at high when the setting is lower', fixEffort('low', 2) === 'high' && fixEffort('medium', 2) === 'high' && fixEffort('medium', 3) === 'high' && fixEffort('medium', Infinity) === 'high');
+  check('a round count that is no number runs at the setting', fixEffort('medium', undefined) === 'medium' && fixEffort('medium', NaN) === 'medium');
+  check('a setting at or above high is kept on every round', fixEffort('high', 0) === 'high' && fixEffort('high', 2) === 'high' && fixEffort('xhigh', 1) === 'xhigh' && fixEffort('xhigh', 2) === 'xhigh' && fixEffort('max', 3) === 'max');
   const me = { id: 99, user: { login: 'sprayberry-redline' } };
   const r = (id, state = 'CHANGES_REQUESTED', login = 'sprayberry-redline') => ({ id, state, user: { login } });
   check('no earlier review: round one', priorRounds([me], me) === 0 && priorRounds([], me) === 0 && priorRounds(null, me) === 0);
@@ -1051,13 +1054,17 @@ if (!gitOk) {
     w = world(makeRepo(), { turns, effort: 'medium' });
     ({ record: r } = await runFix(w.ctx));
     check('first round: every request names the setting', r.outcome === 'fixed' && levels(w) === 'medium,medium,medium,medium' && listed(w));
-    w = world(makeRepo(), { turns, effort: 'medium', priorReviews: [{ id: 50, state: 'CHANGES_REQUESTED', user: { login: 'sprayberry-redline' } }] });
+    const asked = (id) => ({ id, state: 'CHANGES_REQUESTED', user: { login: 'sprayberry-redline' } });
+    w = world(makeRepo(), { turns, effort: 'medium', priorReviews: [asked(50)] });
     ({ record: r } = await runFix(w.ctx));
-    check('second round after a change request: every request names high', r.outcome === 'fixed' && levels(w) === 'high,high,high,high');
+    check('second round after one change request: still the setting', r.outcome === 'fixed' && levels(w) === 'medium,medium,medium,medium');
+    w = world(makeRepo(), { turns, effort: 'medium', priorReviews: [asked(50), asked(51)] });
+    ({ record: r } = await runFix(w.ctx));
+    check('third round after two change requests: every request names high', r.outcome === 'fixed' && levels(w) === 'high,high,high,high');
     w = world(makeRepo(), { turns, effort: 'medium', priorReviews: [{ id: 50, state: 'APPROVED', user: { login: 'sprayberry-redline' } }, { id: 51, state: 'CHANGES_REQUESTED', user: { login: 'someone' } }] });
     ({ record: r } = await runFix(w.ctx));
     check('an approval or another reviewer is not a round: still the setting', r.outcome === 'fixed' && levels(w) === 'medium,medium,medium,medium');
-    w = world(makeRepo(), { turns, effort: 'max', priorReviews: [{ id: 50, state: 'CHANGES_REQUESTED', user: { login: 'sprayberry-redline' } }] });
+    w = world(makeRepo(), { turns, effort: 'max', priorReviews: [asked(50), asked(51)] });
     ({ record: r } = await runFix(w.ctx));
     check('a setting above high stays on a later round', r.outcome === 'fixed' && levels(w) === 'max,max,max,max');
     check('the record keeps its shape: no effort field in fix.json', fixProblem(r) === null && !('effort' in r));
@@ -1066,9 +1073,9 @@ if (!gitOk) {
     const fullPage = (start) => Array.from({ length: 100 }, (_, i) => comment(start + i));
     const pagesRead = (w) => w.calls.gh.filter((p) => /\/pulls\/7\/reviews$/.test(p)).length;
     const current = { id: 99, state: 'CHANGES_REQUESTED', user: { login: 'sprayberry-redline' } };
-    w = world(makeRepo(), { turns, effort: 'medium', reviewPages: [fullPage(-1000), fullPage(-900), fullPage(-800), [{ id: -5, state: 'CHANGES_REQUESTED', user: { login: 'sprayberry-redline' } }, current]] });
+    w = world(makeRepo(), { turns, effort: 'medium', reviewPages: [fullPage(-1000), [...fullPage(-900).slice(1), asked(-801)], fullPage(-800), [asked(-5), current]] });
     ({ record: r } = await runFix(w.ctx));
-    check('an earlier change request on page four is a round: high', r.outcome === 'fixed' && levels(w) === 'high,high,high,high' && pagesRead(w) === 4);
+    check('earlier change requests on pages two and four are both rounds: high', r.outcome === 'fixed' && levels(w) === 'high,high,high,high' && pagesRead(w) === 4);
     w = world(makeRepo(), { turns, effort: 'medium', reviewPages: [fullPage(-1000), [comment(-1), current]] });
     ({ record: r } = await runFix(w.ctx));
     check('the scan stops at the page holding this review: two pages, still the setting', r.outcome === 'fixed' && levels(w) === 'medium,medium,medium,medium' && pagesRead(w) === 2);

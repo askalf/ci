@@ -13,6 +13,14 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- The fix lane raises a `FIX_EFFORT` of `low` or `medium` to `high` from a reviewer's third change
+  request on a pull request, no longer from the second: the second is answered at the setting, as
+  the first is. A setting of `high` or above, and no setting, are sent as before on every round.
+  The reason is four fix runs on one pull request here, with `FIX_EFFORT=medium`: the first took
+  30 model turns at about 14 seconds each (12 minutes), and the three at `high` took 26 to 35
+  turns at 46 to 77 seconds each (31 to 33 minutes). Four runs measure little, but `high` took about
+  as many turns there and far longer for each, so the raise now waits for a second fix to be sent
+  back.
 - A repository can state its trust boundary, who its owners trust inside it, in
   `.github/redline-trust.md`, and the review appends that text to the model's system prompt. It is
   read from the tip of the default branch, never from the pull request's head or base branch; only
