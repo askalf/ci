@@ -735,9 +735,13 @@ console.log('\n  the trust boundary');
   const { ctx, calls } = at({ trust: T });
   check('trustBoundary: the text of the file', await read(ctx) === T);
   const asked = calls.trust?.[0] ?? {};
-  check('...asked for by repository and path, with no ref, so the default branch answers', calls.trust?.length === 1
+  // The whole request, written out here and not taken from the module: the default branch's tip, no
+  // ref, and every field the reader needs (the entry's mode; the blob's text, isBinary, isTruncated
+  // and byteSize). A query that drops one of them fails this check, whatever the stub answers.
+  const QUERY = 'query($owner:String!,$name:String!,$path:String!){repository(owner:$owner,name:$name){defaultBranchRef{target{... on Commit{file(path:$path){mode object{... on Blob{text isBinary isTruncated byteSize}}}}}}}}';
+  check('...asked for by repository and path, with no ref, so the default branch answers, and with the fields the reader needs', calls.trust?.length === 1
     && JSON.stringify(asked.variables) === JSON.stringify({ owner: 'askalf', name: 'r', path: '.github/redline-trust.md' }) && TRUST_PATH === '.github/redline-trust.md'
-    && /repository\(owner:\$owner,name:\$name\)\{defaultBranchRef\{target\{\.\.\. on Commit\{file\(path:\$path\)/.test(asked.query ?? '') && !/\bref\b|qualifiedName|expression/.test(asked.query ?? ''));
+    && asked.query === QUERY && JSON.stringify(Object.keys(asked).sort()) === '["query","variables"]');
   check('...a default branch without the file has no boundary', await read(at().ctx) === '' && logs.length === 0);
   check('...an executable regular file is read too', await read(at({ trust: { file: { mode: 0o100755, object: blob(T) } } }).ctx) === T);
   check('...a link, a directory and a submodule at the path are no boundary, by the entry\'s mode',
@@ -750,10 +754,13 @@ console.log('\n  the trust boundary');
     && await read(at({ trust: { file: { mode: 0o100644, object: blob(null, { byteSize: 900001 }) } } }).ctx) === ''
     && logs.length === 2 && logs[0].includes('not sent whole by GitHub (900000 bytes): none is given') && logs[1].includes('(900001 bytes)'));
   logs.length = 0;
-  const most = 'x'.repeat(LIMITS.trustChars);
-  check('...a file at the limit is given whole', await read(at({ trust: most }).ctx) === most && logs.length === 0);
-  check('...one character past it, none of it is given, and a log line says so',
-    await read(at({ trust: `${most}y` }).ctx) === '' && logs.length === 1 && logs[0].includes(`${LIMITS.trustChars + 1} characters`) && logs[0].includes('none is given'));
+  // The limit by its number: 8,000 characters are given whole and 8,001 are not, whatever the
+  // module's constant says.
+  const most = 'x'.repeat(8000);
+  check('...a file of 8,000 characters is given whole', await read(at({ trust: most }).ctx) === most && most.length === 8000 && logs.length === 0);
+  check('...one of 8,001 is not given at all, and a log line says so with both numbers',
+    await read(at({ trust: `${most}y` }).ctx) === '' && logs.length === 1 && logs[0].includes('is 8001 characters, past the 8000 that are read: none is given'));
+  check('...and the limit the other tests share is that number', LIMITS.trustChars === 8000);
   check('trustWithin: the same rule for a text from elsewhere', trustWithin(most) === most && trustWithin(`${most}y`) === '' && trustWithin(undefined) === '');
   check('...a request that fails is an error, not an empty boundary', /^threw: .*HTTP 500/.test(await read(at({ trust: 500 }).ctx)));
   check('...and so is an answer with no repository in it',
