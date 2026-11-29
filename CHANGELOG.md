@@ -13,6 +13,14 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- A repository can state its trust boundary, who its owners trust inside it, in
+  `.github/redline-trust.md`, and the review appends that text to the model's system prompt. It is
+  read from the tip of the default branch, never from the pull request's head or base branch; only
+  a regular file counts; a text past 8,000 characters is not given; and it is not text a finding
+  may quote. `local.mjs pack --repo owner/name` asks GitHub the same question through `gh` and
+  packs the answer.
+  What a boundary changes in a verdict is the prompt's rule. A repository without the file is
+  reviewed as before.
 - A fork pull request's `fleet/review` now follows Redline's verdict. It stayed at "Waiting on
   Redline" after Redline approved the head, and the merge waited on it until someone re-ran one of
   the pull request's checks. Two things kept the status job from running. GitHub files a fork

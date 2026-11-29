@@ -96,6 +96,27 @@ the last request and leaves the PR to a person, under the rule `round-cap`. A di
 artifact, is reused, and the run writes it to its own `verdict.json` so every finished run carries
 the verdict of its head.
 
+### The trust boundary
+
+A repository can state who its owners trust inside it, such as the accounts on a runner host or a
+job's own commands, in `.github/redline-trust.md`. The review asks GitHub for the entry at that
+path in the default branch's tip commit: the request names the repository and the path and no ref,
+so the pull request's head and base branch have no say. Only a regular file counts, by its git
+mode; a link there is not followed.
+
+The text is appended to the system prompt, each line quoted, under a heading and a sentence that
+say where it was read from. The message that carries the pull request never holds it, and nothing
+from the pull request is put in the system prompt, so a description that copies the heading is
+only a description. How a finding is weighed against the boundary is the prompt's rule; this
+script only delivers the text.
+
+No entry at the path, an entry that is not a regular file, and a binary file are no boundary. A
+text GitHub does not send whole, or one past 8,000 characters, is not given at all, and a read
+that fails gives none either: the log says so in each of those three cases, and the change is
+reviewed without a boundary. An error in GitHub's answer is a read that fails, unless it is the
+one that says the path is not there. The text is not added to what a finding may quote. A pull
+request that changes the file is reviewed under the one already on the default branch.
+
 ### A second lens
 
 A caller on a self-hosted runner can have every head the review approves read once more, in the
@@ -206,7 +227,7 @@ with no second artifact is skipped without a warning.
 The same review, of a local branch that has no PR head yet, so a round of findings costs a minute
 instead of a push, a CI run and a dispatch. `local.mjs pack` runs in the repository to review and
 writes a tar to stdout: the change as `review.mjs` reads a PR from GitHub (per-file patches, commits,
-the base commit's `.gitattributes`) and the head's tracked files. Both are what GitHub and the CI
+the base commit's `.gitattributes`, the trust boundary) and the head's tracked files. Both are what GitHub and the CI
 checkout hold, whatever the local config says: each patch is its own diff record of the committed
 text in git's default form, from the repository root, and each file is its committed bytes (no
 export, eol or filter attribute applied; a symlink is a file holding its target). With `--pr <n>`
@@ -217,6 +238,17 @@ review` runs on the runner host, where the env file and the prompt are, and call
 CI reads on: the env file's, with the pins of its `REDLINE_MODELS_FILE` laid over them, and it
 prints which. It posts nothing; it exits 0 on APPROVE, 1 on REQUEST_CHANGES and 2 when no review
 finished.
+
+The trust boundary in a pack is carried only for the repository `--repo owner/name` names. Neither
+the clone nor its origin is read for it; without `--repo`, `pack` carries none and says so. With
+it, `pack` asks github.com the review's own question through `gh api --hostname github.com
+graphql`, whatever host `gh` is set to, and reads the answer with the review's own function. So a
+pack carries what the review in CI would be given at that moment: the file on that repository's
+default branch on GitHub, whatever the clone, `--base` or the branch under review holds. `pack`
+says on stderr how long the packed text is. It also says why it packed none when `--repo` is
+missing or is not an owner/name, `gh` gave no answer, the answer held an error, or the text was
+not sent whole or was past the limit. The pull request, its reviews and the repository's
+visibility are read from github.com in the same way.
 
 ```sh
 node <ci checkout>/scripts/redline/local.mjs pack --pr 98 | ssh <runner host> /opt/askalf/redline-local.sh

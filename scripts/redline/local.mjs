@@ -8,7 +8,7 @@
 //
 //   pack    runs in the repository to review. It writes a tar to stdout: change.json (the PR as
 //           review.mjs reads it from GitHub: files with per-file patches, commits, the base's
-//           .gitattributes, and with --pr the PR's title, body, author and earlier reviews) and tree/ (the
+//           .gitattributes, the default branch's trust boundary, and with --pr the PR's title, body, author and earlier reviews) and tree/ (the
 //           head's files as committed, for the read tools). --earlier <file>, given once per
 //           file and oldest first, adds an earlier Redline verdict the author kept: a CI
 //           review's verdict.json, or the saved output of an earlier `review` here. A review
@@ -50,7 +50,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
-  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, withModelsFile, REVIEWER_LOGIN, lastJudged,
+  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, TRUST_PATH, TRUST_QUERY, trustVariables, trustFromAnswer, trustWithin, withModelsFile, REVIEWER_LOGIN, lastJudged,
 } from './review.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -63,6 +63,41 @@ export function git(cwd, args, { allowFail = false } = {}) {
     throw new Error(`git ${args[0]} failed: ${(r.stderr || r.error?.message || '').trim().slice(0, 300)}`);
   }
   return r.stdout;
+}
+
+/** `gh` with `args`, as spawnSync returns it. */
+function ghRun(args) {
+  return spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+}
+
+/**
+ * The trust boundary a pack carries, and the line that says so on stderr: { text, note }. It is
+ * carried only for the repository `--repo` names (`repo`; null without the flag), as owner/name.
+ * Neither the clone nor its origin is read for it: which repository's boundary a review is held
+ * to is said outright or not at all. github.com, where the gate asks, is asked the gate's
+ * question (TRUST_QUERY, through `gh api --hostname github.com graphql`, whatever host gh is set
+ * to) about that repository, and the answer is read by the gate's own trustFromAnswer. gh ends
+ * with a status other than 0 when the answer carries an error, the missing path among them, and
+ * still prints the answer, so the answer is read whatever the status. No `--repo`, one that is
+ * not owner/name, no answer, an error in it and a text past the limit all pack no boundary, and
+ * the note says which.
+ */
+export function packedTrust(repo, { run = ghRun } = {}) {
+  if (repo === null) return { text: '', note: 'no trust boundary is packed: --repo names no repository (origin is not read for it)' };
+  const named = String(repo);
+  if (!/^[\w.-]+\/[\w.-]+$/.test(named)) return { text: '', note: 'no trust boundary is packed: --repo is not an owner/name' };
+  const v = trustVariables(named);
+  const r = run(['api', '--hostname', 'github.com', 'graphql', '-f', `query=${TRUST_QUERY}`, '-f', `owner=${v.owner}`, '-f', `name=${v.name}`, '-f', `path=${v.path}`]);
+  const said = [];
+  try {
+    let answer;
+    try { answer = JSON.parse(String(r?.stdout ?? '')); } catch { throw new Error(`gh gave no answer for ${named} (is gh installed and signed in?)`); }
+    const text = trustFromAnswer(answer, named, (line) => said.push(line));
+    if (text) return { text, note: `trust boundary: ${text.length} characters from the default branch of ${named} on GitHub` };
+    return { text: '', note: said.length ? `no trust boundary is packed: ${said[0]}` : '' };
+  } catch (e) {
+    return { text: '', note: `no trust boundary is packed: ${e.message}` };
+  }
 }
 
 /** owner/name from a GitHub remote URL (https or ssh), or null. Pure. */
@@ -172,8 +207,13 @@ export function visibilityOf(repo) {
 }
 
 /** gh api, parsed; null when gh is missing or the call fails. */
-function ghApi(path) {
-  const r = spawnSync('gh', ['api', '--paginate', '--slurp', path], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+/**
+ * A REST read through gh, every page of it; null when gh fails or prints no JSON. It asks
+ * github.com whatever host gh is set to (GH_HOST), as packedTrust does, so a pack's pull request,
+ * reviews, visibility and trust boundary all come from the one host.
+ */
+export function ghApi(path, run = ghRun) {
+  const r = run(['api', '--hostname', 'github.com', '--paginate', '--slurp', path]);
   if (r.status !== 0) return null;
   try { const pages = JSON.parse(r.stdout); return pages.length === 1 && !Array.isArray(pages[0]) ? pages[0] : pages.flat(); } catch { return null; }
 }
@@ -247,6 +287,10 @@ export function buildChange(cwd, opts = {}) {
   // merge base only bounds the diff, and the tip may have changed .gitattributes since.
   const tip = git(cwd, ['rev-parse', `${ref}^{commit}`]).trim();
   const attributes = git(cwd, ['show', `${tip}:.gitattributes`], { allowFail: true }) ?? '';
+  // The trust boundary of the repository --repo names, from GitHub (fetchTrust; the command line
+  // passes packedTrust): null is passed without the flag, whatever origin names. Without a
+  // fetchTrust none is packed.
+  const trust = String(opts.fetchTrust?.(opts.repo || null)?.text ?? '');
   let pr = null;
   let reviews = [];
   // What kind of repository it is, for the brief's first line as the gate writes it (review.mjs
@@ -289,7 +333,7 @@ export function buildChange(cwd, opts = {}) {
     authorType: opts.body === undefined ? String(pr?.user?.type ?? '') : '',
     head: { ref: headRef, sha: head },
     base: { ref: ref.replace(/^origin\//, ''), sha: base },
-    files, commits, attributes, reviews, earlier: opts.earlier ?? [], since,
+    files, commits, attributes, trust, reviews, earlier: opts.earlier ?? [], since,
   };
 }
 
@@ -428,7 +472,7 @@ export async function reviewLocal(ctx, dir) {
   const judged = lastJudged(reviews, c.head.sha);
   const since = c.since && judged?.commit_id === c.since.head ? c.since : null;
   if (c.since && !since) ctx.log?.(`the pack's delta starts at ${c.since.head.slice(0, 7)}, which is not the head last judged, so the whole change is shown`);
-  const { review: r, verdict, notes } = await reviewChange(review, { pr, files: c.files, commits: c.commits, reviews, protectedSet, since });
+  const { review: r, verdict, notes } = await reviewChange(review, { pr, files: c.files, commits: c.commits, reviews, protectedSet, since, trust: trustWithin(c.trust, ctx.log) });
   return { verdict, body: renderBody(r, verdict, c.head.sha, notes), model: review.model };
 }
 
@@ -628,6 +672,7 @@ function changeFromArgs(args) {
   }
   const change = buildChange(cwd, {
     base: args.base, pr, repo: args.repo, title: args.title, fetchRepo: (r) => ghApi(`repos/${r}`),
+    fetchTrust: (repo) => { const packed = packedTrust(repo); if (packed.note) console.error(`redline local: ${packed.note}`); return packed; },
     body: args['body-file'] === undefined ? undefined : readFileSync(args['body-file'], 'utf8'),
     earlier: earlier.rows,
   });

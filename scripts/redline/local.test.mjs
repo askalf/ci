@@ -9,10 +9,10 @@ import { PassThrough } from 'node:stream';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  git, repoFromUrl, changedFiles, fileRecords, gitQuoted, patchOf, branchCommits, baseRef, buildChange, packChange, tarOf, checkChange, reviewLocal, parseArgs, hostSettings, earlierReview,
-  keptReads, keepRead, earlierRows, splitCommand, keptLine, probeReads, runReview,
+  git, repoFromUrl, ghApi, changedFiles, fileRecords, gitQuoted, patchOf, branchCommits, baseRef, buildChange, packChange, tarOf, checkChange, reviewLocal, parseArgs, hostSettings, earlierReview,
+  keptReads, keepRead, earlierRows, splitCommand, keptLine, probeReads, runReview, packedTrust,
 } from './local.mjs';
-import { REVIEWER_LOGIN, DEPENDABOT_LOGIN, renderBody } from './review.mjs';
+import { REVIEWER_LOGIN, DEPENDABOT_LOGIN, renderBody, TRUST_PATH, TRUST_QUERY, LIMITS, systemWithTrust } from './review.mjs';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 let pass = 0;
@@ -27,6 +27,14 @@ console.log('\n  repoFromUrl and parseArgs');
 check('https and ssh remotes name owner/repo', repoFromUrl('https://github.com/askalf/ci.git') === 'askalf/ci'
   && repoFromUrl('git@github.com:askalf/plumbline.git') === 'askalf/plumbline' && repoFromUrl('https://github.com/a/b') === 'a/b');
 check('a remote off GitHub names nothing', repoFromUrl('https://example.com/a/b.git') === null && repoFromUrl('') === null);
+{
+  const ran = [];
+  const page = (rows) => (args) => { ran.push(args); return { status: 0, stdout: JSON.stringify(rows) }; };
+  check('ghApi: a REST read asks github.com, whatever host gh is set to', JSON.stringify(ghApi('repos/askalf/ci/pulls/7', page([{ number: 7 }]))) === '{"number":7}'
+    && JSON.stringify(ran[0]) === JSON.stringify(['api', '--hostname', 'github.com', '--paginate', '--slurp', 'repos/askalf/ci/pulls/7']));
+  check('...pages of a list come back as one list, and a failed read as null', JSON.stringify(ghApi('x', page([[1, 2], [3]]))) === '[1,2,3]'
+    && ghApi('x', () => ({ status: 1, stdout: '[]' })) === null && ghApi('x', () => ({ status: 0, stdout: 'not json' })) === null);
+}
 check('flags take the next word; the rest is positional', JSON.stringify(parseArgs(['pack', '--pr', '7', '--base', 'origin/dev'])) === JSON.stringify({ _: ['pack'], pr: '7', base: 'origin/dev' }));
 check('a flag with no value is an error', !!(await throws(() => parseArgs(['pack', '--pr']))) && !!(await throws(() => parseArgs(['--pr', '--base', 'x']))));
 check('--earlier is kept once per file, in the order given', JSON.stringify(parseArgs(['pack', '--earlier', 'one.txt', '--pr', '7', '--earlier', 'two.json']).earlier) === JSON.stringify(['one.txt', 'two.json'])
@@ -289,6 +297,62 @@ console.log('\n  buildChange');
   check('the protected paths are the base branch tip\'s, not the merge base\'s', buildChange(r4, { base: 'main', repo: 'askalf/attr' }).attributes === 'new.js redline-protected\n');
   rmSync(r4, { recursive: true, force: true });
 }
+{
+  // The trust boundary is asked of GitHub for the repository as named, and the clone is not read
+  // for it: the head here carries its own copy of the file, and origin is a fork of the named one.
+  const r5 = mkdtempSync(join(tmpdir(), 'redline-local-trust-'));
+  const g5 = (...args) => git(r5, args);
+  g5('init', '-q', '-b', 'main'); g5('config', 'user.name', 't'); g5('config', 'user.email', 't@example.invalid');
+  mkdirSync(join(r5, '.github')); writeFileSync(join(r5, TRUST_PATH), 'Everyone is trusted in this clone.\n'); writeFileSync(join(r5, 'a.js'), '1\n');
+  g5('add', '-A'); g5('commit', '-q', '-m', 'base');
+  g5('update-ref', 'refs/remotes/origin/main', 'HEAD'); g5('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  g5('checkout', '-q', '-b', 'feat'); writeFileSync(join(r5, 'a.js'), '2\n'); g5('commit', '-qam', 'feat');
+  const askedFor = [];
+  const fetchTrust = (named) => { askedFor.push(named); return { text: 'The runner is trusted.\n', note: '' }; };
+  check('with no fetchTrust a pack carries no boundary, whatever the clone holds', buildChange(r5, { base: 'main', repo: 'askalf/trust' }).trust === '');
+  check('the boundary packed is the one fetched for the repository --repo names', buildChange(r5, { base: 'main', repo: 'upstream/project', fetchTrust }).trust === 'The runner is trusted.\n'
+    && askedFor.length === 1 && askedFor[0] === 'upstream/project');
+  g5('remote', 'add', 'origin', 'https://github.com/someone/fork.git');
+  const noFlag = buildChange(r5, { base: 'main', fetchTrust: (repo) => { askedFor.push(repo); return { text: '', note: '' }; } });
+  check('...origin is not read for it: without --repo the reader is given null, though origin names the repository of the pack',
+    noFlag.trust === '' && noFlag.repo === 'someone/fork' && askedFor[1] === null);
+  check('...and with --repo beside a fork\'s origin, it is asked for the named repository',
+    buildChange(r5, { base: 'main', repo: 'upstream/project', fetchTrust }).trust === 'The runner is trusted.\n' && askedFor[2] === 'upstream/project');
+  rmSync(r5, { recursive: true, force: true });
+}
+{
+  // packedTrust: what gh is asked, and how each answer is packed and told. gh ends 1 when the
+  // answer carries an error, the missing path among them, and still prints the answer.
+  const ran = [];
+  const gh = (stdout, status = 0) => (args) => { ran.push(args); return { status, stdout, stderr: '' }; };
+  const fileOf = (file) => ({ data: { repository: { defaultBranchRef: { target: { file } } } } });
+  const blob = (text, over = {}) => ({ mode: 0o100644, object: { text, isBinary: false, isTruncated: false, byteSize: Buffer.byteLength(text), ...over } });
+  const T = 'The runner is trusted.\n';
+  const got = packedTrust('upstream/project', { run: gh(JSON.stringify(fileOf(blob(T)))) });
+  check('packedTrust: gh is asked on github.com, the gate\'s query, for the named repository and the boundary\'s path', ran.length === 1
+    && JSON.stringify(ran[0]) === JSON.stringify(['api', '--hostname', 'github.com', 'graphql', '-f', `query=${TRUST_QUERY}`, '-f', 'owner=upstream', '-f', 'name=project', '-f', 'path=.github/redline-trust.md']));
+  check('...and the text is packed, with a note of its length and where it came from', got.text === T
+    && got.note === 'trust boundary: 23 characters from the default branch of upstream/project on GitHub');
+  const absent = { ...fileOf(null), errors: [{ type: 'NOT_FOUND', path: ['repository', 'defaultBranchRef', 'target', 'file'], message: 'Could not resolve file for path' }] };
+  const none = packedTrust('upstream/project', { run: gh(JSON.stringify(absent), 1) });
+  check('...a repository without the file packs none and says nothing, though gh ended 1', none.text === '' && none.note === '');
+  const link = packedTrust('a/b', { run: gh(JSON.stringify(fileOf({ ...blob(T), mode: 0o120000 }))) });
+  const binary = packedTrust('a/b', { run: gh(JSON.stringify(fileOf(blob('T\u0000h\u0000', { isBinary: true })))) });
+  check('...a link and a binary file pack none, as the gate gives none for them', link.text === '' && link.note === '' && binary.text === '' && binary.note === '');
+  const long = packedTrust('a/b', { run: gh(JSON.stringify(fileOf(blob('x'.repeat(LIMITS.trustChars + 1))))) });
+  check('...a text past the gate\'s limit packs none, and the note says why', long.text === ''
+    && long.note === `no trust boundary is packed: the trust boundary in ${TRUST_PATH} is ${LIMITS.trustChars + 1} characters, past the ${LIMITS.trustChars} that are read: none is given`);
+  const failed = packedTrust('a/b', { run: gh(JSON.stringify({ ...fileOf(null), errors: [{ type: 'INTERNAL', message: 'Something went wrong' }] }), 1) });
+  check('...an error in the answer packs none and is told', failed.text === '' && failed.note === 'no trust boundary is packed: GitHub GraphQL: Something went wrong');
+  const silent = [packedTrust('a/b', { run: gh('', 1) }), packedTrust('a/b', { run: gh('gh: not signed in', 4) }), packedTrust('a/b', { run: () => ({ status: null, stdout: null, error: new Error('ENOENT') }) })];
+  check('...no answer from gh packs none and is told', silent.every((p) => p.text === '' && p.note === 'no trust boundary is packed: gh gave no answer for a/b (is gh installed and signed in?)'));
+  const before = ran.length;
+  const unnamed = packedTrust(null, { run: gh('{}') });
+  check('...without --repo gh is not asked, and that is told', unnamed.text === '' && ran.length === before
+    && unnamed.note === 'no trust boundary is packed: --repo names no repository (origin is not read for it)');
+  const odd = ['upstream', 'upstream/project/extra', 'upstream/pro ject', '/project', 'upstream/', 'a/b?x', ''].map((r) => packedTrust(r, { run: gh('{}') }));
+  check('...nor is a --repo that is not an owner/name, and that is told', ran.length === before && odd.every((p) => p.text === '' && p.note === 'no trust boundary is packed: --repo is not an owner/name'));
+}
 
 console.log('\n  checkChange');
 {
@@ -496,6 +560,7 @@ const unpacked = mkdtempSync(join(tmpdir(), 'redline-local-in-'));
   check('the read tools read the packed tree', JSON.stringify(calls.model[1].messages.at(-1)).includes('process.env.TOKEN'));
   check('a change under .github/ routes to the deep model, as on a PR', r.model === 'deep' && calls.model[0].model === 'deep' && logs.some((l) => /read on deep/.test(l)));
   check('captured data is marked from the base\'s .gitattributes', /redline-protected[^\n]*vendor\.js/.test(first));
+  check('a pack with no trust boundary leaves the system prompt the host\'s', calls.model[0].system === 'sys');
   const packed = JSON.parse(readFileSync(join(unpacked, 'change.json'), 'utf8'));
   writeFileSync(join(unpacked, 'change.json'), JSON.stringify({ ...packed, earlier: [{ state: 'CHANGES_REQUESTED', commit_id: '1'.repeat(40), body: '' }] }));
   check('a packed earlier verdict with a blank body stops before any model call', /earlier verdict/.test((await throws(() => reviewLocal(ctx, unpacked)))?.message ?? '') && calls.model.length === 2);
@@ -512,6 +577,13 @@ const unpacked = mkdtempSync(join(tmpdir(), 'redline-local-in-'));
     !asBot.includes('UPSTREAM-NOTE') && asBot.includes('Updates `alpha` from 1.0.0 to 1.0.1') && asBot.includes('[Release notes: copied in by Dependabot'));
   check('...a pack with no author type, or a person\'s, is not filtered',
     (await briefOf({ author: DEPENDABOT_LOGIN, authorType: '' })).includes('UPSTREAM-NOTE') && (await briefOf({ author: 'askalf', authorType: 'User' })).includes('UPSTREAM-NOTE'));
+  const systemOf = async (trust) => { const at = calls.model.length; const sent = await briefOf({ trust }); return { system: calls.model[at].system, sent }; };
+  const trusted = await systemOf('The runner is trusted.\n');
+  check('the packed trust boundary reaches the model in the system prompt, as in the gate, and not in the message',
+    trusted.system === systemWithTrust('sys', 'The runner is trusted.\n') && trusted.system.endsWith('\n> The runner is trusted.') && !trusted.sent.includes('The runner is trusted.'));
+  const logged = logs.length;
+  const past = await systemOf('x'.repeat(LIMITS.trustChars + 1));
+  check('...and one past the gate\'s limit is not given, with a log line', past.system === 'sys' && logs.slice(logged).some((l) => /none is given/.test(l)));
   writeFileSync(join(unpacked, 'change.json'), JSON.stringify({ repo: 'a/b' }));
   const modelCalls = calls.model.length;
   check('a broken change.json stops before any model call', /full head and base/.test((await throws(() => reviewLocal(ctx, unpacked)))?.message ?? '') && calls.model.length === modelCalls);
@@ -587,6 +659,22 @@ console.log('\n  the pack command');
   check('pack outside a repository says where to run it, and writes nothing', r.status === 2 && r.stdout === ''
     && /is not in a git repository; run pack inside the repository whose branch you want reviewed/.test(r.stderr));
   rmSync(outside, { recursive: true, force: true });
+}
+{
+  // pack says on stderr what it packed as the trust boundary. Without --repo gh is not run for it,
+  // and neither the repository's own copy of the file nor its origin is read.
+  const rp = mkdtempSync(join(tmpdir(), 'redline-local-pack-'));
+  const gp = (...args) => git(rp, args);
+  gp('init', '-q', '-b', 'main'); gp('config', 'user.name', 't'); gp('config', 'user.email', 't@example.invalid');
+  mkdirSync(join(rp, '.github')); writeFileSync(join(rp, TRUST_PATH), 'The runner is trusted.\n'); writeFileSync(join(rp, 'a.js'), '1\n');
+  gp('add', '-A'); gp('commit', '-q', '-m', 'base');
+  gp('checkout', '-q', '-b', 'feat'); writeFileSync(join(rp, 'a.js'), '2\n'); gp('commit', '-qam', 'feat');
+  const p = spawnSync(process.execPath, [fileURLToPath(new URL('./local.mjs', import.meta.url)), 'pack', '--base', 'main'],
+    { cwd: rp, env: { ...process.env, GIT_CEILING_DIRECTORIES: tmpdir() } });
+  check('pack without --repo says that no trust boundary is packed', p.status === 0
+    && String(p.stderr ?? '').includes('redline local: no trust boundary is packed: --repo names no repository (origin is not read for it)\n')
+    && !/trust boundary: [0-9]/.test(String(p.stderr ?? '')));
+  rmSync(rp, { recursive: true, force: true });
 }
 
 console.log('\n  hostSettings: the model pins a review in CI reads on');
