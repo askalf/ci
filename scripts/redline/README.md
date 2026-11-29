@@ -113,8 +113,9 @@ script only delivers the text.
 No entry at the path, an entry that is not a regular file, and a binary file are no boundary. A
 text GitHub does not send whole, or one past 8,000 characters, is not given at all, and a read
 that fails gives none either: the log says so in each of those three cases, and the change is
-reviewed without a boundary. The text is not added to what a finding may quote. A pull request
-that changes the file is reviewed under the one already on the default branch.
+reviewed without a boundary. An error in GitHub's answer is a read that fails, unless it is the
+one that says the path is not there. The text is not added to what a finding may quote. A pull
+request that changes the file is reviewed under the one already on the default branch.
 
 ### A second lens
 
@@ -238,11 +239,13 @@ CI reads on: the env file's, with the pins of its `REDLINE_MODELS_FILE` laid ove
 prints which. It posts nothing; it exits 0 on APPROVE, 1 on REQUEST_CHANGES and 2 when no review
 finished.
 
-The trust boundary in a pack is `.github/redline-trust.md` at the tip of origin's default branch
-as the clone records it (the branch `refs/remotes/origin/HEAD` points at), whatever `--base` names,
-read by the gate's rule: a regular file, no link followed. A clone that has not fetched packs the
-boundary it last saw. One with no `origin/HEAD` packs none and says so on stderr (`git remote
-set-head origin --auto` records it).
+The trust boundary in a pack is not read from the clone. `pack` asks GitHub the review's own
+question through `gh api graphql`, about the repository `--repo` or origin names, and reads the
+answer with the review's own function. So a pack carries what the review in CI would be given at
+that moment: the file on that repository's default branch on GitHub, whatever the clone, `--base`
+or the branch under review holds. `pack` says on stderr how long the packed text is. It also says
+why it packed none when `gh` gave no answer, the answer held an error, the text was not sent whole
+or was past the limit, or nothing names the repository.
 
 ```sh
 node <ci checkout>/scripts/redline/local.mjs pack --pr 98 | ssh <runner host> /opt/askalf/redline-local.sh

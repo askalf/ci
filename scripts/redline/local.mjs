@@ -50,7 +50,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
-  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, TRUST_PATH, trustWithin, withModelsFile, REVIEWER_LOGIN, lastJudged,
+  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, TRUST_PATH, TRUST_QUERY, trustVariables, trustFromAnswer, trustWithin, withModelsFile, REVIEWER_LOGIN, lastJudged,
 } from './review.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -65,32 +65,35 @@ export function git(cwd, args, { allowFail = false } = {}) {
   return r.stdout;
 }
 
-/**
- * The remote-tracking ref of origin's default branch as this clone records it: what
- * refs/remotes/origin/HEAD points at, in full, or '' when the clone has no such record or it
- * points outside refs/remotes/origin/. Nothing is guessed: a branch that is merely there is not
- * taken for the default one.
- */
-export function defaultBranchRef(cwd) {
-  const ref = git(cwd, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], { allowFail: true })?.trim() ?? '';
-  return ref.startsWith('refs/remotes/origin/') ? ref : '';
+/** `gh` with `args`, as spawnSync returns it. */
+function ghRun(args) {
+  return spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 }
 
 /**
- * The repository's trust boundary as this clone holds it: TRUST_PATH at the tip of origin's default
- * branch (defaultBranchRef), whatever --base names, as the gate reads the default branch whatever a
- * pull request's base is. '' when the clone does not record that branch, or when its tip has no
- * regular file at the path: the entry's git mode decides, as in the gate, so a link is not
- * followed.
+ * The trust boundary a pack carries for the repository named `named` (null when nothing names
+ * one), and the line that says so on stderr: { text, note }. The clone is not read for it. The
+ * boundary is the one the gate would be given: GitHub is asked the gate's question (TRUST_QUERY,
+ * through `gh api graphql`) about that repository, and the answer is read by the gate's own
+ * trustFromAnswer. gh ends with a status other than 0 when the answer carries an error, the
+ * missing path among them, and still prints the answer, so the answer is read whatever the
+ * status. No answer, an error in it, a text past the limit and a repository nothing names all
+ * pack no boundary, and the note says which.
  */
-export function defaultTrust(cwd) {
-  const ref = defaultBranchRef(cwd);
-  if (!ref) return '';
-  const tip = git(cwd, ['rev-parse', '-q', '--verify', `${ref}^{commit}`], { allowFail: true })?.trim();
-  if (!tip) return '';
-  const entry = git(cwd, ['ls-tree', '--full-tree', tip, '--', TRUST_PATH], { allowFail: true }) ?? '';
-  if (!/^100(?:644|755) blob /.test(entry)) return '';
-  return git(cwd, ['show', `${tip}:${TRUST_PATH}`], { allowFail: true }) ?? '';
+export function packedTrust(named, { run = ghRun } = {}) {
+  if (named === null) return { text: '', note: 'no trust boundary is packed: neither --repo nor origin names the repository' };
+  const v = trustVariables(named);
+  const r = run(['api', 'graphql', '-f', `query=${TRUST_QUERY}`, '-f', `owner=${v.owner}`, '-f', `name=${v.name}`, '-f', `path=${v.path}`]);
+  const said = [];
+  try {
+    let answer;
+    try { answer = JSON.parse(String(r?.stdout ?? '')); } catch { throw new Error(`gh gave no answer for ${named} (is gh installed and signed in?)`); }
+    const text = trustFromAnswer(answer, named, (line) => said.push(line));
+    if (text) return { text, note: `trust boundary: ${text.length} characters from the default branch of ${named} on GitHub` };
+    return { text: '', note: said.length ? `no trust boundary is packed: ${said[0]}` : '' };
+  } catch (e) {
+    return { text: '', note: `no trust boundary is packed: ${e.message}` };
+  }
 }
 
 /** owner/name from a GitHub remote URL (https or ssh), or null. Pure. */
@@ -275,6 +278,9 @@ export function buildChange(cwd, opts = {}) {
   // merge base only bounds the diff, and the tip may have changed .gitattributes since.
   const tip = git(cwd, ['rev-parse', `${ref}^{commit}`]).trim();
   const attributes = git(cwd, ['show', `${tip}:.gitattributes`], { allowFail: true }) ?? '';
+  // The trust boundary of the repository as named, from GitHub and not from this clone (fetchTrust;
+  // the command line passes packedTrust). Without a fetchTrust none is packed.
+  const trust = String(opts.fetchTrust?.(named)?.text ?? '');
   let pr = null;
   let reviews = [];
   // What kind of repository it is, for the brief's first line as the gate writes it (review.mjs
@@ -317,7 +323,7 @@ export function buildChange(cwd, opts = {}) {
     authorType: opts.body === undefined ? String(pr?.user?.type ?? '') : '',
     head: { ref: headRef, sha: head },
     base: { ref: ref.replace(/^origin\//, ''), sha: base },
-    files, commits, attributes, trust: defaultTrust(cwd), reviews, earlier: opts.earlier ?? [], since,
+    files, commits, attributes, trust, reviews, earlier: opts.earlier ?? [], since,
   };
 }
 
@@ -656,13 +662,11 @@ function changeFromArgs(args) {
   }
   const change = buildChange(cwd, {
     base: args.base, pr, repo: args.repo, title: args.title, fetchRepo: (r) => ghApi(`repos/${r}`),
+    fetchTrust: (named) => { const packed = packedTrust(named); if (packed.note) console.error(`redline local: ${packed.note}`); return packed; },
     body: args['body-file'] === undefined ? undefined : readFileSync(args['body-file'], 'utf8'),
     earlier: earlier.rows,
   });
   console.error(`redline local: ${change.files.length} file(s), ${change.commits.length} commit(s), ${change.base.ref}@${change.base.sha.slice(0, 7)}..${change.head.sha.slice(0, 7)}${change.number ? `, as ${change.repo}#${change.number}` : ''}`);
-  const trustRef = defaultBranchRef(cwd);
-  if (!trustRef) console.error('redline local: no trust boundary is packed: this clone does not record origin\'s default branch (git remote set-head origin --auto records it)');
-  else if (change.trust) console.error(`redline local: trust boundary: ${change.trust.length} characters from ${trustRef}`);
   if (earlier.kept) console.error(`redline local: ${earlier.kept} read(s) kept in ${args.reads} are passed as earlier verdicts, oldest first`);
   // Said too when the directory holds none, so that a mistyped --reads does not look like a first read.
   else if (args.reads !== undefined) console.error(`redline local: no read is kept in ${args.reads}, so none is passed`);

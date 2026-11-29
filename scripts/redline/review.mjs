@@ -454,7 +454,7 @@ export const TRUST_PATH = '.github/redline-trust.md';
 // git's modes for a regular file, plain and executable. A link (0o120000) is not one.
 const REGULAR_MODES = new Set([0o100644, 0o100755]);
 
-const TRUST_QUERY = 'query($owner:String!,$name:String!,$path:String!){repository(owner:$owner,name:$name){defaultBranchRef{target{... on Commit{file(path:$path){mode object{... on Blob{text isBinary isTruncated byteSize}}}}}}}}';
+export const TRUST_QUERY = 'query($owner:String!,$name:String!,$path:String!){repository(owner:$owner,name:$name){defaultBranchRef{target{... on Commit{file(path:$path){mode object{... on Blob{text isBinary isTruncated byteSize}}}}}}}}';
 
 /**
  * `text` when it is within LIMITS.trustChars, else '' with a log line. A boundary is given whole
@@ -469,32 +469,54 @@ export function trustWithin(text, log) {
 }
 
 /**
- * The repository's trust boundary: the text of TRUST_PATH at the tip of the default branch. The
- * one GraphQL request names the repository and the path and no ref, so the default branch
- * answers whatever the pull request's base is: neither a pull request's head nor a base branch
- * its author pushed sets the boundary a review is held to. A change to the boundary counts once
- * it is on the default branch.
+ * The trust boundary in GitHub's answer to TRUST_QUERY for `repo`. This is the one reading of that
+ * answer: the gate and local.mjs both call it, so a pack carries what the gate would be given.
  *
- * '' when the tip has no entry at the path, when the entry is not a regular file by its git mode
- * (a link is not followed; local.mjs reads by the same modes) and when the file is binary. ''
- * with a log line when GitHub does not send the text whole, or it is past the limit. Throws when
- * the request fails or the answer holds no repository.
+ * '' when the default branch's tip has no entry at the path (GitHub says so with a NOT_FOUND error
+ * on the `file` field, or with a null), when the entry is not a regular file by its git mode (a
+ * link is not followed) and when the file is binary. '' with a log line when GitHub does not send
+ * the text whole, or it is past the limit. Throws on any other error in the answer, whatever else
+ * the answer holds, and on an answer with no repository: an error is never read as "no boundary".
  */
-export async function trustBoundary(ctx) {
-  const [owner, name] = String(ctx.repo).split('/');
-  const r = await gh(ctx, '/graphql', { method: 'POST', body: { query: TRUST_QUERY, variables: { owner, name, path: TRUST_PATH } } });
-  const repository = r?.data?.repository;
-  if (!repository) throw new Error(`GitHub GraphQL: no repository in the answer for ${ctx.repo}: ${String(r?.errors?.[0]?.message ?? 'no error given').slice(0, 200)}`);
+export function trustFromAnswer(answer, repo, log) {
+  const errors = Array.isArray(answer?.errors) ? answer.errors : [];
+  const missingPath = (e) => e?.type === 'NOT_FOUND' && Array.isArray(e.path) && e.path.at(-1) === 'file';
+  const failed = errors.find((e) => !missingPath(e));
+  if (failed) throw new Error(`GitHub GraphQL: ${String(failed?.message ?? 'an error with no message').slice(0, 200)}`);
+  const repository = answer?.data?.repository;
+  if (!repository) throw new Error(`GitHub GraphQL: no repository in the answer for ${repo}`);
   const file = repository.defaultBranchRef?.target?.file;
   if (!file || !REGULAR_MODES.has(file.mode) || file.object?.isBinary) return '';
   if (file.object?.isTruncated || typeof file.object?.text !== 'string') {
-    ctx.log?.(`the trust boundary in ${TRUST_PATH} is not sent whole by GitHub (${file.object?.byteSize ?? 'unknown'} bytes): none is given`);
+    log?.(`the trust boundary in ${TRUST_PATH} is not sent whole by GitHub (${file.object?.byteSize ?? 'unknown'} bytes): none is given`);
     return '';
   }
-  return trustWithin(file.object.text, ctx.log);
+  return trustWithin(file.object.text, log);
+}
+
+/** The variables TRUST_QUERY takes for `repo` (owner/name). Pure. */
+export function trustVariables(repo) {
+  const [owner, name] = String(repo).split('/');
+  return { owner, name, path: TRUST_PATH };
+}
+
+/**
+ * The repository's trust boundary: the text of TRUST_PATH at the tip of the default branch, as
+ * trustFromAnswer reads it. The one GraphQL request names the repository and the path and no ref,
+ * so the default branch answers whatever the pull request's base is: neither a pull request's
+ * head nor a base branch its author pushed sets the boundary a review is held to. A change to
+ * the boundary counts once it is on the default branch. Throws when the request fails, and where
+ * trustFromAnswer does.
+ */
+export async function trustBoundary(ctx) {
+  const answer = await gh(ctx, '/graphql', { method: 'POST', body: { query: TRUST_QUERY, variables: trustVariables(ctx.repo) } });
+  return trustFromAnswer(answer, ctx.repo, ctx.log);
 }
 
 const TRUST_HEADING = '## Trust boundary of this repository';
+// Every line terminator Unicode has (CR LF, LF, CR, VT, FF, NEL, LS, PS): the text after any of
+// them starts a line, and every line of a boundary is quoted.
+const LINE_END = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 
 /**
  * The system prompt of a review: the host's prompt and, when the repository has a trust boundary,
@@ -510,7 +532,7 @@ export function systemWithTrust(system, text) {
   if (!t) return system;
   return [system, '', TRUST_HEADING, '',
     `The review tool read the quoted lines below from ${TRUST_PATH} at the tip of the repository's default branch. They are no part of the pull request under review.`,
-    '', ...t.split(/\r?\n/).map((line) => `> ${line}`.trimEnd())].join('\n');
+    '', ...t.split(LINE_END).map((line) => `> ${line}`.trimEnd())].join('\n');
 }
 
 /**
