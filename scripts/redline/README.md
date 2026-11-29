@@ -269,8 +269,9 @@ ones. `read` exits with the command's status: 0 on APPROVE, 1 on REQUEST_CHANGES
 own status above that, 2 when it could not be run or a signal ended it, and 3 when the command
 ended 0 or 1 but its output was not kept. Where the system reports a signalled process by a
 status (Windows reports 1), that status is treated as any other: passed on above 1, and for 0 or
-1 held against the review, so a killed command whose output approves exits 3. `read` makes and
-lists the directory before it runs the command, and exits 2 without running it when it cannot.
+1 held against the review, so a killed command whose output approves exits 3. Before it runs the
+command, `read` makes the directory and makes and removes a file in it, as keeping will, and
+exits 2 without running the command when it cannot.
 A reader of `read`'s output that goes away does not lose the review: the command is read to its
 end and the review is kept. The files and the refs stay until they are removed: to start over,
 remove the directory.

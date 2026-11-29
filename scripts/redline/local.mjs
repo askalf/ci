@@ -472,6 +472,20 @@ export function keptReads(dir) {
 const KEEP_IO = { open: openSync, write: writeFileSync, close: closeSync, link: linkSync, remove: rmSync };
 
 /**
+ * Whether a read can be kept in `dir`, found out the way keepRead will keep one: the directory is
+ * made, and a file is made in it with `wx` and removed again. Throws what stopped it. `read` calls
+ * this before it runs the command, so a directory that is there and cannot be written costs no
+ * review. `io` replaces the file calls (the tests pass their own).
+ */
+export function probeReads(dir, io = {}) {
+  const fs = { ...KEEP_IO, ...io };
+  mkdirSync(dir, { recursive: true });
+  const probe = join(dir, `.keeping-${process.pid}-${randomBytes(6).toString('hex')}`);
+  fs.close(fs.open(probe, 'wx'));
+  fs.remove(probe, { force: true });
+}
+
+/**
  * Keep one review in `dir`, the directory the caller names with --reads. `bytes` is what a review
  * printed (a Buffer, or a string) or a verdict.json. It has to read as one review (earlierReview:
  * anything else throws and nothing is written); with `head`, as a review of that commit; with
@@ -555,15 +569,16 @@ export function runReview(command, tar, { stdout = process.stdout } = {}) {
     const child = spawn(command[0], command.slice(1), { stdio: ['pipe', 'pipe', 'inherit'] });
     const chunks = [];
     let passing = true;
-    stdout.on('error', () => { passing = false; });
-    child.on('error', (e) => done({ status: null, out: Buffer.alloc(0), error: e.message }));
+    const gone = () => { passing = false; };
+    stdout.on('error', gone);
+    child.on('error', (e) => { stdout.off('error', gone); done({ status: null, out: Buffer.alloc(0), error: e.message }); });
     child.stdout.on('data', (d) => {
       chunks.push(d);
       if (passing) { try { stdout.write(d); } catch { passing = false; } }
     });
     // A command that ends before it has read the whole pack closes the pipe; its status says what happened.
     child.stdin.on('error', () => {});
-    child.on('close', (status) => done({ status, out: Buffer.concat(chunks), error: null }));
+    child.on('close', (status) => { stdout.off('error', gone); done({ status, out: Buffer.concat(chunks), error: null }); });
     child.stdin.end(tar);
   });
 }
@@ -650,8 +665,8 @@ async function main() {
       process.exit(2);
     }
     const cwd = process.cwd();
-    // Before the review is paid for: the directory has to be one this call can make and list.
-    try { mkdirSync(args.reads, { recursive: true }); readdirSync(args.reads); } catch (e) {
+    // Before the review is paid for: a file has to be makeable in the directory, as keeping will make one.
+    try { probeReads(args.reads); } catch (e) {
       console.error(`redline local: a read cannot be kept in ${args.reads} (${e?.code ?? e?.message}), so the command is not run`);
       process.exit(2);
     }

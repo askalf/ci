@@ -2,14 +2,15 @@
 // A throwaway git repository stands in for the workstation's branch; the model is stubbed through
 // ctx.fetch, so nothing leaves the machine.
 
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, linkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, linkSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   git, repoFromUrl, changedFiles, fileRecords, gitQuoted, patchOf, branchCommits, baseRef, buildChange, packChange, tarOf, checkChange, reviewLocal, parseArgs, hostSettings, earlierReview,
-  keptReads, keepRead, earlierRows, splitCommand, keptLine,
+  keptReads, keepRead, earlierRows, splitCommand, keptLine, probeReads, runReview,
 } from './local.mjs';
 import { REVIEWER_LOGIN, DEPENDABOT_LOGIN, renderBody } from './review.mjs';
 
@@ -830,6 +831,31 @@ console.log('\n  reads kept between reviews');
   check('read: a reader of its output that goes away does not lose the review: it is kept, and read exits with the command\'s status',
     gone.status === 0 && bytesOf(join(dir, '0008.txt')).equals(Buffer.concat([Buffer.from('starting\n'), late])) && refOf(H6) === H6
     && /redline local: kept as .*0008\.txt; 7 read\(s\) are kept there\n/.test(gone.stderr));
+  // probeReads: what read asks of the directory before it runs the command.
+  const denied = () => { throw Object.assign(new Error('permission denied'), { code: 'EACCES' }); };
+  const probeDir = join(kd, 'probe');
+  check('probeReads makes the directory and leaves nothing in it; it throws when a file cannot be made there, and when the name is a file',
+    (await said(() => probeReads(probeDir))) === '' && existsSync(probeDir) && readdirSync(probeDir).length === 0
+    && /permission denied/.test(await said(() => probeReads(probeDir, { open: denied }))) && readdirSync(probeDir).length === 0
+    && (await said(() => probeReads(join(kd, 'says.txt')))) !== '');
+  // A directory that is there, can be listed and cannot be written. Permission bits say that only for a user who
+  // is not root, on a system that has them; elsewhere the check above is the one that stands for it.
+  const bits = process.platform !== 'win32' && process.getuid?.() !== 0;
+  const shut = join(kd, 'shut');
+  mkdirSync(shut);
+  if (bits) chmodSync(shut, 0o555);
+  rmSync(join(kd, 'got.tar'), { force: true });
+  const noWrite = bits ? run('read', '--base', 'main', '--reads', shut, '--', process.execPath, stub, join(kd, 'got.tar'), join(kd, 'says.txt'), '0') : null;
+  if (bits) chmodSync(shut, 0o755);
+  check('read: a directory that is there and cannot be written is found before the command is run (where permission bits hold; else not run)',
+    !bits || (noWrite.status === 2 && /a read cannot be kept in .*shut \(EACCES\), so the command is not run/.test(err(noWrite)) && !existsSync(join(kd, 'got.tar'))));
+  // runReview leaves no listener on the stream it passes the output to.
+  const sink = new PassThrough();
+  sink.resume();
+  const ranOnce = await runReview([process.execPath, '-e', "process.stdin.resume(); process.stdin.on('end', () => console.log('done'))"], Buffer.from('x'), { stdout: sink });
+  const ranNone = await runReview(['redline-no-such-command-for-this-test'], Buffer.from('x'), { stdout: sink });
+  check('runReview takes its listener off the stream when the command has ended, or could not be started',
+    ranOnce.status === 0 && ranOnce.out.toString() === 'done\n' && ranNone.status === null && sink.listenerCount('error') === 0);
   // A name that is a file, not a directory: read finds out before it runs the command, and pack says the reads cannot be listed.
   rmSync(join(kd, 'got.tar'), { force: true });
   const blocked = join(kd, 'says.txt');   // a file, where a directory is asked for
