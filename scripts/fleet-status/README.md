@@ -45,6 +45,15 @@ default branch and waits for nobody, so the lanes follow Redline's review as soo
 Neither run says which PR it was for, and there are few fork PRs open at a time, so the script
 reads them all; a PR whose lanes are already right gets no post.
 
+A run over several PRs posts per head, not per PR. A commit status sits on the commit, so two
+open PRs at one head (the same branch tip pushed to two forks) show the same statuses, while
+Redline's reviews belong to each PR. Per lane the least favourable result stands, failure before
+pending before success, so no PR at that head shows a green lane that is not its own and the order
+GitHub lists them in decides nothing. A PR that cannot be read, or whose head takes no status,
+does not stop the others: the run posts the rest, names the ones it could not report and fails.
+A head listed for a PR that could not be read gets no post from the PRs beside it. A run for one
+PR computes that PR alone, as before.
+
 ## A caller
 
 ```yaml

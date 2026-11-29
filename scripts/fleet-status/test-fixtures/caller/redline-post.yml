@@ -1,0 +1,17 @@
+# Posts a finished review's verdict. It runs on workflow_run, on the default branch, so no approval
+# of an outside contributor's workflows holds it; fleet-status.yml lists it, and a fork PR's review
+# lane moves when it finishes.
+name: Redline post
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo post

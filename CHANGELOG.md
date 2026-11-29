@@ -24,9 +24,13 @@ names the commit's date and the pull request it came from.
   and computes every open fork PR. A caller's `if:` lets in the two runs that arrive that way: a
   `pull_request_review` run that lists no pull request, and a listed workflow that itself runs on
   `workflow_run`, which is how a caller lists its `Redline post` so the lanes move when the
-  verdict is posted, with no approval in between. The caller in `scripts/fleet-status/test-fixtures`
-  has the new `if:`. A caller moves to it after its pin reaches this change: the script it pins
-  today stops with a usage error on such a run.
+  verdict is posted, with no approval in between. A run over several pull requests posts per
+  head: two open at one commit share its statuses, so the least favourable lane stands and the
+  order they are listed in decides nothing. One that cannot be read or posted to no longer stops
+  the rest; the run names it and fails. The caller in `scripts/fleet-status/test-fixtures` lists
+  `Redline post` and has the new `if:`, and its tests run that `if:` against both event shapes.
+  A caller moves to it after its pin reaches this change: the script it pins today stops with a
+  usage error on such a run.
 - The fix and build lanes can reach the run account through a host command, `FIX_RUN_VIA` in the
   env file, on a runner whose sandbox rules `sudo` out (no new privileges, no setuid). The command
   runs one command as the runner's run account the way `sudo -n -u <account> --` does, with
