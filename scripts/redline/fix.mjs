@@ -127,11 +127,11 @@ export const HIGH_AFTER_ROUNDS = 2;
 /**
  * The effort one fix round runs at. A round is counted from the reviewer's change requests on the
  * pull request (priorRounds), not from fix runs: one with fewer than HIGH_AFTER_ROUNDS earlier
- * change requests runs at FIX_EFFORT, and one after that many or more runs at `high`, or at
- * FIX_EFFORT when that is higher. An earlier change request does not prove that a fix ran for it,
- * or at what level; the author may have answered two by hand, and then the first fix run is
- * already at `high`. Unset or not a level: undefined, and the request carries no effort field,
- * exactly as before.
+ * change requests runs at FIX_EFFORT, and one after that many or more runs at FIX_EFFORT or at
+ * `high`, whichever is higher. An earlier change request does not prove that a fix ran for it, or
+ * at what level; the author may have answered two by hand, and then that floor of `high` already
+ * applies to the first fix run. Unset or not a level: undefined, and the request carries no effort
+ * field, on any round.
  */
 export function fixEffort(setting, rounds) {
   const s = String(setting ?? '').trim().toLowerCase();
