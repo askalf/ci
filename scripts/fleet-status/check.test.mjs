@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkCaller, condOf, evalExpr, evalIf, homeOf, jobsOf, misfits, onlyStep, Other, uncomment, UNKNOWN, workflowRunList, yamlGaps } from './check.mjs';
+import { checkCaller, condOf, triggersOf, evalExpr, evalIf, homeOf, jobsOf, misfits, onlyStep, Other, uncomment, UNKNOWN, workflowRunList, yamlGaps } from './check.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -340,7 +340,7 @@ const cases = [
   ['a self-test with a push trigger', { 'fleet-status-self-test.yml': (y) => y.replace('on:\n', 'on:\n  push:\n') }, /self-test runs on pull_request, and a dispatch, alone/],
   ['a self-test with a write token', { 'fleet-status-self-test.yml': (y) => y.replace('      contents: read\n', '      contents: write\n') }, /self-test token reads contents alone/],
   ['a self-test without the check action', { 'fleet-status-self-test.yml': (y) => y.replace(/\n      - uses: askalf\/ci\/actions\/fleet-status-check@.*/, '') }, /self-test runs askalf\/ci\/actions\/fleet-status-check/],
-  ['a backfill that runs on a schedule too', { 'fleet-status-backfill.yml': (y) => y.replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  schedule:\n    - cron: \'0 * * * *\'\n') }, /backfill runs on a dispatch alone/],
+  ['a backfill with a second schedule', { 'fleet-status-backfill.yml': (y) => y.replace("    - cron: '23,53 * * * *'\n", "    - cron: '23,53 * * * *'\n    - cron: '0 3 * * *'\n") }, /backfill runs on a schedule, at least hourly/],
   ['a backfill without all-open', { 'fleet-status-backfill.yml': (y) => y.replace("all-open: 'true'", "all-open: 'false'") }, /over every open PR/],
   ['a relay that misses submitted reviews', { 'fleet-review-relay.yml': (y) => y.replace('[submitted, edited, dismissed]', '[edited, dismissed]') }, /relay fires on every review submitted, edited or dismissed/],
   ['a relay with a branch filter', { 'fleet-review-relay.yml': (y) => y.replace('    types: [submitted, edited, dismissed]\n', '    types: [submitted, edited, dismissed]\n    branches: [main]\n') }, /relay fires on every review submitted, edited or dismissed/],
@@ -362,6 +362,11 @@ const cases = [
   ['no former head', { [STATUS]: (y) => y.replace(/\n {10}former-head: .*/, '') }, /exactly pr, head-repo, head-branch, per-commit, former-head/],
   ['lanes per commit not asked for', { [STATUS]: (y) => y.replace("          per-commit: 'true'\n", '') }, /exactly pr, head-repo, head-branch, per-commit, former-head/],
   ['a backfill that computes each PR alone beside a per-commit status job', { 'fleet-status-backfill.yml': (y) => y.replace("          per-commit: 'true'\n", '') }, /backfill's one step is the pinned action with all-open and per-commit/],
+  ['a per-commit caller with no backfill at all', { 'fleet-status-backfill.yml': null }, /the backfill, fleet-status-backfill.yml, is here/],
+  ['a reconciliation that runs once a day', { 'fleet-status-backfill.yml': (y) => y.replace("'23,53 * * * *'", "'23 4 * * *'") }, /backfill runs on a schedule, at least hourly/],
+  ['a reconciliation on weekdays alone', { 'fleet-status-backfill.yml': (y) => y.replace("'23,53 * * * *'", "'23 * * * 1-5'") }, /backfill runs on a schedule, at least hourly/],
+  ['a backfill that also runs on pushes', { 'fleet-status-backfill.yml': (y) => y.replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  push:\n') }, /backfill runs on a schedule, at least hourly/],
+  ['a backfill left on an older pin than the status job', { 'fleet-status-backfill.yml': (y) => y.replace(/fleet-status@[0-9a-f]{40}/, 'fleet-status@2222222222222222222222222222222222222222') }, /backfill and the status job pin the action at the same commit/],
   ['a backfill with lanes per commit turned off', { 'fleet-status-backfill.yml': (y) => y.replace("per-commit: 'true'", "per-commit: 'false'") }, /backfill computes lanes per commit, as the status job does/],
   ['lanes per commit turned off', { [STATUS]: (y) => y.replace("per-commit: 'true'", "per-commit: 'false'") }, /computes lanes per commit/],
   ['a fork PR opening not heard', { [STATUS]: (y) => y.replace('    types: [opened, reopened, closed, synchronize]\n', '    types: [closed, synchronize]\n') }, /runs on exactly the events its lanes read/],
@@ -385,7 +390,7 @@ const toMains = (y) => toEarlier(y).replace(
   "(github.event.workflow_run.head_repository.full_name != github.repository ||\n          github.event.workflow_run.pull_requests[0] != null)) ||\n        (contains(fromJSON('[\"pull_request_review\",\"workflow_run\"]'), github.event.workflow_run.event) &&\n         github.event.workflow_run.pull_requests[0] == null)))",
   "github.event.workflow_run.head_repository.full_name == github.repository &&\n         github.event.workflow_run.pull_requests[0] != null) ||\n        (contains(fromJSON('[\"pull_request\",\"pull_request_target\",\"pull_request_review\"]'), github.event.workflow_run.event) &&\n         github.event.workflow_run.head_repository.full_name != github.repository)))");
 const BACKFILL = 'fleet-status-backfill.yml';
-const backfillAlone = (y) => y.replace("          per-commit: 'true'\n", '');
+const backfillAlone = (y) => y.replace("          per-commit: 'true'\n", '').replace("  schedule:\n    - cron: '23,53 * * * *'\n", '');
 for (const [what, edit] of [['with the if: that lets the new runs in', toEarlier], ['with the if: main\'s callers hold', toMains]]) {
   const names = caught({ [STATUS]: edit, [BACKFILL]: backfillAlone });
   check(`a caller on the earlier triggers, ${what}, passes`, names.length === 0, names.join('\n'));
@@ -395,8 +400,41 @@ for (const [what, edit] of [['with the if: that lets the new runs in', toEarlier
   check('the two earlier callers differ, and neither is the fixture', toMains(y) !== toEarlier(y) && toEarlier(y) !== y && /head_repository\.full_name != github\.repository\)\)\)/.test(toMains(y)));
 }
 check('a caller on the earlier triggers is not held to the verdict post', caught({ [STATUS]: toEarlier, [BACKFILL]: backfillAlone, 'redline-post.yml': null }).length === 0);
-check('a caller on the earlier triggers may not backfill per commit: its status job computes each PR alone',
-  caught({ [STATUS]: toEarlier }).join() === 'the backfill\'s one step is the pinned action with all-open alone, and no other key');
+check('a caller on the earlier triggers may not backfill per commit or on a schedule: its status job computes each PR alone',
+  caught({ [STATUS]: toEarlier }).join() === 'the backfill runs on a dispatch alone,the backfill\'s one step is the pinned action with all-open alone, and no other key');
+check('a per-commit backfill on a dispatch alone still passes, until every caller\'s pin carries the schedule rule',
+  caught({ [BACKFILL]: (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n", '') }).length === 0);
+check('a schedule added below the dispatch passes: the order of the two triggers changes nothing',
+  caught({ [BACKFILL]: (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n  workflow_dispatch:\n", "  workflow_dispatch:\n  schedule:\n    - cron: '23,53 * * * *'\n") }).length === 0);
+check('a schedule nested under workflow_dispatch declares no scheduled event, and is caught',
+  caught({ [BACKFILL]: (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n  workflow_dispatch:\n", "  workflow_dispatch:\n    schedule:\n      - cron: '23,53 * * * *'\n") })
+    .some((n) => /backfill runs on a schedule, at least hourly/.test(n)));
+check('the same cron in double quotes passes',
+  caught({ [BACKFILL]: (y) => y.replace("'23,53 * * * *'", '"23,53 * * * *"') }).length === 0);
+check('a cron under a key that is not schedule is caught',
+  caught({ [BACKFILL]: (y) => y.replace('  schedule:\n', '  push:\n') }).some((n) => /backfill runs on a schedule, at least hourly/.test(n)));
+// The same triggers written another way are the same workflow: the check reads structure.
+const wide = (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n  workflow_dispatch:\n", "    schedule:\n        - cron: '23,53 * * * *'\n    workflow_dispatch:\n");
+const flush = (y) => y.replace("    - cron: '23,53 * * * *'\n", "  - cron: '23,53 * * * *'\n");
+check('the triggers indented four spaces under on: pass', caught({ [BACKFILL]: wide }).length === 0);
+check('a cron value aligned with more than one space after the key passes',
+  caught({ [BACKFILL]: (y) => y.replace("- cron: '23,53 * * * *'", "- cron:   '23,53 * * * *'") }).length === 0);
+check('a cron list written flush with schedule: passes', caught({ [BACKFILL]: flush }).length === 0);
+check('a dispatch alone, indented four spaces, passes for a caller on the earlier triggers and for a per-commit one',
+  caught({ [STATUS]: toEarlier, [BACKFILL]: (y) => backfillAlone(y).replace('  workflow_dispatch:\n', '    workflow_dispatch:\n') }).length === 0
+  && caught({ [BACKFILL]: (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n  workflow_dispatch:\n", '    workflow_dispatch:\n') }).length === 0);
+check('two crons flush with schedule: are still two schedules, and caught',
+  caught({ [BACKFILL]: (y) => flush(y).replace("  - cron: '23,53 * * * *'\n", "  - cron: '23,53 * * * *'\n  - cron: '0 3 * * *'\n") }).some((n) => /backfill runs on a schedule, at least hourly/.test(n)));
+check('triggersOf reads keys at the block\'s own indentation and their lines, and no inline or flow form',
+  JSON.stringify(triggersOf("on:\n    workflow_dispatch:\n    schedule:\n    - cron: 'x'\njobs:\n")) === '{"workflow_dispatch":[],"schedule":["- cron: \'x\'"]}'
+  && triggersOf('on: workflow_dispatch\njobs:\n') === null && triggersOf('on:\n  workflow_dispatch: {}\njobs:\n') === null
+  && triggersOf('on:\n  push:\n  push:\njobs:\n') === null && JSON.stringify(triggersOf('on:\n  constructor:\njobs:\n')) === '{"constructor":[]}');
+check('a trigger named __proto__ is a trigger like any other, and a backfill that has one is caught',
+  Object.keys(triggersOf('on:\n  __proto__:\n  workflow_dispatch:\njobs:\n')).join() === '__proto__,workflow_dispatch'
+  && caught({ [BACKFILL]: (y) => y.replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  __proto__:\n') }).some((n) => /backfill runs on a schedule, at least hourly/.test(n))
+  && caught({ [STATUS]: toEarlier, [BACKFILL]: (y) => backfillAlone(y).replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  __proto__:\n') }).some((n) => /backfill runs on a dispatch alone/.test(n)));
+check('a caller on the earlier triggers needs no backfill', caught({ [STATUS]: toEarlier, [BACKFILL]: null }).length === 0);
+check('an hourly reconciliation at one minute passes', caught({ [BACKFILL]: (y) => y.replace("'23,53 * * * *'", "'7 * * * *'") }).length === 0);
 check('a caller on the earlier triggers may not ask for lanes per commit: it does not hear a fork PR open or any PR close',
   caught({ [BACKFILL]: backfillAlone, [STATUS]: (y) => toEarlier(y).replace('          head-branch:', "          per-commit: 'true'\n          head-branch:") }).some((n) => /exactly pr, head-repo, head-branch, and no other key/.test(n)));
 check('a caller on the earlier triggers may not pass a former head',

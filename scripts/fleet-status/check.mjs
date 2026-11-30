@@ -12,8 +12,10 @@
 //     no checkout, no run step. That is what lets a fork's events run it with a write token.
 //   - The self-test runs on pull_request (and a dispatch) alone, and runs fleet-status-check: on
 //     every PR that changes a workflow, or on every PR where it is a required check.
-//   - The backfill, where there is one, is a dispatch that runs actions/fleet-status over every open
-//     PR, reporting the way the status job does (per commit, or each PR on its own).
+//   - The backfill, where there is one, runs actions/fleet-status with all-open, reporting the
+//     way the status job does. Each PR on its own, it is a dispatch over the open same-repo PRs.
+//     Per commit, it is over every open PR, at the status job's pin, on a schedule as well: the
+//     reconciliation for an event GitHub held or never delivered.
 //   - Every runs-on, read per job in each form YAML allows (expression, flow list, block list,
 //     bare label, labels: mapping), names only GitHub's labels, self-hosted, or this repository's
 //     own (<repo>-exec, <repo>-build). The own-code expression sends a fork's PR, a Dependabot PR
@@ -537,6 +539,39 @@ export const SELF_TEST_TRIGGERS = [
  */
 export const SELF_TEST_TRIGGERS_EVERY_PR = SELF_TEST_TRIGGERS.slice(0, 3);
 
+/**
+ * A workflow's `on:` block as { trigger: [the lines under it, trimmed] }, read by structure: the
+ * triggers are the keys at the indentation of the block's first line, whatever that width is, and
+ * a trigger's lines are the deeper ones after it, or list items written flush with it, which YAML
+ * reads as its value. Null when the block is not a mapping of bare `key:` lines (an inline or flow
+ * form, a key with a value on its line, a line shallower than the first, a key twice).
+ */
+export function triggersOf(y) {
+  if (!/^on:[ \t]*(#.*)?$/m.test(y)) return null;
+  const lines = onBlock(y).split('\n').slice(1).map((l) => l.trimEnd()).filter((l) => l.trim() !== '');
+  if (!lines.length) return null;
+  const width = (l) => /^ */.exec(l)[0].length;
+  const top = width(lines[0]);
+  // No prototype: a trigger may be named anything, `__proto__` included, and is a key like any other.
+  const out = Object.create(null);
+  let key = null;
+  for (const l of lines) {
+    const w = width(l);
+    const text = l.trim();
+    if (w < top) return null;
+    if (w === top && !text.startsWith('- ')) {
+      const k = /^([\w-]+):$/.exec(text)?.[1];
+      if (!k || Object.hasOwn(out, k)) return null;
+      key = k;
+      out[k] = [];
+    } else {
+      if (key === null) return null;
+      out[key].push(text);
+    }
+  }
+  return out;
+}
+
 /** The grants the status and backfill jobs hold, exactly: what the action reads, and statuses. */
 export const STATUS_PERMISSIONS = ['contents: read', 'pull-requests: read', 'issues: read', 'checks: read', 'statuses: write'];
 
@@ -822,11 +857,40 @@ export function checkCaller(dir, opts = {}) {
 
   // The backfill, where there is one.
   const backfill = beside.find((w) => w.f === 'fleet-status-backfill.yml');
+  // Per commit there has to be one: it is the reconciliation, and a caller without it has nothing
+  // to put a head right after an event that never arrived. Each PR on its own, it stays optional.
+  if (!earlier) check('the backfill, fleet-status-backfill.yml, is here: a per-commit caller reconciles with it', Boolean(backfill));
   if (backfill) {
     const bstep = stepWith(backfill.y, STATUS_ACTION) ?? '';
     check('the backfill\'s token reads what the action reads and writes statuses, and nothing more',
       jobPermissions(backfill.y).join() === STATUS_PERMISSIONS.join());
-    check('the backfill runs on a dispatch alone', /^\s+workflow_dispatch:/m.test(onBlock(backfill.y)) && onBlock(backfill.y).replace(/\s+/g, ' ').trim() === 'workflow_dispatch:');
+    // Where the lanes are per commit, the backfill is also the reconciliation: GitHub does not
+    // deliver every event (it can hold or drop a pull_request_target run), and a PR that arrived
+    // at a head or left one unheard leaves the PRs there a status that is no longer theirs. A
+    // scheduled run over every open PR is what attempts the repair, so the schedule asks for one
+    // at least hourly: a list of minutes, every hour of every day. The two triggers may come in
+    // either order. A per-commit backfill on a dispatch alone still passes, for the caller that
+    // moved before this rule and whose pin has to reach it before it can add the schedule; that
+    // allowance goes with EARLIER_TRIGGERS.
+    // The block is read as structure, not as columns (triggersOf): a schedule written under
+    // workflow_dispatch declares no scheduled event and is not taken for one, while any
+    // indentation width, a cron list written flush with its key, and either quote are the same
+    // workflow to GitHub and to this check.
+    const btriggers = triggersOf(backfill.y);
+    const dispatchAlone = btriggers !== null && Object.keys(btriggers).join() === 'workflow_dispatch' && btriggers.workflow_dispatch.length === 0;
+    const scheduled = btriggers !== null && Object.keys(btriggers).sort().join() === 'schedule,workflow_dispatch'
+      && btriggers.workflow_dispatch.length === 0 && btriggers.schedule.length === 1;
+    const cronOf = scheduled ? /^- cron:[ \t]+(?:'([^']*)'|"([^"\\]*)")$/.exec(btriggers.schedule[0]) : null;
+    const expr = cronOf ? cronOf[1] ?? cronOf[2] : null;
+    if (earlier) {
+      check('the backfill runs on a dispatch alone', dispatchAlone);
+    } else {
+      check('the backfill runs on a schedule, at least hourly, and on a dispatch, or on a dispatch alone, and on nothing else',
+        dispatchAlone || (expr !== null && /^[0-5]?[0-9](?:,[0-5]?[0-9])* \* \* \* \*$/.test(expr)));
+      // One writer on an older pin would ignore per-commit and compute each PR alone.
+      check('the backfill and the status job pin the action at the same commit',
+        usesOf(backfill.y).length === 1 && usesOf(backfill.y)[0] === usesOf(own)[0]);
+    }
     check(`the backfill runs ${STATUS_ACTION} over every open PR, and nothing else`,
       usesOf(backfill.y).length === 1 && /^ {10}all-open: (?:'true'|"true"|true)$/m.test(bstep) && !/^\s+(?:- )?run:/im.test(backfill.y));
     check('the backfill is one job with only runs-on, timeout-minutes, permissions and steps',

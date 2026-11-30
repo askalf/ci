@@ -28,7 +28,8 @@
 // The third is the workflow_run path for a run in this repository that names no pull request: a
 // fork PR's review relay, whose run GitHub files under this repository and the fork's branch name,
 // and the verdict post, which runs on the default branch. Neither says which PR it was for, so
-// every open fork PR is chosen. The fourth is the backfill: every open same-repo PR, every page.
+// every open fork PR is chosen. The fourth is the backfill: every open same-repo PR, every page,
+// and with PER_COMMIT every open PR, a fork's included.
 //
 // A status sits on a commit, not on a PR. With PER_COMMIT=true the run reports commits: the PRs it
 // was run for choose the heads, and each head's lanes come from every open PR at it (sharedLanes).
@@ -169,6 +170,20 @@ export function prsFromHead(pulls, headRepo, headBranch) {
 }
 
 /**
+ * `items` starting somewhere else each turn, wrapping round. The reconciliation stops when it
+ * nears the request allowance, and keeps nothing from one run to the next, so the start moves by
+ * the golden ratio of the list each turn: successive starts spread evenly, and a head past where
+ * one run stopped is early in a run soon after, however many heads a run gets through.
+ * @param {string[]} items in a fixed order
+ * @param {number} turn a number that grows by one each run
+ */
+export function rotated(items, turn) {
+  if (items.length < 2) return [...items];
+  const start = Math.floor(((turn * 0.6180339887498949) % 1) * items.length);
+  return [...items.slice(start), ...items.slice(0, start)];
+}
+
+/**
  * The open PRs in `pulls` whose head is not in `repo`: the fork PRs. A deleted fork leaves
  * head.repo null, and that is still not this repository.
  * @param {Array<{number:number, state?:string, head?:{repo?:{full_name?:string}|null}}>} pulls
@@ -262,11 +277,63 @@ export function laneStatuses(facts) {
 }
 
 // CLI
+/**
+ * The token's hourly request allowance, as far as this run knows it: every answer from GitHub
+ * carries the limit and what is left, and each request sent takes one off before its answer is
+ * in, so requests made together are all counted. `held` is set for the reconciliation alone.
+ */
+const quota = { limit: null, remaining: null, held: false };
+/**
+ * The share of the hourly allowance a reconciliation leaves alone. A repository's workflow token
+ * has one allowance for everything that runs in the hour (1,000 requests, as GitHub documents it),
+ * and the status jobs that answer events draw on it too: a sweep that spent it would stop them.
+ */
+export const QUOTA_RESERVE = 0.4;
+/**
+ * The reconciliation has reached the reserve: not a failed read, and nothing more is sent.
+ * `failed` holds what did fail among the requests sent with the one that was stopped: a stop is
+ * reported beside a failure, never in place of one.
+ */
+export class BudgetStop extends Error {
+  /** @param {string} message @param {unknown[]} [failed] */
+  constructor(message, failed = []) { super(message); this.failed = failed; }
+}
+
+/**
+ * The values of a batch of reads sent together, once every one of them has an answer. With none
+ * stopped at the reserve, a failure among them is thrown: the one, or an AggregateError of them
+ * all when there are several, so none is dropped. With one stopped, the stop is thrown carrying
+ * the failures: a stop cut the batch short, and a request of it that GitHub refused is still a
+ * failure of this run.
+ * @param {PromiseSettledResult<unknown>[]} settled
+ * @param {(i: number) => boolean} [fatal] which reads fail the batch when they fail; all by default
+ */
+export function batch(settled, fatal = () => true) {
+  const stop = settled.find((r) => r.status === 'rejected' && r.reason instanceof BudgetStop)?.reason;
+  const failed = settled.filter((r, i) => r.status === 'rejected' && !(r.reason instanceof BudgetStop) && fatal(i)).map((r) => r.reason);
+  if (stop) throw new BudgetStop(stop.message, [...stop.failed, ...failed]);
+  if (failed.length === 1) throw failed[0];
+  if (failed.length) throw new AggregateError(failed, failed.map((e) => (e instanceof Error ? e.message : String(e))).join('; '));
+  return settled;
+}
+
+/** Each failure in what a read threw: the errors of an AggregateError, or the one error. */
+const eachFailure = (err) => (err instanceof AggregateError ? err.errors : [err]);
+
 async function gh(path, token, init = {}) {
+  // Held to the reserve on every request of the run: a list, a page, a read or a post, on any pass.
+  if (quota.held && quota.limit !== null && quota.remaining <= quota.limit * QUOTA_RESERVE) throw new BudgetStop(`${init.method ?? 'GET'} ${path}: not sent, the request reserve is reached`);
+  if (quota.remaining !== null) quota.remaining--;
   const res = await fetch(`https://api.github.com${path}`, {
     ...init,
     headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', ...(init.headers ?? {}) },
   });
+  // An answer can arrive after a later request was sent, so the lower of the two counts stands.
+  const [limit, remaining] = ['x-ratelimit-limit', 'x-ratelimit-remaining'].map((h) => res.headers?.get?.(h));
+  if (/^\d+$/.test(limit ?? '') && /^\d+$/.test(remaining ?? '')) {
+    quota.remaining = quota.remaining === null || quota.limit !== Number(limit) ? Number(remaining) : Math.min(quota.remaining, Number(remaining));
+    quota.limit = Number(limit);
+  }
   if (!res.ok) throw new Error(`${init.method ?? 'GET'} ${path}: HTTP ${res.status} ${await res.text()}`);
   return res;
 }
@@ -312,26 +379,53 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
    * Null when the PR is closed. The reads go in two parallel rounds, one per thing they need: the
    * PR number, then the PR's base branch and head. A status job's time is mostly these round trips.
    */
+  // What a base branch requires is the same for every PR on it, so a pass per commit reads it once
+  // per base. It is read again on the next pass, which is there to see what changed since this
+  // one. A run that computes each PR on its own reads it with the PR.
+  let baseReads = new Map();
+  const readBase = (base) => {
+    const read = () => Promise.allSettled([
+      gh(`/repos/${repo}/rules/branches/${base}?per_page=100`, token).then((r) => r.json()),
+      gh(`/repos/${repo}/branches/${base}`, token).then((r) => r.json()),
+    ]);
+    if (!perCommit) return read();
+    if (!baseReads.has(base)) baseReads.set(base, read());
+    return baseReads.get(base);
+  };
+
   async function readFacts(pr) {
-    const [p, files, reviews, comments] = await Promise.all([
+    // Settled, then judged together (batch): a stop at the reserve on one of these must not come
+    // back before a failure of another that was already sent.
+    const [p, files, reviews, comments] = batch(await Promise.allSettled([
       gh(`/repos/${repo}/pulls/${pr}`, token).then((r) => r.json()),
       ghAll(`/repos/${repo}/pulls/${pr}/files`, token),
       ghAll(`/repos/${repo}/pulls/${pr}/reviews`, token),
       ghAll(`/repos/${repo}/issues/${pr}/comments`, token),
-    ]);
+    ])).map((r) => r.value);
     if (p.state !== 'open') { console.log(`#${pr} is ${p.state}; nothing to report`); return null; }
     // Settled, not all: a failed read is judged where it is used, and never cuts the others short.
     // The check runs are read before it is known whether any check is required; a fleet branch
     // requires its own lanes, so they are nearly always needed, and waiting for the rules first
     // would add a round trip.
     const base = encodeURIComponent(p.base.ref);
-    const [rulesRead, branchRead, statusesRead, runsRead] = await Promise.allSettled([
-      gh(`/repos/${repo}/rules/branches/${base}?per_page=100`, token).then((r) => r.json()),
-      gh(`/repos/${repo}/branches/${base}`, token).then((r) => r.json()),
+    const baseRead = readBase(base);
+    const [statusesRead, runsRead] = await Promise.allSettled([
       ghAll(`/repos/${repo}/commits/${p.head.sha}/statuses`, token),
       collectPages(async (n) =>
         (await (await gh(`/repos/${repo}/commits/${p.head.sha}/check-runs?per_page=100&page=${n}`, token)).json()).check_runs ?? []),
     ]);
+    const [rulesRead, branchRead] = await baseRead;
+    // A read the reserve stopped is not a read that failed: it must not be taken for rules or
+    // checks that could not be read, which would compute lanes from part of the facts. Of these
+    // four only the statuses failing fails a head that is posted to (the others read as pending),
+    // so with a stop among them that is the failure the stop carries. With no stop nothing is
+    // thrown here: each failed read is judged where it is used, below and by the caller.
+    if ([rulesRead, branchRead, statusesRead, runsRead].some((r) => r.status === 'rejected' && r.reason instanceof BudgetStop)) {
+      // The status list is a head's, and this PR may no longer be at the head it was listed at:
+      // the failure says which head it read, for the caller to count it or not.
+      if (statusesRead.status === 'rejected' && statusesRead.reason instanceof Error) statusesRead.reason.head = p.head.sha;
+      batch([rulesRead, branchRead, statusesRead, runsRead], (i) => i === 2 && !dryRun);
+    }
     // Unreadable rules or checks count as pending, as the dispatcher waits on them; neither can
     // turn fleet/verify green. A branch requires checks two ways, and both count: rulesets, and
     // classic branch protection, whose enforced contexts the branch itself lists. A protected
@@ -390,13 +484,15 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   const openPulls = async () => (await ghAll(`/repos/${repo}/pulls?state=open`, token))
     .filter((p) => (p.state ?? 'open') === 'open' && p.head?.sha).sort((a, b) => a.number - b.number);
   // A fork head's workflow_run event lists no pull requests, so they are found by the head branch.
-  // The backfill keeps the same-repo PRs: a fork's lanes follow its own events, and a run in this
-  // repository that names no PR is one of them, so it keeps the fork PRs.
+  // The backfill of a caller that computes each PR on its own keeps the same-repo PRs: a fork's
+  // lanes follow its own events, and a run in this repository that names no PR is one of them, so
+  // it keeps the fork PRs. Per commit the backfill is the reconciliation: every open PR, so every
+  // head any of them is at is computed again, whatever event for it was never heard.
   const named = !allOpen && !fromFork && !everyFork;
-  const nothing = () => console.log(allOpen ? 'no open same-repo PR; nothing to report'
+  const nothing = () => console.log(allOpen ? `no open ${perCommit ? '' : 'same-repo '}PR; nothing to report`
     : everyFork ? 'no open fork PR; nothing to report' : `no open PR from ${headRepo}:${headBranch}; nothing to report`);
   const said = (err) => (err instanceof Error ? err.message : String(err));
-  const chosen = (pulls) => (allOpen ? prsFromHead(pulls, repo)
+  const chosen = (pulls) => (allOpen ? (perCommit ? pulls.map((p) => p.number) : prsFromHead(pulls, repo))
     : fromFork ? prsFromHead(pulls, headRepo, headBranch)
       : everyFork ? forkPrs(pulls, repo)
         : [Number(prArg)]);
@@ -405,6 +501,9 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   // there the last PR computed stands at a shared head, and no PR's lane waits on another PR's
   // event that the caller would never hear. A run over several PRs keeps going past one it cannot
   // read or post to; a run for one named PR rejects on its first error, and reads no list.
+  // The allowance is this run's to learn: nothing is kept from an earlier call of main in the same
+  // process, whichever way this one reports.
+  Object.assign(quota, { limit: null, remaining: null, held: allOpen && perCommit });
   if (!perCommit) {
     const prs = named ? [Number(prArg)] : chosen(await openPulls());
     if (!prs.length) nothing();
@@ -455,12 +554,26 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   //
   // One head that cannot be read or posted to does not stop the others.
   const errors = [];
+  // A number that grows by one each run: the workflow's run number, or the half hour it is.
+  const turn = /^\d+$/.test(env.RUN_NUMBER ?? '') ? Number(env.RUN_NUMBER) : Math.floor(Date.now() / 1800000);
+  let stopped = null;
   const where = new Map();
   const shown = new Set();
   let ours = [];
   let heads = new Set(formerHead && !/^0+$/.test(formerHead) ? [formerHead] : []);
   for (let pass = 1; pass <= 3; pass++) {
-    let pulls = await openPulls();
+    let pulls;
+    try { pulls = await openPulls(); } catch (err) {
+      // A list is held to the reserve like any other request, its later pages included. Without
+      // the whole list there is no telling which PRs are at a head, so no head of this pass is
+      // done, and on the first pass not even how many there are.
+      if (err instanceof BudgetStop) { stopped = { pass, list: true }; break; }
+      // A list that cannot be read on the first pass leaves nothing to report, and rejects. On a
+      // correction pass it is one more failure of a run that may already have some to report.
+      if (pass === 1) throw err;
+      errors.push({ members: [], err });
+      break;
+    }
     if (pass === 1) {
       ours = chosen(pulls);
       if (!named && !ours.length) nothing();
@@ -492,13 +605,34 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
       }
     }
     const next = new Set();
-    for (const head of heads) {
+    // The reconciliation is the one run sized by how many PRs are open, so it is the one held to
+    // the request allowance (`held`, in gh): once the unspent allowance is down to QUOTA_RESERVE
+    // of the hour's, no request of the run is sent, on any pass. The balance is learned from the
+    // first answer, so the first request, a page of the list, is always sent. A stop is not a
+    // failure: the head being read gets no post, the heads after it are left for a later run, and
+    // each run starts further round the heads (rotated), so those come early in a run soon after.
+    // A read or post that failed before the stop still fails the run.
+    const order = allOpen && pass === 1 ? rotated([...heads].sort(), turn) : [...heads];
+    let done = 0;
+    for (const head of order) {
+      if (stopped) break;
+      done++;
       const members = at.get(head) ?? [];
       if (!members.length) continue;
+      // Everything that failed for this head, a read or a post, whichever way the head ends: read
+      // whole and posted, read whole and not posted, cut short by the reserve, or thrown out of.
+      // Each is reported, and none is lost to a stop that comes after it.
+      const failures = [];
       try {
         // In turn, so a pass reads one PR's two rounds at a time.
         const reads = [];
-        for (const n of members) reads.push(await readFacts(n));
+        for (const n of members) {
+          const read = await readFacts(n);
+          // A status list that could not be read fails a head that is posted to. It counts for
+          // this head only while the PR is at it: one that has moved was read at its new head.
+          if (read && !dryRun && read.facts.head === head && read.statuses.status === 'rejected') failures.push(read.statuses.reason);
+          reads.push(read);
+        }
         // A PR that closed or moved since the list is no longer at this head; the head is computed
         // from the PRs still there, and again on the next pass.
         const here = reads.filter((r) => r && r.facts.head === head);
@@ -511,29 +645,55 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
           for (const s of want) console.log(`${s.context.padEnd(18)} ${s.state.padEnd(8)} ${s.description}`);
         }
         if (dryRun) continue;
+        // What the head shows could not be read for one of its PRs: nothing is posted there.
+        if (failures.length) { next.delete(head); continue; }
         const { statuses, url } = here[0];
-        if (statuses.status === 'rejected') throw statuses.reason;
         const todo = statusesToPost(want, latestByContext(statuses.value));
         if (!todo.length) continue;
         if (pass > 1) console.log(`pass ${pass}: correcting ${todo.map((s) => s.context).join(', ')}`);
-        // One context each, so the order of the posts does not matter.
-        await Promise.all(todo.map((s) => gh(`/repos/${repo}/statuses/${head}`, token, {
+        // A head's lanes are sent together or not at all: short of the reserve by fewer requests
+        // than there are lanes to post, none is sent. That is a check before sending, not a
+        // transaction: each lane is its own request, and GitHub can take one and refuse another.
+        if (quota.held && quota.limit !== null && quota.remaining - todo.length < quota.limit * QUOTA_RESERVE) {
+          throw new BudgetStop(`${todo.length} posts for ${short(head)}: not sent, the request reserve is too near`);
+        }
+        // One context each, so the order of the posts does not matter. Settled, so that each
+        // refusal is kept, not the first alone.
+        const sent = await Promise.allSettled(todo.map((s) => gh(`/repos/${repo}/statuses/${head}`, token, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ ...s, target_url: targetUrl || url }),
         })));
-        next.add(head);
+        const refused = sent.filter((r) => r.status === 'rejected').map((r) => r.reason);
+        failures.push(...refused.filter((e) => !(e instanceof BudgetStop)));
+        const cut = refused.find((e) => e instanceof BudgetStop);
+        if (cut) throw cut;
+        if (!refused.length) next.add(head);
       } catch (err) {
         next.delete(head);
-        errors.push({ members, err });
+        // A stop is not a failure, and carries what failed among the requests sent with it.
+        if (err instanceof BudgetStop) {
+          stopped = { pass, left: order.length - done + 1, of: order.length };
+          // A status list read for a PR that has left this head is that other head's failure.
+          failures.push(...err.failed.filter((f) => f?.head === undefined || f.head === head));
+        } else failures.push(...eachFailure(err));
+      } finally {
+        for (const failure of failures) errors.push({ members, err: failure });
       }
     }
-    if (dryRun || !next.size) break;
+    if (stopped || dryRun || !next.size) break;
     heads = next;
+    baseReads = new Map();
+  }
+  if (stopped) {
+    const undone = stopped.list ? `the open PRs could not be listed whole, so no head of pass ${stopped.pass} is done`
+      : `${stopped.left} of the ${stopped.of} heads of pass ${stopped.pass} cut short or not started`;
+    console.log(`::notice::stopped at the request reserve, ${quota.remaining} of ${quota.limit} left this hour: ${undone}; a later run starts further round`);
   }
   if (errors.length && named) throw errors[0].err;
   for (const { members, err } of errors) {
     for (const n of members) console.error(`#${n}: not reported: ${said(err)}`);
+    if (!members.length) console.error(`not reported: ${said(err)}`);
   }
   return errors.length ? 1 : 0;
 }
