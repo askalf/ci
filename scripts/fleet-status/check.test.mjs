@@ -362,6 +362,7 @@ const cases = [
   ['no former head', { [STATUS]: (y) => y.replace(/\n {10}former-head: .*/, '') }, /exactly pr, head-repo, head-branch, per-commit, former-head/],
   ['lanes per commit not asked for', { [STATUS]: (y) => y.replace("          per-commit: 'true'\n", '') }, /exactly pr, head-repo, head-branch, per-commit, former-head/],
   ['a backfill that computes each PR alone beside a per-commit status job', { 'fleet-status-backfill.yml': (y) => y.replace("          per-commit: 'true'\n", '') }, /backfill's one step is the pinned action with all-open and per-commit/],
+  ['a per-commit caller with no backfill at all', { 'fleet-status-backfill.yml': null }, /the backfill, fleet-status-backfill.yml, is here/],
   ['a reconciliation that runs once a day', { 'fleet-status-backfill.yml': (y) => y.replace("'23,53 * * * *'", "'23 4 * * *'") }, /backfill runs on a schedule, at least hourly/],
   ['a reconciliation on weekdays alone', { 'fleet-status-backfill.yml': (y) => y.replace("'23,53 * * * *'", "'23 * * * 1-5'") }, /backfill runs on a schedule, at least hourly/],
   ['a backfill that also runs on pushes', { 'fleet-status-backfill.yml': (y) => y.replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  push:\n') }, /backfill runs on a schedule, at least hourly/],
@@ -403,6 +404,9 @@ check('a caller on the earlier triggers may not backfill per commit or on a sche
   caught({ [STATUS]: toEarlier }).join() === 'the backfill runs on a dispatch alone,the backfill\'s one step is the pinned action with all-open alone, and no other key');
 check('a per-commit backfill on a dispatch alone still passes, until every caller\'s pin carries the schedule rule',
   caught({ [BACKFILL]: (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n", '') }).length === 0);
+check('a schedule added below the dispatch passes: the order of the two triggers changes nothing',
+  caught({ [BACKFILL]: (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n  workflow_dispatch:\n", "  workflow_dispatch:\n  schedule:\n    - cron: '23,53 * * * *'\n") }).length === 0);
+check('a caller on the earlier triggers needs no backfill', caught({ [STATUS]: toEarlier, [BACKFILL]: null }).length === 0);
 check('an hourly reconciliation at one minute passes', caught({ [BACKFILL]: (y) => y.replace("'23,53 * * * *'", "'7 * * * *'") }).length === 0);
 check('a caller on the earlier triggers may not ask for lanes per commit: it does not hear a fork PR open or any PR close',
   caught({ [BACKFILL]: backfillAlone, [STATUS]: (y) => toEarlier(y).replace('          head-branch:', "          per-commit: 'true'\n          head-branch:") }).some((n) => /exactly pr, head-repo, head-branch, and no other key/.test(n)));

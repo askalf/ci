@@ -74,10 +74,19 @@ as well, since what stands at its head cannot be told.
 
 Those events are not a promise. GitHub can hold a `pull_request_target` run for approval, pass
 one over, or lose a delivery, and a push heard only through a finished CI run carries no `before`
-for the head left behind. So a per-commit caller also reconciles: its backfill runs on a schedule,
-at least hourly, over every open PR, a fork's included, and computes every head any of them is
-at. A head whose event was never heard is put right at the next run, and the schedule is the
-bound on how long a PR can show a lane that is not its own.
+for the head left behind. So a per-commit caller also reconciles: its backfill is scheduled at
+least hourly, over every open PR, a fork's included, and computes every head any of them is at.
+The schedule is the interval between attempts, not a bound: GitHub can start a scheduled run late
+or drop it, and a head is put right when a run reaches it, reads it and posts. Until then a PR
+there can show a lane that is not its own.
+
+The reconciliation is the one run sized by how many PRs are open, so it is the one held to the
+token's hourly request allowance, which the status jobs that answer events share. It costs one
+list, two reads per base branch and five per open PR (the PR itself comes from the list). It
+stops while 40% of the hour's allowance is still unspent, says how many heads it did not reach,
+and exits 0. It keeps nothing from one run to the next, so each run starts further round the
+heads, by the golden ratio of their number: the ones a run did not reach come early in a run soon
+after. A run that answers an event is never stopped this way.
 
 Lanes per commit are right only where those events are heard at all, so `per-commit` and the
 triggers go together and `fleet-status-check` holds a caller to both or to neither. Everything

@@ -16,6 +16,8 @@ import {
   collectPages,
   prsFromHead,
   forkPrs,
+  rotated,
+  QUOTA_RESERVE,
   sharedLanes,
 } from './fleet-status.mjs';
 import { spawnSync } from 'node:child_process';
@@ -420,22 +422,24 @@ console.log('\n  required CI is the verification where the base branch requires 
   // A status job's time is its round trips: a pass lists the open PRs, to know which share the
   // head, reads in two rounds of four requests at once (what the PR number names, then what its
   // base branch and head name) and posts its lanes together.
-  check('a pass lists the open PRs, then reads in two rounds of four requests at once', quiet.peak === 4 && quiet.gets === 9);
+  // Per commit the PR comes from the list, so the first round is three requests and the pass eight.
+  check('a pass lists the open PRs, then reads in two rounds of at most four requests at once', quiet.peak === 4 && quiet.gets === 8);
   const quietAlone = runAlone(fixture({ statuses: [settled] }));
   check('each PR on its own: a pass is the two rounds alone, and a posting run two passes', quietAlone.posted.length === 0 && quietAlone.gets === 8
     && runAlone(fixture({ statuses: [[], settled] })).gets === 16);
   const closedAlone = runAlone(fixture({ pr: pr({ state: 'closed' }) }));
   check('each PR on its own: a closed PR gets no post', closedAlone.status === 0 && closedAlone.posted.length === 0 && /#7 is closed; nothing to report/.test(closedAlone.out));
   const twoPasses = run(fixture({ statuses: [[], settled] }));
+  // The second pass lists and reads the PR again; what the base branch requires is read once a run.
   check('a run that posts reads one pass, posts both lanes at once, and reads one pass again',
-    twoPasses.status === 0 && twoPasses.posted.length === 2 && twoPasses.postPeak === 2 && twoPasses.gets === 18);
+    twoPasses.status === 0 && twoPasses.posted.length === 2 && twoPasses.postPeak === 2 && twoPasses.gets === 14);
   const verifiedByCi = [
     want(CONTEXTS.verify, 'success', `Required CI passed at ${HEAD.slice(0, 7)}`),
     want(CONTEXTS.review, 'pending', `Waiting on Redline at ${HEAD.slice(0, 7)}`),
   ];
   const settledByCi = run(fixture({ rules: requireTest, checkRuns: passingRun, statuses: [verifiedByCi] }));
   check('required checks add no read: one statuses read serves the checks and the lanes',
-    settledByCi.status === 0 && settledByCi.lane(CONTEXTS.verify)[0] === 'success' && settledByCi.posted.length === 0 && settledByCi.gets === 9);
+    settledByCi.status === 0 && settledByCi.lane(CONTEXTS.verify)[0] === 'success' && settledByCi.posted.length === 0 && settledByCi.gets === 8);
 
   // The action's entry: the runner hands inputs over as INPUT_<NAME> with the hyphens kept, and an
   // empty target-url links the run.
@@ -455,7 +459,7 @@ console.log('\n  required CI is the verification where the base branch requires 
   check('action: no pr and no head is a usage error', action(fixture(), { INPUT_PR: '' }).status === 2);
   check('action: without per-commit a run for one PR reads no list of the open PRs, as before',
     action(fixture({ statuses: [settled] }), { 'INPUT_PER-COMMIT': 'false' }).gets === 8 && action(fixture({ statuses: [settled] }), { 'INPUT_PER-COMMIT': '' }).gets === 8
-    && action(fixture({ statuses: [settled] })).gets === 9);
+    && action(fixture({ statuses: [settled] })).gets === 8);
   check('action: a former head without per-commit is a usage error', action(fixture(), { 'INPUT_PER-COMMIT': 'false', 'INPUT_FORMER-HEAD': 'a'.repeat(40) }).status === 2);
   check('action: the former-head input reaches the script (one that is not a full sha is a usage error)',
     action(fixture(), { 'INPUT_FORMER-HEAD': 'abc1234' }).status === 2 && action(fixture({ statuses: [settled] }), { 'INPUT_FORMER-HEAD': 'a'.repeat(40) }).status === 0);
@@ -524,7 +528,11 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     const seeded = posted.length;
     let open = fx.pulls;
     let lists = 0;
-    const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+    // quota: the hourly request allowance GitHub reports on every answer, one less each request.
+    let left = fx.quota?.remaining ?? 0;
+    let rules = 0;
+    const json = (body, status = 200) => new Response(JSON.stringify(body), { status,
+      headers: fx.quota ? { 'x-ratelimit-limit': String(fx.quota.limit), 'x-ratelimit-remaining': String(Math.max(0, --left)) } : {} });
     globalThis.fetch = async (url, init = {}) => {
       const u = new URL(url);
       const p = u.pathname;
@@ -542,7 +550,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       if (p.endsWith('/files')) return json(fx.files);
       if (p.endsWith('/reviews')) return (fx.unreadable ?? []).includes(n) ? json({ message: 'no' }, 502) : json(fx.reviewsOf?.[n] ?? fx.reviews);
       if (p.endsWith('/comments')) return json([]);
-      if (p.includes('/rules/branches/')) return json(fx.rules);
+      if (p.includes('/rules/branches/')) { rules++; return json(fx.rules); }
       if (/[/]branches[/][^/]+$/.test(p)) return json(fx.branch ?? { protected: false });
       if (p.endsWith('/statuses')) return json(posted.filter((s) => s.path.endsWith(p.split('/').at(-2))).reverse());
       if (p.endsWith('/check-runs')) return json({ check_runs: fx.checkRuns });
@@ -552,7 +560,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       if (/[/]pulls[/]7$/.test(p)) return json(fx.pr);
       return json({ message: 'unexpected ' + p }, 404);
     };
-    process.on('exit', () => process.stdout.write('ASKED ' + JSON.stringify(fx.asked ?? null) + '\\nLISTS ' + lists + '\\nPOSTED ' + JSON.stringify(posted.slice(seeded)) + '\\n'));
+    process.on('exit', () => process.stdout.write('ASKED ' + JSON.stringify(fx.asked ?? null) + '\\nLISTS ' + lists + '\\nRULES ' + rules + '\\nPOSTED ' + JSON.stringify(posted.slice(seeded)) + '\\n'));
   `;
   const run = (fixture, env, ...args) => {
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(stub)}`, script, ...args], {
@@ -563,6 +571,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       status: r.status, out: r.stdout + r.stderr,
       asked: JSON.parse(/^ASKED (.*)$/m.exec(r.stdout)?.[1] ?? 'null'),
       lists: Number(/^LISTS (\d+)$/m.exec(r.stdout)?.[1] ?? -1),
+      rules: Number(/^RULES (\d+)$/m.exec(r.stdout)?.[1] ?? -1),
       posted: JSON.parse(/^POSTED (.*)$/m.exec(r.stdout)?.[1] ?? '[]'),
       lane: (c) => new RegExp(`^${c}\\s+(\\S+)\\s+(.*)$`, 'm').exec(r.stdout)?.slice(1) ?? [],
     };
@@ -808,6 +817,35 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     reviewsOf: { 7: [{ user: { login: REDLINE_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: 'ok' }], 8: [], 9: [] } }), { ALL_OPEN: 'true' });
   check('CLI: the backfill per commit reports every open PR\'s head, a head only a fork PR is at included',
     everyHead.status === 0 && [HEAD, OTHER, OWN].every((sha) => everyHead.posted.filter((s) => s.path.endsWith(sha)).length === 2));
+  check('CLI: the backfill per commit reads what the base branch requires once, not once a PR, and reads no PR the list already gave it',
+    everyHead.rules === 1 && !/unexpected/.test(everyHead.out));
+
+  // The reconciliation is held to the hour's request allowance. Ten open PRs, each at its own
+  // head; the allowance says 1,000 with 430 left, and the run stops once fewer than 400 are.
+  const many = Array.from({ length: 10 }, (_, i) => forkAt(20 + i, String(i).repeat(40), `c${i}/r`));
+  const manyReviews = Object.fromEntries(many.map((p) => [p.number, []]));
+  const budget = (turn, remaining = 430) => run(fixture({ several: true, pulls: many, reviewsOf: manyReviews, quota: { limit: 1000, remaining } }), { ALL_OPEN: 'true', RUN_NUMBER: String(turn) });
+  const headsOf = (r) => [...new Set(r.posted.map((s) => s.path.slice(-40)))];
+  const short1 = budget(1);
+  check('CLI: the reconciliation stops while the reserve of the hour\'s requests is left, says how many heads it did not reach, and is not a failed run',
+    short1.status === 0 && headsOf(short1).length > 0 && headsOf(short1).length < 10
+    && new RegExp(`^::notice::stopped with \\d+ of 1000 requests left this hour: ${10 - headsOf(short1).length} of 10 heads not reached`, 'm').test(short1.out));
+  check('CLI: it never spends below the reserve by more than one head\'s requests',
+    Number(/stopped with (\d+) of 1000/.exec(short1.out)?.[1]) >= 1000 * QUOTA_RESERVE - 8);
+  const reached = new Set();
+  let runs = 0;
+  for (let turn = 1; reached.size < 10 && turn <= 12; turn++, runs++) for (const h of headsOf(budget(turn))) reached.add(h);
+  check('CLI: later runs start further round, so every head is reached within a few runs though no run reaches them all',
+    reached.size === 10 && runs <= 8, `${reached.size} heads in ${runs} runs`);
+  const roomy = budget(1, 1000);
+  check('CLI: with the allowance to spare the reconciliation reaches every head', roomy.status === 0 && headsOf(roomy).length === 10 && !/::notice::stopped/.test(roomy.out));
+  const eventRun = run(fixture({ several: true, pulls: many, reviewsOf: manyReviews, quota: { limit: 1000, remaining: 100 } }), { PR: '20' });
+  check('CLI: a run that answers an event is not held to the reserve: it is what the reserve is for',
+    eventRun.status === 0 && eventRun.posted.length === 2 && !/::notice::stopped/.test(eventRun.out));
+  check('rotated starts somewhere else each turn, keeps every item, and leaves a short list alone',
+    rotated(['a', 'b', 'c', 'd', 'e'], 1).join('') === 'deabc' && rotated(['a', 'b', 'c', 'd', 'e'], 2).join('') === 'bcdea'
+    && [0, 1, 2, 3, 4, 5, 6].every((t) => rotated(['a', 'b', 'c', 'd', 'e'], t).sort().join('') === 'abcde') && rotated(['a'], 9).join('') === 'a');
+
   const unheard = run(fixture({ several: true, pulls: [forkAt(7, HEAD, 'contributor/r'), forkAt(8, HEAD, 'other/r')],
     reviewsOf: { 7: [{ user: { login: REDLINE_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: 'ok' }], 8: [] },
     seed: [CONTEXTS.verify, CONTEXTS.review].map((context) => ({ path: `/repos/o/r/statuses/${HEAD}`, context, state: 'success',

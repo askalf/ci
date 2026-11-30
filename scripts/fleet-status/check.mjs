@@ -824,6 +824,9 @@ export function checkCaller(dir, opts = {}) {
 
   // The backfill, where there is one.
   const backfill = beside.find((w) => w.f === 'fleet-status-backfill.yml');
+  // Per commit there has to be one: it is the reconciliation, and a caller without it has nothing
+  // to put a head right after an event that never arrived. Each PR on its own, it stays optional.
+  if (!earlier) check('the backfill, fleet-status-backfill.yml, is here: a per-commit caller reconciles with it', Boolean(backfill));
   if (backfill) {
     const bstep = stepWith(backfill.y, STATUS_ACTION) ?? '';
     check('the backfill\'s token reads what the action reads and writes statuses, and nothing more',
@@ -831,16 +834,18 @@ export function checkCaller(dir, opts = {}) {
     // Where the lanes are per commit, the backfill is also the reconciliation: GitHub does not
     // deliver every event (it can hold or drop a pull_request_target run), and a PR that arrived
     // at a head or left one unheard leaves the PRs there a status that is no longer theirs. A
-    // scheduled run over every open PR bounds how long that lasts, so the schedule is at least
-    // hourly: a list of minutes, every hour of every day. A per-commit backfill on a dispatch
-    // alone still passes, for the caller that moved before this rule and whose pin has to reach
-    // it before it can add the schedule; that allowance goes with EARLIER_TRIGGERS.
+    // scheduled run over every open PR is what attempts the repair, so the schedule asks for one
+    // at least hourly: a list of minutes, every hour of every day. The two triggers may come in
+    // either order. A per-commit backfill on a dispatch alone still passes, for the caller that
+    // moved before this rule and whose pin has to reach it before it can add the schedule; that
+    // allowance goes with EARLIER_TRIGGERS.
     const bon = onBlock(backfill.y).replace(/\s+/g, ' ').trim();
+    const hourly = "schedule: - cron: '[0-5]?[0-9](?:,[0-5]?[0-9])* \\* \\* \\* \\*'";
     if (earlier) {
       check('the backfill runs on a dispatch alone', bon === 'workflow_dispatch:');
     } else {
       check('the backfill runs on a schedule, at least hourly, and on a dispatch, or on a dispatch alone, and on nothing else',
-        bon === 'workflow_dispatch:' || /^schedule: - cron: '[0-5]?[0-9](?:,[0-5]?[0-9])* \* \* \* \*' workflow_dispatch:$/.test(bon));
+        bon === 'workflow_dispatch:' || new RegExp(`^(?:${hourly} workflow_dispatch:|workflow_dispatch: ${hourly})$`).test(bon));
       // One writer on an older pin would ignore per-commit and compute each PR alone.
       check('the backfill and the status job pin the action at the same commit',
         usesOf(backfill.y).length === 1 && usesOf(backfill.y)[0] === usesOf(own)[0]);

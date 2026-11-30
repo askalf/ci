@@ -170,6 +170,20 @@ export function prsFromHead(pulls, headRepo, headBranch) {
 }
 
 /**
+ * `items` starting somewhere else each turn, wrapping round. The reconciliation stops when it
+ * nears the request allowance, and keeps nothing from one run to the next, so the start moves by
+ * the golden ratio of the list each turn: successive starts spread evenly, and a head past where
+ * one run stopped is early in a run soon after, however many heads a run gets through.
+ * @param {string[]} items in a fixed order
+ * @param {number} turn a number that grows by one each run
+ */
+export function rotated(items, turn) {
+  if (items.length < 2) return [...items];
+  const start = Math.floor(((turn * 0.6180339887498949) % 1) * items.length);
+  return [...items.slice(start), ...items.slice(0, start)];
+}
+
+/**
  * The open PRs in `pulls` whose head is not in `repo`: the fork PRs. A deleted fork leaves
  * head.repo null, and that is still not this repository.
  * @param {Array<{number:number, state?:string, head?:{repo?:{full_name?:string}|null}}>} pulls
@@ -263,11 +277,22 @@ export function laneStatuses(facts) {
 }
 
 // CLI
+// What GitHub last said is left of the token's hourly request allowance: every answer carries it.
+const quota = { limit: null, remaining: null };
+/**
+ * The share of the hourly allowance a reconciliation leaves alone. A repository's workflow token
+ * has one allowance for everything that runs in the hour (1,000 requests, as GitHub documents it),
+ * and the status jobs that answer events draw on it too: a sweep that spent it would stop them.
+ */
+export const QUOTA_RESERVE = 0.4;
+
 async function gh(path, token, init = {}) {
   const res = await fetch(`https://api.github.com${path}`, {
     ...init,
     headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', ...(init.headers ?? {}) },
   });
+  const [limit, remaining] = ['x-ratelimit-limit', 'x-ratelimit-remaining'].map((h) => res.headers?.get?.(h));
+  if (/^\d+$/.test(limit ?? '') && /^\d+$/.test(remaining ?? '')) Object.assign(quota, { limit: Number(limit), remaining: Number(remaining) });
   if (!res.ok) throw new Error(`${init.method ?? 'GET'} ${path}: HTTP ${res.status} ${await res.text()}`);
   return res;
 }
@@ -313,9 +338,23 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
    * Null when the PR is closed. The reads go in two parallel rounds, one per thing they need: the
    * PR number, then the PR's base branch and head. A status job's time is mostly these round trips.
    */
-  async function readFacts(pr) {
+  // What a base branch requires is the same for every PR on it and for every pass, so a run per
+  // commit reads it once per base. A run that computes each PR on its own reads it with the PR.
+  const baseReads = new Map();
+  const readBase = (base) => {
+    const read = () => Promise.allSettled([
+      gh(`/repos/${repo}/rules/branches/${base}?per_page=100`, token).then((r) => r.json()),
+      gh(`/repos/${repo}/branches/${base}`, token).then((r) => r.json()),
+    ]);
+    if (!perCommit) return read();
+    if (!baseReads.has(base)) baseReads.set(base, read());
+    return baseReads.get(base);
+  };
+
+  // `listed` is the PR as the list of open PRs just gave it, which saves reading it again.
+  async function readFacts(pr, listed = null) {
     const [p, files, reviews, comments] = await Promise.all([
-      gh(`/repos/${repo}/pulls/${pr}`, token).then((r) => r.json()),
+      listed ?? gh(`/repos/${repo}/pulls/${pr}`, token).then((r) => r.json()),
       ghAll(`/repos/${repo}/pulls/${pr}/files`, token),
       ghAll(`/repos/${repo}/pulls/${pr}/reviews`, token),
       ghAll(`/repos/${repo}/issues/${pr}/comments`, token),
@@ -326,13 +365,13 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
     // requires its own lanes, so they are nearly always needed, and waiting for the rules first
     // would add a round trip.
     const base = encodeURIComponent(p.base.ref);
-    const [rulesRead, branchRead, statusesRead, runsRead] = await Promise.allSettled([
-      gh(`/repos/${repo}/rules/branches/${base}?per_page=100`, token).then((r) => r.json()),
-      gh(`/repos/${repo}/branches/${base}`, token).then((r) => r.json()),
+    const baseRead = readBase(base);
+    const [statusesRead, runsRead] = await Promise.allSettled([
       ghAll(`/repos/${repo}/commits/${p.head.sha}/statuses`, token),
       collectPages(async (n) =>
         (await (await gh(`/repos/${repo}/commits/${p.head.sha}/check-runs?per_page=100&page=${n}`, token)).json()).check_runs ?? []),
     ]);
+    const [rulesRead, branchRead] = await baseRead;
     // Unreadable rules or checks count as pending, as the dispatcher waits on them; neither can
     // turn fleet/verify green. A branch requires checks two ways, and both count: rulesets, and
     // classic branch protection, whose enforced contexts the branch itself lists. A protected
@@ -458,6 +497,9 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   //
   // One head that cannot be read or posted to does not stop the others.
   const errors = [];
+  // A number that grows by one each run: the workflow's run number, or the half hour it is.
+  const turn = /^\d+$/.test(env.RUN_NUMBER ?? '') ? Number(env.RUN_NUMBER) : Math.floor(Date.now() / 1800000);
+  Object.assign(quota, { limit: null, remaining: null });
   const where = new Map();
   const shown = new Set();
   let ours = [];
@@ -484,6 +526,7 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
       }
     }
     const at = new Map();
+    const asListed = new Map(pulls.map((p) => [p.number, p]));
     for (const p of pulls) {
       if (!at.has(p.head.sha)) at.set(p.head.sha, []);
       at.get(p.head.sha).push(p.number);
@@ -495,13 +538,26 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
       }
     }
     const next = new Set();
-    for (const head of heads) {
+    // The reconciliation is the one run sized by how many PRs are open, so it is the one held to
+    // the request allowance: it stops while QUOTA_RESERVE of the hour's requests is still there
+    // for the status jobs that answer events, and says how many heads it did not reach. Each run
+    // starts further round the heads (rotated), so the ones a run did not reach come early in a
+    // run soon after.
+    const sweep = allOpen && pass === 1;
+    const order = sweep ? rotated([...heads].sort(), turn) : [...heads];
+    let done = 0;
+    for (const head of order) {
+      if (sweep && quota.limit !== null && quota.remaining < quota.limit * QUOTA_RESERVE) {
+        console.log(`::notice::stopped with ${quota.remaining} of ${quota.limit} requests left this hour: ${order.length - done} of ${order.length} heads not reached; a later run starts further round`);
+        break;
+      }
+      done++;
       const members = at.get(head) ?? [];
       if (!members.length) continue;
       try {
         // In turn, so a pass reads one PR's two rounds at a time.
         const reads = [];
-        for (const n of members) reads.push(await readFacts(n));
+        for (const n of members) reads.push(await readFacts(n, asListed.get(n)));
         // A PR that closed or moved since the list is no longer at this head; the head is computed
         // from the PRs still there, and again on the next pass.
         const here = reads.filter((r) => r && r.facts.head === head);

@@ -17,13 +17,18 @@ names the commit's date and the pull request it came from.
   at it, and the events that say one arrived or left are not all delivered: GitHub can hold a
   `pull_request_target` run, pass one over or lose it, and a push heard through a finished CI run
   names no head left behind. With `per-commit`, `all-open` now chooses every open pull request, a
-  fork's included, so the backfill computes every head any of them is at, and a caller runs it on
-  a schedule, at least hourly, as well as by hand; an unreviewed fork pull request whose opening
-  was never heard loses an inherited green at the next run. `fleet-status-check` holds a
-  per-commit backfill to an hourly-or-better schedule and to the status job's own pin of the
-  action. One still on a dispatch alone passes until every caller's pin carries this, since the
-  check a caller pins today refuses the schedule. A caller that computes each pull request on its
-  own is unchanged: its backfill is a dispatch over the same-repo ones.
+  fork's included, so the backfill computes every head any of them is at, and a caller schedules
+  it at least hourly as well as running it by hand. The schedule is the interval between
+  attempts: a head is put right when a run reaches it, reads it and posts. That run is held to
+  the token's hourly request allowance, which the event-driven status jobs share: it reads what a
+  base branch requires once, takes each pull request from the list, stops while 40% of the hour's
+  requests are unspent and says how many heads it did not reach, and starts further round the
+  heads each run so those come early soon after. `fleet-status-check` requires a per-commit caller
+  to have the backfill, scheduled hourly or better beside the dispatch in either order, at the
+  status job's own pin of the action. One still on a dispatch alone passes until every caller's
+  pin carries this, since the check a caller pins today refuses the schedule. A caller that
+  computes each pull request on its own is unchanged: its backfill is optional, and a dispatch
+  over the same-repo ones.
 - The fix lane raises a `FIX_EFFORT` of `low` or `medium` to `high` from a reviewer's third change
   request on a pull request, no longer from the second: the second is answered at the setting, as
   the first is. A setting of `high` or above, and no setting, are sent as before on every round.

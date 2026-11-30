@@ -13,6 +13,8 @@ process.exitCode = await main({
   HEAD_REPO: input('head-repo'),
   HEAD_BRANCH: input('head-branch'),
   PER_COMMIT: input('per-commit'),
+  // Moves where the reconciliation starts from one run to the next.
+  RUN_NUMBER: process.env.GITHUB_RUN_NUMBER,
   FORMER_HEAD: input('former-head'),
   ALL_OPEN: input('all-open'),
   DRY_RUN: input('dry-run'),
