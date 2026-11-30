@@ -12,8 +12,10 @@
 //     no checkout, no run step. That is what lets a fork's events run it with a write token.
 //   - The self-test runs on pull_request (and a dispatch) alone, and runs fleet-status-check: on
 //     every PR that changes a workflow, or on every PR where it is a required check.
-//   - The backfill, where there is one, is a dispatch that runs actions/fleet-status over every open
-//     PR, reporting the way the status job does (per commit, or each PR on its own).
+//   - The backfill, where there is one, runs actions/fleet-status with all-open, reporting the
+//     way the status job does. Each PR on its own, it is a dispatch over the open same-repo PRs.
+//     Per commit, it is over every open PR, at the status job's pin, on a schedule as well: the
+//     reconciliation for an event GitHub held or never delivered.
 //   - Every runs-on, read per job in each form YAML allows (expression, flow list, block list,
 //     bare label, labels: mapping), names only GitHub's labels, self-hosted, or this repository's
 //     own (<repo>-exec, <repo>-build). The own-code expression sends a fork's PR, a Dependabot PR
@@ -826,7 +828,23 @@ export function checkCaller(dir, opts = {}) {
     const bstep = stepWith(backfill.y, STATUS_ACTION) ?? '';
     check('the backfill\'s token reads what the action reads and writes statuses, and nothing more',
       jobPermissions(backfill.y).join() === STATUS_PERMISSIONS.join());
-    check('the backfill runs on a dispatch alone', /^\s+workflow_dispatch:/m.test(onBlock(backfill.y)) && onBlock(backfill.y).replace(/\s+/g, ' ').trim() === 'workflow_dispatch:');
+    // Where the lanes are per commit, the backfill is also the reconciliation: GitHub does not
+    // deliver every event (it can hold or drop a pull_request_target run), and a PR that arrived
+    // at a head or left one unheard leaves the PRs there a status that is no longer theirs. A
+    // scheduled run over every open PR bounds how long that lasts, so the schedule is at least
+    // hourly: a list of minutes, every hour of every day. A per-commit backfill on a dispatch
+    // alone still passes, for the caller that moved before this rule and whose pin has to reach
+    // it before it can add the schedule; that allowance goes with EARLIER_TRIGGERS.
+    const bon = onBlock(backfill.y).replace(/\s+/g, ' ').trim();
+    if (earlier) {
+      check('the backfill runs on a dispatch alone', bon === 'workflow_dispatch:');
+    } else {
+      check('the backfill runs on a schedule, at least hourly, and on a dispatch, or on a dispatch alone, and on nothing else',
+        bon === 'workflow_dispatch:' || /^schedule: - cron: '[0-5]?[0-9](?:,[0-5]?[0-9])* \* \* \* \*' workflow_dispatch:$/.test(bon));
+      // One writer on an older pin would ignore per-commit and compute each PR alone.
+      check('the backfill and the status job pin the action at the same commit',
+        usesOf(backfill.y).length === 1 && usesOf(backfill.y)[0] === usesOf(own)[0]);
+    }
     check(`the backfill runs ${STATUS_ACTION} over every open PR, and nothing else`,
       usesOf(backfill.y).length === 1 && /^ {10}all-open: (?:'true'|"true"|true)$/m.test(bstep) && !/^\s+(?:- )?run:/im.test(backfill.y));
     check('the backfill is one job with only runs-on, timeout-minutes, permissions and steps',

@@ -783,20 +783,37 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   check('CLI, each PR on its own: the backfill computes the same-repo PR alone, as a caller that has not moved gets',
     backfillAlone.status === 0 && backfillAlone.posted.map((s) => `${s.context} ${s.state}`).join() === `${CONTEXTS.review} success`);
   check('CLI: ALL_OPEN beside this repository as the head is still the backfill',
-    /no open same-repo PR/.test(run(fixture({ pulls: [forkPr] }), { ALL_OPEN: 'true', HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' }).out));
+    /no open same-repo PR/.test(run(fixture({ pulls: [forkPr] }), { ALL_OPEN: 'true', HEAD_REPO: 'o/r', HEAD_BRANCH: 'main', ...alone }).out)
+    && /no open PR; nothing to report/.test(run(fixture({ pulls: [] }), { ALL_OPEN: 'true', HEAD_REPO: 'o/r', HEAD_BRANCH: 'main' }).out));
 
   // The backfill: every open PR is read, and only the same-repo ones get lanes.
   const samePr = { ...forkPr, user: { login: 'askalf' }, head: { ...forkPr.head, ref: 'feat/x', repo: { full_name: 'o/r' } } };
   const both = fixture({ pr: samePr, pulls: [samePr, { ...forkPr, number: 8, head: { ...forkPr.head, sha: OTHER } }] });
-  const backfill = run(both, { ALL_OPEN: 'true' });
-  check('CLI: ALL_OPEN reads the open PRs without a head filter',
+  const backfill = run(both, { ALL_OPEN: 'true', PER_COMMIT: '' });
+  check('CLI, each PR on its own: ALL_OPEN reads the open PRs without a head filter',
     backfill.status === 0 && backfill.asked === null);
-  check('CLI: ALL_OPEN posts the lanes on the same-repo PR alone',
+  check('CLI, each PR on its own: ALL_OPEN posts the lanes on the same-repo PR alone',
     backfill.posted.length === 2 && backfill.posted.every((s) => s.path === `/repos/o/r/statuses/${HEAD}`) && !/unexpected/.test(backfill.out));
-  check('CLI: DRY_RUN=true posts nothing', run(both, { ALL_OPEN: 'true', DRY_RUN: 'true' }).posted.length === 0);
-  const forksOnly = run(fixture({ pulls: [forkPr] }), { ALL_OPEN: 'true' });
-  check('CLI: ALL_OPEN with only fork PRs open reports nothing',
+  check('CLI: DRY_RUN=true posts nothing', run(both, { ALL_OPEN: 'true', DRY_RUN: 'true', PER_COMMIT: '' }).posted.length === 0);
+  const forksOnly = run(fixture({ pulls: [forkPr] }), { ALL_OPEN: 'true', PER_COMMIT: '' });
+  check('CLI, each PR on its own: ALL_OPEN with only fork PRs open reports nothing',
     forksOnly.status === 0 && forksOnly.posted.length === 0 && /no open same-repo PR/.test(forksOnly.out));
+
+  // Per commit the backfill is the reconciliation: every open PR, a fork's included, so a head
+  // only fork PRs are at is computed too. It is what puts right a head whose event was never
+  // heard: an unreviewed fork PR opened at a green commit, with no run of its own.
+  const forkAt = (number, sha, repo) => ({ ...forkPr, number, html_url: `https://x/pull/${number}`, head: { sha, ref: `b${number}`, repo: { full_name: repo } } });
+  const OWN = 'd'.repeat(40);
+  const everyHead = run(fixture({ several: true, pulls: [forkAt(7, HEAD, 'contributor/r'), forkAt(8, OTHER, 'other/r'), { ...samePr, number: 9, head: { ...samePr.head, sha: OWN } }],
+    reviewsOf: { 7: [{ user: { login: REDLINE_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: 'ok' }], 8: [], 9: [] } }), { ALL_OPEN: 'true' });
+  check('CLI: the backfill per commit reports every open PR\'s head, a head only a fork PR is at included',
+    everyHead.status === 0 && [HEAD, OTHER, OWN].every((sha) => everyHead.posted.filter((s) => s.path.endsWith(sha)).length === 2));
+  const unheard = run(fixture({ several: true, pulls: [forkAt(7, HEAD, 'contributor/r'), forkAt(8, HEAD, 'other/r')],
+    reviewsOf: { 7: [{ user: { login: REDLINE_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: 'ok' }], 8: [] },
+    seed: [CONTEXTS.verify, CONTEXTS.review].map((context) => ({ path: `/repos/o/r/statuses/${HEAD}`, context, state: 'success',
+      description: context === CONTEXTS.verify ? `Required CI passed at ${HEAD.slice(0, 7)}` : `Redline approved ${HEAD.slice(0, 7)}` })) }), { ALL_OPEN: 'true' });
+  check('CLI: the backfill per commit takes a green head back to pending for an unreviewed fork PR whose opening was never heard',
+    unheard.status === 0 && unheard.posted.map((s) => `${s.context} ${s.state}`).join() === `${CONTEXTS.review} pending`);
 }
 
 console.log(`\n  ${pass} pass, ${fail} fail`);

@@ -43,7 +43,7 @@ inputs:
     required: false
     default: ''
   all-open:
-    description: "true: every open same-repo pull request, every page (the backfill)."
+    description: "true: the backfill, every page. Every open same-repo pull request, or with per-commit every open pull request, a fork's included, so every head any of them is at is computed again."
     required: false
     default: 'false'
   dry-run:

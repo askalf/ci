@@ -28,7 +28,8 @@
 // The third is the workflow_run path for a run in this repository that names no pull request: a
 // fork PR's review relay, whose run GitHub files under this repository and the fork's branch name,
 // and the verdict post, which runs on the default branch. Neither says which PR it was for, so
-// every open fork PR is chosen. The fourth is the backfill: every open same-repo PR, every page.
+// every open fork PR is chosen. The fourth is the backfill: every open same-repo PR, every page,
+// and with PER_COMMIT every open PR, a fork's included.
 //
 // A status sits on a commit, not on a PR. With PER_COMMIT=true the run reports commits: the PRs it
 // was run for choose the heads, and each head's lanes come from every open PR at it (sharedLanes).
@@ -390,13 +391,15 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   const openPulls = async () => (await ghAll(`/repos/${repo}/pulls?state=open`, token))
     .filter((p) => (p.state ?? 'open') === 'open' && p.head?.sha).sort((a, b) => a.number - b.number);
   // A fork head's workflow_run event lists no pull requests, so they are found by the head branch.
-  // The backfill keeps the same-repo PRs: a fork's lanes follow its own events, and a run in this
-  // repository that names no PR is one of them, so it keeps the fork PRs.
+  // The backfill of a caller that computes each PR on its own keeps the same-repo PRs: a fork's
+  // lanes follow its own events, and a run in this repository that names no PR is one of them, so
+  // it keeps the fork PRs. Per commit the backfill is the reconciliation: every open PR, so every
+  // head any of them is at is computed again, whatever event for it was never heard.
   const named = !allOpen && !fromFork && !everyFork;
-  const nothing = () => console.log(allOpen ? 'no open same-repo PR; nothing to report'
+  const nothing = () => console.log(allOpen ? `no open ${perCommit ? '' : 'same-repo '}PR; nothing to report`
     : everyFork ? 'no open fork PR; nothing to report' : `no open PR from ${headRepo}:${headBranch}; nothing to report`);
   const said = (err) => (err instanceof Error ? err.message : String(err));
-  const chosen = (pulls) => (allOpen ? prsFromHead(pulls, repo)
+  const chosen = (pulls) => (allOpen ? (perCommit ? pulls.map((p) => p.number) : prsFromHead(pulls, repo))
     : fromFork ? prsFromHead(pulls, headRepo, headBranch)
       : everyFork ? forkPrs(pulls, repo)
         : [Number(prArg)]);
