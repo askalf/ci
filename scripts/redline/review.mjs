@@ -57,6 +57,14 @@
 //     the PR; a dispatch with reread lifts the cap for that head. The count holds across a
 //     force-push because a run is tied to the PR by its branch, not by a commit the PR still lists,
 //     and only a run the PR could not have shaped is read (below).
+//   - A hold for a local review, where the host sets REDLINE_LOCAL_READS (an absolute path to a
+//     directory; a value that is not one ends the run): after
+//     HOLD_AFTER_ROUNDS request-changes rounds, a head of a pull request whose author can run the
+//     review before the push (the owner, a member, a collaborator) is read only when an approving
+//     local review of that very commit is on record there (local.mjs writes the record on the
+//     host). A head without one gets the cap's notice at that count, with no model call. The
+//     rounds past the second were pushes straight to this review, each read in full: the same
+//     review is run before the push for the cost of the read alone.
 //   - Only a dispatch of redline.yml on the default branch by the dispatch account (askalf, or the
 //     caller's dispatch-actor) feeds that history: it ran the
 //     default branch's workflow files, whatever the PR or its base branch carries. A pull_request
@@ -105,13 +113,13 @@
 // models.json goes (modelsRecord: the pins, the model list dario served, the newest of each tracked
 // family, the model the review was read on). The env file's REDLINE_MODELS_FILE, when set, names a
 // file of model pins with no secret in it (withModelsFile) whose settings replace the env file's
-// own, REDLINE_ROUND_CAP among them when the file sets it; a set name whose file cannot be read
-// ends the run. REDLINE_CONTEXT_FILE, when set,
+// own, REDLINE_ROUND_CAP and REDLINE_LOCAL_READS among them when the file sets them; a set name
+// whose file cannot be read ends the run. REDLINE_CONTEXT_FILE, when set,
 // names facts a workflow gathered before the review (files at another ref, search results, a rule
 // list) that the checkout and the PR cannot show; they go into the brief after the diff, as data, and
 // a set variable whose file cannot be read ends the run.
 
-import { readFileSync, readdirSync, lstatSync, realpathSync, appendFileSync, openSync, readSync, closeSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, lstatSync, realpathSync, appendFileSync, openSync, readSync, closeSync, fstatSync, constants as fsConstants, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, relative, isAbsolute, sep, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -669,9 +677,19 @@ export function earlierReviewsSection(reviews, headSha) {
 export const VERDICT_VERSION = 1;
 export const VERDICT_EVENTS = ['APPROVE', 'REQUEST_CHANGES', 'COMMENT'];
 
-/** verdict.json: the review exactly as it is (or would be) posted, and whether it was. */
-export function verdictRecord({ repo, pr, headSha, event, body, comments = [], posted }) {
-  return { version: VERDICT_VERSION, repo, pr, head_sha: headSha, event, body, comments, posted: posted === true };
+/**
+ * verdict.json: the review exactly as it is (or would be) posted, and whether it was.
+ * `standingSince`, for a verdict this run did not give but found standing at the head and reused,
+ * is the time it was first given (`standing_since`): the copy then keeps that verdict's place
+ * among the pull request's verdicts. Dated by its own run, a reused approval would stand after
+ * requests made since it was given and clear them, and a reused notice would stand after an
+ * approval given since and hold a head again.
+ */
+export function verdictRecord({ repo, pr, headSha, event, body, comments = [], posted, standingSince }) {
+  return {
+    version: VERDICT_VERSION, repo, pr, head_sha: headSha, event, body, comments, posted: posted === true,
+    ...(typeof standingSince === 'string' && standingSince ? { standing_since: standingSince } : {}),
+  };
 }
 
 /** Why a parsed verdict.json is malformed, or null. The ops tick applies its own checks as well. */
@@ -690,6 +708,7 @@ export function verdictProblem(v) {
     }
   }
   if (typeof v.posted !== 'boolean') return 'posted must be true or false';
+  if (v.standing_since !== undefined && (typeof v.standing_since !== 'string' || !Number.isFinite(Date.parse(v.standing_since)))) return 'standing_since must be a time';
   return null;
 }
 
@@ -742,6 +761,96 @@ export function capNoticeQuote(r) {
   if (!CAP_HEADER.test(parts[0] ?? '')) return null;
   const body = parts.slice(1).filter((p) => !new RegExp(`^rule:${ROUND_CAP_RULE}\\s*$`).test(p.trim())).join('\n\n').trim();
   return body ? { commit_id: CAP_LAST_AT.exec(parts[0])?.[1] ?? '', body } : null;
+}
+
+// ---------- the hold for a local review ----------
+
+/** Request-changes rounds after which a first-party head is read only with an approving local review on record. */
+export const HOLD_AFTER_ROUNDS = 2;
+/** The setting that names the directory of those records; unset or blank, there is no hold. */
+export const LOCAL_READS_KEY = 'REDLINE_LOCAL_READS';
+/** A record is one short line of JSON; a larger file there is not one. */
+export const LOCAL_READ_MAX_BYTES = 4096;
+/**
+ * GitHub's author_association values of an author who can run the review before the push: someone
+ * with the repository in hand. A contributor from outside cannot, so no hold is put on one.
+ */
+const FIRST_PARTY = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/** LOCAL_READS_KEY as a directory: '' for unset or blank (no hold). Throws on a path that is not absolute. */
+export function localReadsDir(value) {
+  const dir = String(value ?? '').trim();
+  if (!dir) return '';
+  if (!isAbsolute(dir)) throw new Error(`${LOCAL_READS_KEY} must be an absolute path`);
+  return dir;
+}
+
+/** Where the record of an approving local review of `headSha` is kept in `dir`. */
+export const localReadFile = (dir, headSha) => join(dir, `${headSha}.json`);
+
+/** The record local.mjs writes when its review of `headSha` approves. */
+export const localReadRecord = (headSha, at) => ({ version: 1, head_sha: headSha, verdict: 'APPROVE', at });
+
+/**
+ * Whether an approving local review of this commit is on record in `dir`: a regular file named
+ * for the full sha, at most LOCAL_READ_MAX_BYTES, holding localReadRecord's JSON for this sha. A
+ * file that is there and is not that is no record, and `log` says which it was without its
+ * content; no file at all is no record and says nothing.
+ *
+ * The file is opened with a link refused at open (O_NOFOLLOW) and without blocking, and what was
+ * opened is what is measured and read, so nothing is looked at by name first. A system that
+ * cannot refuse a link at open takes no record at all: every head past the hold's count is held
+ * there, and the log says why. `io` replaces the file calls and the flags in tests.
+ *
+ * The directory is the host's: whoever can write it can have any head read, which is all a record
+ * buys (the head is then reviewed as any head is).
+ */
+export function approvedLocally(dir, headSha, log, io = {}) {
+  if (!dir || !FULL_SHA.test(String(headSha))) return false;
+  const fs = { open: openSync, fstat: fstatSync, constants: fsConstants, ...io };
+  const file = localReadFile(dir, headSha);
+  const no = (why) => { log?.(`the local review record ${file} ${why}: it is not taken`); return false; };
+  if (fs.constants.O_NOFOLLOW === undefined) return no('cannot be opened with a link refused on this system');
+  let fd;
+  try {
+    fd = fs.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | (fs.constants.O_NONBLOCK ?? 0));
+  } catch (e) {
+    return e.code === 'ENOENT' ? false : no(`cannot be opened (${e.code ?? 'error'})`);
+  }
+  try {
+    const st = fs.fstat(fd);
+    if (!st.isFile()) return no('is not a regular file');
+    if (st.size > LOCAL_READ_MAX_BYTES) return no(`is ${st.size} bytes, past the ${LOCAL_READ_MAX_BYTES} a record may be`);
+    const buf = Buffer.alloc(LOCAL_READ_MAX_BYTES + 1);
+    let n = 0;
+    for (;;) {
+      const got = readSync(fd, buf, n, buf.length - n, n);
+      if (got === 0) break;
+      n += got;
+      if (n > LOCAL_READ_MAX_BYTES) return no(`is past the ${LOCAL_READ_MAX_BYTES} bytes a record may be`);
+    }
+    let rec;
+    try { rec = JSON.parse(buf.toString('utf8', 0, n)); } catch { return no('is not JSON'); }
+    if (rec === null || typeof rec !== 'object' || rec.version !== 1 || rec.head_sha !== headSha || rec.verdict !== 'APPROVE') return no('is not an approval of this commit');
+    return true;
+  } catch (e) {
+    return no(`cannot be read (${e.code ?? 'error'})`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** What stopped a head that was not read, for the run's last line: the hold, or the round cap. Pure. */
+export const stoppedAt = (result) => (result?.held === true ? 'the hold for a local review' : 'the round cap');
+
+/**
+ * Whether the hold is asked of this head at all: a directory is set, the author is first-party,
+ * the pull request has had HOLD_AFTER_ROUNDS rounds or more, and the round cap has not been
+ * reached (at the cap the cap's own notice stands, with or without a record). Pure.
+ */
+export function holdApplies(dir, pr, rounds, cap) {
+  return !!dir && FIRST_PARTY.has(pr?.author_association) && rounds >= HOLD_AFTER_ROUNDS && (cap === 0 || rounds < cap);
 }
 
 /** A round cap as it is written: a whole number from 0 to 999. */
@@ -797,10 +906,21 @@ export function reviewRunsOf(runs, { repo, pr, defaultBranch }) {
   return out;
 }
 
+/**
+ * The time a run's verdict stands from: the run's own, or, for a verdict the run only reused
+ * (standing_since), the earlier time it was first given. A time that is not a time, or is later
+ * than the run's own, is not taken. Pure.
+ */
+export function standsFrom(v, runAt) {
+  const since = Date.parse(typeof v?.standing_since === 'string' ? v.standing_since : '');
+  const own = Date.parse(runAt ?? '');
+  return Number.isFinite(since) && Number.isFinite(own) && since <= own ? v.standing_since : runAt;
+}
+
 /** A verdict.json as a review row, the shape the posted reviews have, so every reader treats it alike. */
 export function verdictAsReview(v, run) {
   const state = v.event === 'APPROVE' ? 'APPROVED' : v.event === 'REQUEST_CHANGES' ? 'CHANGES_REQUESTED' : 'COMMENTED';
-  return { user: { login: REVIEWER_LOGIN }, state, commit_id: v.head_sha, body: v.body, html_url: run.url, submitted_at: run.at, from_run: run.id };
+  return { user: { login: REVIEWER_LOGIN }, state, commit_id: v.head_sha, body: v.body, html_url: run.url, submitted_at: standsFrom(v, run.at), from_run: run.id };
 }
 
 /** The bytes of a GitHub read as the read token: an artifact zip, which the API answers with a redirect fetch follows. */
@@ -1004,11 +1124,20 @@ export function stripComments(text) {
   }
 }
 
-export function renderCapBody(rounds, cap, last, headSha) {
+/**
+ * `hold`, when the cap is the hold for a local review ({ full: the round cap, 0 for none }), adds
+ * what the lower count is and how a head gets read past it. It goes into the first paragraph: the
+ * paragraphs after it are the quoted request (capNoticeQuote), and the paragraph still opens as
+ * every cap notice does, which is what tells one apart (CAP_HEADER, and the callers' own readers).
+ */
+export function renderCapBody(rounds, cap, last, headSha, hold = null) {
   const lastText = last ? stripComments(last.body).trim() : '';
   const where = String(last?.commit_id ?? '').slice(0, 7);
+  const held = hold
+    ? ` The cap is ${cap} for a head with no approving local review on record, and ${hold.full > 0 ? `${hold.full} for a head that has one` : 'there is none for a head that has one'}: review the next commit before it is pushed (local.mjs read), and a head whose commit that review approved is read here.`
+    : '';
   return [
-    `**Verdict: request changes.** This pull request has had ${rounds} rounds of requested changes and the cap is ${cap}, so this head is not read: a person takes it from here. The last request${where ? `, at ${where},` : ''} follows; what it asked and is still open is the list. A dispatch with reread reads this head after all.`,
+    `**Verdict: request changes.** This pull request has had ${rounds} rounds of requested changes and the cap is ${cap}, so this head is not read: a person takes it from here.${held} The last request${where ? `, at ${where},` : ''} follows; what it asked and is still open is the list. A dispatch with reread reads this head after all.`,
     ...(lastText ? [lastText] : []),
     `rule:${ROUND_CAP_RULE}`,
     `<!-- redline:head=${headSha} -->`,
@@ -1964,28 +2093,38 @@ export async function runReview(ctx) {
   const reviews = mergeVerdicts(postedReviews, await earlierVerdicts(ctx, { pr }));
   // A re-read reviews the head again: the verdict standing there is the one being reconsidered. A
   // standing verdict is written to verdict.json too, so this run carries it like the run that made
-  // it; a dry run writes nothing.
+  // it; a dry run writes nothing. The copy says when the verdict was first given (standing_since),
+  // so it keeps that verdict's place among the pull request's verdicts (verdictRecord).
   const standing = ctx.reread ? null : verdictAtHead(reviews, headSha);
   if (standing) {
     const verdict = standing.state === 'APPROVED' ? 'APPROVE' : 'REQUEST_CHANGES';
     const record = !ctx.dryRun && typeof standing.body === 'string' && standing.body.trim()
-      ? verdictRecord({ repo, pr: n, headSha, event: verdict, body: standing.body, comments: [], posted: !standing.from_run })
+      ? verdictRecord({ repo, pr: n, headSha, event: verdict, body: standing.body, comments: [], posted: !standing.from_run, standingSince: standing.submitted_at })
       : undefined;
     return { outcome: 'existing', verdict, url: standing.html_url, record };
   }
   // The round cap: a PR that has had its rounds is not read again until a person says so (reread).
   // A dry run reports the cap verdict and posts and records nothing, as it does for a review.
-  const cap = Number.isInteger(ctx.roundCap) ? ctx.roundCap : DEFAULT_ROUND_CAP;
+  const fullCap = Number.isInteger(ctx.roundCap) ? ctx.roundCap : DEFAULT_ROUND_CAP;
   const rounds = roundsAsked(reviews, headSha);
+  // The hold for a local review: past HOLD_AFTER_ROUNDS rounds, a first-party head with no approving
+  // local review on record is stopped at that count, as the cap stops one at its own. A re-read
+  // reads the head whatever is on record, as it does past the cap, and does not open the record:
+  // the override does not wait on the store it overrides.
+  const held = !ctx.reread && holdApplies(ctx.localReads, pr, rounds, fullCap) && !approvedLocally(ctx.localReads, headSha, ctx.log, ctx.localReadsIo);
+  const cap = held ? HOLD_AFTER_ROUNDS : fullCap;
   if (cap > 0 && !ctx.reread && rounds >= cap) {
     const last = lastRequest(reviews, headSha);
-    const body = renderCapBody(rounds, cap, last, headSha);
-    ctx.log?.(`round cap: ${rounds} request-changes rounds on #${n} against a cap of ${cap}; ${headSha.slice(0, 7)} is not read`);
-    if (ctx.dryRun) return { outcome: 'dry-run', verdict: 'REQUEST_CHANGES', rounds, cap, body };
+    const body = renderCapBody(rounds, cap, last, headSha, held ? { full: fullCap } : null);
+    ctx.log?.(held
+      ? `local review hold: ${rounds} request-changes rounds on #${n} and no approving local review of ${headSha.slice(0, 7)} on record in ${ctx.localReads}; it is not read`
+      : `round cap: ${rounds} request-changes rounds on #${n} against a cap of ${cap}; ${headSha.slice(0, 7)} is not read`);
+    const more = held ? { held: true } : {};
+    if (ctx.dryRun) return { outcome: 'dry-run', verdict: 'REQUEST_CHANGES', rounds, cap, body, ...more };
     const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, event: 'REQUEST_CHANGES', body, comments: [], posted: wasPosted });
-    if (!ctx.reviewToken) return { outcome: 'capped', verdict: 'REQUEST_CHANGES', rounds, cap, body, record: record(false) };
+    if (!ctx.reviewToken) return { outcome: 'capped', verdict: 'REQUEST_CHANGES', rounds, cap, body, record: record(false), ...more };
     const p = await gh(ctx, `/repos/${repo}/pulls/${n}/reviews`, { token: ctx.reviewToken, method: 'POST', body: { commit_id: headSha, event: 'REQUEST_CHANGES', body } });
-    return { outcome: 'capped', verdict: 'REQUEST_CHANGES', rounds, cap, body, url: p.html_url, record: record(true) };
+    return { outcome: 'capped', verdict: 'REQUEST_CHANGES', rounds, cap, body, url: p.html_url, record: record(true), ...more };
   }
 
   // A second lens set to approve pin moves does so here, with no model call, once every pin is
@@ -2128,6 +2267,9 @@ export function compareVersions(a, b) {
  * Both values are read trimmed, as roundCapOf reads the env file's, and there is a note only when
  * they are not the same count. The note gives the env file's value only when it is a count: that
  * file holds the host's secrets, and whatever else was typed on that line stays out of the log.
+ * LOCAL_READS_KEY, when the file sets it, replaces the env file's too, as parseEnvFile read it.
+ * It is not judged here: each reader of it does that (localReadsDir), so a value that is
+ * not an absolute path ends a review in CI and only leaves a local approval off the record.
  * Returns { secrets, tracks, notes } or { error }.
  */
 export function withModelsFile(secrets, readFile = (p) => readFileSync(p, 'utf8')) {
@@ -2164,6 +2306,7 @@ export function withModelsFile(secrets, readFile = (p) => readFileSync(p, 'utf8'
     }
     out[ROUND_CAP_KEY] = cap;
   }
+  if (Object.hasOwn(pins, LOCAL_READS_KEY)) out[LOCAL_READS_KEY] = String(pins[LOCAL_READS_KEY]);
   return { secrets: out, tracks, notes };
 }
 
@@ -2225,6 +2368,8 @@ async function main() {
   if (pinned.error) { console.error(`::error::${pinned.error}`); process.exit(2); }
   secrets = pinned.secrets;
   for (const note of pinned.notes) console.log(`::notice::${note}`);
+  let localReads;
+  try { localReads = localReadsDir(secrets[LOCAL_READS_KEY] ?? env[LOCAL_READS_KEY]); } catch (e) { console.error(`::error::${e.message}`); process.exit(2); }
   let system;
   try { system = readPrompt(env, 'REDLINE_PROMPT_FILE'); } catch (e) { console.error(`::error::${e.message}`); process.exit(2); }
   let context = '';
@@ -2247,6 +2392,7 @@ async function main() {
     reread: env.REDLINE_REREAD === '1',
     pinApproval: env.REDLINE_PIN_APPROVAL === '1',
     roundCap: roundCapOf(secrets.REDLINE_ROUND_CAP ?? env.REDLINE_ROUND_CAP),
+    localReads,
     fork: env.REDLINE_FORK === '1',
     log: (line) => console.log(line),
   };
@@ -2281,7 +2427,7 @@ async function main() {
   }
   const who = LENS ? 'Redline second lens' : 'Redline';
   const line = result.outcome === 'skipped' ? `${who} skipped: ${result.reason}`
-    : result.outcome === 'capped' ? `${who} stopped at the round cap (${result.rounds} rounds, cap ${result.cap}), ${result.url ? 'posted' : 'not posted from this run'}: ${result.verdict} ${result.url ?? ''}`
+    : result.outcome === 'capped' ? `${who} stopped at ${stoppedAt(result)} (${result.rounds} rounds, cap ${result.cap}), ${result.url ? 'posted' : 'not posted from this run'}: ${result.verdict} ${result.url ?? ''}`
     : result.outcome === 'dry-run' ? `${who} dry run (nothing posted): ${result.verdict}`
       : result.outcome === 'pin-approved' ? `${who} approved a pin-only change without a model call, ${result.url ? `posted: ${result.url}` : 'not posted from this run'}`
         : result.outcome === 'unposted' ? `${who} verdict, not posted from this run: ${result.verdict}`

@@ -13,6 +13,22 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- Redline can hold a pull request for a local review. Where a host sets `REDLINE_LOCAL_READS` to
+  a directory, in its env file or its models file, a head pushed after two request-changes rounds
+  is read only when an approving local review of that very commit is on record there. `local.mjs
+  review` writes the record when the review it runs on the host approves. A head with no record
+  gets the round cap's notice at two rounds, with no model call, saying what the cap is with a
+  record and without one. The hold is put on a pull request whose author is the repository's
+  owner, a member or a collaborator: someone who can run the review before a push. A dispatch
+  with `reread` reads a held head. With the setting unset there is no hold. The reason is rounds
+  spent in CI: of 54 reviews here that asked for changes on 19 merged pull requests in five days,
+  30 were on three of them. The same review run before the push costs the read and no round.
+  Rounds are counted as for the round cap, by the same code, with its limits: after enough held
+  pushes for a pull request's first requests to leave the 40 verdicts a run reads, the count the
+  round cap is compared with can come out lower than the rounds there were. A verdict reused at
+  a head the branch moved back to is now written with `standing_since`, the time it was first
+  given, and read back at that time, so a reused approval does not clear later requests and a
+  reused notice does not hold a head past a later approval.
 - The fix lane can have Redline review its fix before it is pushed. With `FIX_REVIEW_VIA` in the
   host's env file (a command with `redline-local.sh`'s contract: a pack in, a review out), the
   commit the run would push is packed and reviewed once the tests pass. An approval ends the run

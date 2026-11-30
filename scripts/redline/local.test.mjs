@@ -2,7 +2,7 @@
 // A throwaway git repository stands in for the workstation's branch; the model is stubbed through
 // ctx.fetch, so nothing leaves the machine.
 
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, linkSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, linkSync, chmodSync, chownSync, fchownSync, symlinkSync, lstatSync, openSync, fstatSync, closeSync, constants as fsConstants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -10,8 +10,14 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   git, repoFromUrl, ghApi, changedFiles, fileRecords, gitQuoted, patchOf, branchCommits, baseRef, buildChange, packChange, tarOf, checkChange, reviewLocal, parseArgs, hostSettings, earlierReview,
-  keptReads, keepRead, earlierRows, splitCommand, keptLine, probeReads, runReview, packedTrust,
+  keptReads, keepRead, earlierRows, splitCommand, keptLine, probeReads, runReview, packedTrust, recordLocalApprove,
 } from './local.mjs';
+import { approvedLocally, localReadFile, localReadRecord } from './review.mjs';
+
+// The review in CI takes no record on a system that cannot refuse a link at open (review.test.mjs
+// checks that). So that what is written here can be read back there too, the flag is given to it
+// as one that asks for nothing.
+const READS_IO = fsConstants.O_NOFOLLOW === undefined ? { constants: { ...fsConstants, O_NOFOLLOW: 0 } } : {};
 import { REVIEWER_LOGIN, DEPENDABOT_LOGIN, renderBody, TRUST_PATH, TRUST_QUERY, LIMITS, systemWithTrust } from './review.mjs';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -646,6 +652,164 @@ console.log('\n  the review command, its output saved through a pipe');
   try { read = earlierReview(out, 'review1.txt'); } catch (e) { read = e; }
   check('a long verdict written to a slow pipe arrives whole and reads back by earlierReview',
     x.status === 0 && status === 0 && out.length > 2 ** 20 && read?.state === 'APPROVED' && read.body.includes(summary) && SHA_RE.test(read.commit_id));
+  rmSync(dir, { recursive: true, force: true });
+}
+
+console.log('\n  an approval goes on record where the host keeps them');
+{
+  const rdir = mkdtempSync(join(tmpdir(), 'redline-local-reads-'));
+  const A = 'a'.repeat(40);
+  // What a file holds, or null when it is not there: a record that was not written fails its
+  // check and does not end the suite.
+  const textOf = (f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
+  const modeOf = (f) => { try { return lstatSync(f).mode & 0o777; } catch { return null; } };
+  // Written under a umask that would leave the group nothing: the mode is the record's own.
+  const umask = process.umask(0o077);
+  const file = recordLocalApprove(rdir, A, '2026-11-30T00:00:00.000Z');
+  process.umask(umask);
+  check('recordLocalApprove writes the record under the commit\'s name, and nothing else is left in the directory',
+    file === localReadFile(rdir, A) && textOf(file) === `${JSON.stringify(localReadRecord(A, '2026-11-30T00:00:00.000Z'))}\n` && readdirSync(rdir).join() === `${A}.json`);
+  check('...which the review in CI takes as an approval of that commit, and of no other', approvedLocally(rdir, A, null, READS_IO) === true && approvedLocally(rdir, 'b'.repeat(40), null, READS_IO) === false);
+  if (process.platform !== 'win32') check('...readable by the directory\'s group and by no one else, whatever the umask', modeOf(file) === 0o640);
+  recordLocalApprove(rdir, A, '2026-11-30T01:00:00.000Z');
+  check('a second approval of the same commit replaces the record: the file is the second record whole, and CI takes it',
+    textOf(file) === `${JSON.stringify(localReadRecord(A, '2026-11-30T01:00:00.000Z'))}\n` && readdirSync(rdir).length === 1 && approvedLocally(rdir, A, null, READS_IO) === true);
+  const refused = (head) => { try { recordLocalApprove(rdir, head); return ''; } catch (e) { return e.message; } };
+  check('a head that is not a full sha is refused before anything is written', refused('../x') === 'the reviewed head is not a full sha' && refused(A.slice(1)) === 'the reviewed head is not a full sha' && refused(undefined) === 'the reviewed head is not a full sha' && readdirSync(rdir).length === 1);
+  let gone = null;
+  try { recordLocalApprove(join(rdir, 'no-such-directory'), A); } catch (e) { gone = e; }
+  check('a directory that is not there is an error: the host makes it, this does not', gone?.code === 'ENOENT' && !existsSync(join(rdir, 'no-such-directory')));
+  // The other name is taken already (another writer's): this call fails and leaves that file as it is.
+  const held = join(rdir, 'held');
+  mkdirSync(held);
+  writeFileSync(join(held, '.other.tmp'), 'another writer');
+  let taken = null;
+  try { recordLocalApprove(held, A, 'x', { tmpName: () => '.other.tmp' }); } catch (e) { taken = e; }
+  check('a name another writer holds is an error, and their file is left as it is',
+    taken?.code === 'EEXIST' && readdirSync(held).join() === '.other.tmp' && readFileSync(join(held, '.other.tmp'), 'utf8') === 'another writer');
+  if (typeof process.getuid === 'function') {
+    // The record goes to the directory's group, not the writer's: root may give a file to any
+    // group, and another account to one of its own. Where this account has no second group to
+    // try, the check is left out.
+    const mine = process.getegid();
+    const other = process.getuid() === 0 ? 54321 : process.getgroups().find((g) => g !== mine);
+    if (other !== undefined) {
+      const gdir = join(rdir, 'grouped');
+      mkdirSync(gdir);
+      chownSync(gdir, process.getuid(), other);
+      const g = recordLocalApprove(gdir, A);
+      const gidOf = (f) => { try { return lstatSync(f).gid; } catch { return null; } };
+      check('the record is given to the directory\'s group, whatever the writer\'s own is', gidOf(g) === other && gidOf(g) !== mine && modeOf(g) === 0o640 && readdirSync(gdir).length === 1);
+    }
+    // The group change refused, as it is for a group the writer is not in: an error, the file this
+    // call made is removed, and no record is left. The change is asked of the open file, not of
+    // its name.
+    const fdir = join(rdir, 'refused');
+    mkdirSync(fdir);
+    const asked = [];
+    let refusedBy = null;
+    try {
+      recordLocalApprove(fdir, A, 'x', { fchown: (fd, uid, gid) => { asked.push([typeof fd, uid, gid]); const e = new Error('operation not permitted'); e.code = 'EPERM'; throw e; } });
+    } catch (e) { refusedBy = e; }
+    check('a group change that is refused is an error, and nothing is left in the directory',
+      refusedBy?.code === 'EPERM' && readdirSync(fdir).length === 0 && asked.length === 1 && asked[0][0] === 'number' && asked[0][1] === process.getuid() && asked[0][2] === lstatSync(fdir).gid);
+    // Another writer of the directory puts a link to a file of theirs under the other name, after
+    // this call made its file and before it changes the group and the mode. Both changes reach
+    // the file this call opened and not the link's target: the target keeps its group and mode.
+    const sdir = join(rdir, 'swapped');
+    mkdirSync(sdir);
+    const victim = join(rdir, 'victim');
+    writeFileSync(victim, 'not a record\n', { mode: 0o600 });
+    // The target is looked at through one file it holds open, before and after, so what is
+    // compared is that file's own owner, group and mode.
+    const victimFd = openSync(victim, 'r');
+    const before = fstatSync(victimFd);
+    let swapped = true;
+    try {
+      recordLocalApprove(sdir, A, 'x', {
+        tmpName: () => '.swap.tmp',
+        fchown: (fd, uid, gid) => { rmSync(join(sdir, '.swap.tmp')); symlinkSync(victim, join(sdir, '.swap.tmp')); return fchownSync(fd, uid, gid); },
+      });
+    } catch { swapped = false; }
+    const after = fstatSync(victimFd);
+    const held = readFileSync(victimFd, 'utf8');
+    closeSync(victimFd);
+    check('a link put under the other name does not turn the group or the mode change onto its target',
+      swapped && (after.mode & 0o777) === 0o600 && after.gid === before.gid && after.uid === before.uid && held === 'not a record\n');
+    const isLink = (f) => { try { return lstatSync(f).isSymbolicLink(); } catch { return false; } };
+    check('...and what then stands under the record\'s name is that link, which the review in CI does not take', isLink(localReadFile(sdir, A)) && approvedLocally(sdir, A, null, READS_IO) === false);
+  }
+  rmSync(rdir, { recursive: true, force: true });
+}
+{
+  // The review command on the host, with a model that approves or asks for changes. The record is
+  // written for an approval only, in the directory the host's settings name, and stdout stays the
+  // review alone.
+  const { createServer } = await import('node:http');
+  const dir = mkdtempSync(join(tmpdir(), 'redline-local-record-'));
+  const reads = join(dir, 'reads');
+  mkdirSync(reads);
+  const x = spawnSync('tar', ['-x', '-f', '-'], { cwd: dir, input: packChange(repo, buildChange(repo, { base: 'main', repo: 'askalf/r' })) });
+  const head = JSON.parse(readFileSync(join(dir, 'change.json'), 'utf8')).head.sha;
+  let answer = 'APPROVE';
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/json');
+      const input = answer === 'APPROVE' ? { verdict: 'APPROVE', summary: 'Fine.', findings: [] }
+        : { verdict: 'REQUEST_CHANGES', summary: 'One issue.', findings: [{ severity: 'blocking', file: 'src/keep.js', line: 2, quote: '+const b = process.env.TOKEN;', problem: 'Keeps the token in a module constant.' }] };
+      res.end(JSON.stringify({ content: [{ type: 'tool_use', id: 's1', name: 'redline_submit', input }] }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const host = `DARIO_URL=http://127.0.0.1:${server.address().port}\nDARIO_API_KEY=k\nREDLINE_MODEL=routine\nREDLINE_DEEP_MODEL=routine\n`;
+  writeFileSync(join(dir, 'prompt.md'), 'sys\n');
+  const review = async (envText, says = 'APPROVE', more = {}) => {
+    answer = says;
+    writeFileSync(join(dir, 'host.env'), envText);
+    const { REDLINE_LOCAL_READS: _unset, ...clean } = process.env;
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./local.mjs', import.meta.url)), 'review', dir],
+      { env: { ...clean, REDLINE_ENV_FILE: join(dir, 'host.env'), REDLINE_PROMPT_FILE: join(dir, 'prompt.md'), ...more }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = []; const errs = [];
+    child.stdout.on('data', (d) => out.push(d)); child.stderr.on('data', (d) => errs.push(d));
+    const status = await new Promise((r) => child.on('close', r));
+    return { status, out: Buffer.concat(out).toString('utf8'), err: Buffer.concat(errs).toString('utf8') };
+  };
+  const asked = await review(`${host}REDLINE_LOCAL_READS=${reads}\n`, 'REQUEST_CHANGES');
+  check('a review that asks for changes puts nothing on record', x.status === 0 && asked.status === 1 && asked.out.includes('Keeps the token in a module constant.') && readdirSync(reads).length === 0 && !asked.err.includes('on record'));
+  const none = await review(host);
+  check('an approval with no directory set puts nothing on record and says nothing of one', none.status === 0 && readdirSync(reads).length === 0 && !none.err.includes('on record'));
+  const ok = await review(`${host}REDLINE_LOCAL_READS=${reads}\n`);
+  check('an approval is put on record for the reviewed commit, and stderr says where',
+    ok.status === 0 && readdirSync(reads).join() === `${head}.json` && approvedLocally(reads, head, null, READS_IO) === true
+    && ok.err.includes(`redline local: the approval of ${head.slice(0, 7)} is on record as ${localReadFile(reads, head)}\n`));
+  let read = null;
+  try { read = earlierReview(ok.out, 'review.txt'); } catch (e) { read = e; }
+  check('...and the review on stdout is as it was: it reads back, and holds no word of the record', read?.state === 'APPROVED' && read.commit_id === head && !ok.out.includes('on record'));
+  rmSync(localReadFile(reads, head), { force: true });
+  const fromEnv = await review(host, 'APPROVE', { REDLINE_LOCAL_READS: reads });
+  check('a directory named in the environment alone is written to, as the review in CI reads the setting there',
+    fromEnv.status === 0 && approvedLocally(reads, head, null, READS_IO) === true && fromEnv.err.includes('is on record as'));
+  rmSync(localReadFile(reads, head), { force: true });
+  const fileWins = await review(`${host}REDLINE_LOCAL_READS=${reads}\n`, 'APPROVE', { REDLINE_LOCAL_READS: join(dir, 'from-the-environment') });
+  check('...and the host\'s files come before the environment', fileWins.status === 0 && approvedLocally(reads, head, null, READS_IO) === true && !existsSync(join(dir, 'from-the-environment')));
+  rmSync(localReadFile(reads, head), { force: true });
+  const models = join(dir, 'models.env');
+  writeFileSync(models, `REDLINE_LOCAL_READS=${reads}\n`);
+  const fromModels = await review(`${host}REDLINE_LOCAL_READS=${join(dir, 'elsewhere')}\nREDLINE_MODELS_FILE=${models}\n`);
+  check('the directory the models file names is the one written to, as the review in CI reads it', fromModels.status === 0 && approvedLocally(reads, head, null, READS_IO) === true && !existsSync(join(dir, 'elsewhere')));
+  rmSync(localReadFile(reads, head), { force: true });
+  const missing = await review(`${host}REDLINE_LOCAL_READS=${join(dir, 'gone')}\n`);
+  check('a directory that is not there: the review stands, exit 0, and stderr says the approval is not on record',
+    missing.status === 0 && missing.out.includes('(nothing posted): APPROVE') && missing.err.includes(`redline local: the approval of ${head.slice(0, 7)} is not on record (ENOENT)\n`) && !existsSync(join(dir, 'gone')));
+  const relative = await review(`${host}REDLINE_LOCAL_READS=reads/here\n`);
+  check('a directory that is not an absolute path: the same, with the reason', relative.status === 0 && relative.err.includes(`redline local: the approval of ${head.slice(0, 7)} is not on record (REDLINE_LOCAL_READS must be an absolute path)\n`));
+  writeFileSync(models, 'REDLINE_LOCAL_READS=reads/here\n');
+  const relModels = await review(`${host}REDLINE_LOCAL_READS=${reads}\nREDLINE_MODELS_FILE=${models}\n`);
+  check('...and so when the models file is where it is written: the review is not stopped by a setting it only records with',
+    relModels.status === 0 && relModels.out.includes('(nothing posted): APPROVE') && readdirSync(reads).length === 0
+    && relModels.err.includes(`redline local: the approval of ${head.slice(0, 7)} is not on record (REDLINE_LOCAL_READS must be an absolute path)\n`));
+  server.close();
   rmSync(dir, { recursive: true, force: true });
 }
 

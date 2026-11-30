@@ -96,6 +96,47 @@ the last request and leaves the PR to a person, under the rule `round-cap`. A di
 artifact, is reused, and the run writes it to its own `verdict.json` so every finished run carries
 the verdict of its head.
 
+Where the host sets `REDLINE_LOCAL_READS` to a directory, there is also a hold for a local review.
+After two request-changes rounds, a head of a pull request whose author GitHub calls the owner, a
+member or a collaborator is read only when an approving local review of that very commit is on
+record in the directory (`local.mjs`, below, writes the record when its review on the host
+approves). A head with no record gets the cap's notice at two rounds, under the same rule
+`round-cap` and with no model call; the notice says that the cap is two for a head with no record
+and what it is for a head that has one. For a head that has a record the round cap stands as
+before, and at the cap the cap's own notice is given whether or not there is a record.
+
+Rounds are counted as for the cap, by the same code: the larger of the heads the history shows
+and the count a notice there states, from Redline's newest approval on. The hold takes the
+limits of that count with it:
+
+- A run reads the newest 40 verdicts. On a pull request with enough held pushes for its first
+  requests to leave that window, heads read after the notices add to what the window shows and
+  not to the count the notices state, so the count can come out lower than the rounds there
+  were. The notices still state two or more, so a pushed head is still held without a record;
+  what comes out lower is the count the round cap is compared with.
+- A run's verdict stands at the time its run was made. A run that GitHub runs again keeps that
+  time, though its verdict was given later; that is how the round cap orders a re-run too.
+
+A verdict standing at a head is reused when a run reads that head again (the branch moved back to
+it). The run writes it to its own `verdict.json` with `standing_since`, the time it was first
+given, and it is read back at that time: a reused approval does not clear requests made since it
+was given, and a reused notice does not carry its count past an approval given since. (A verdict
+posted on a public repository keeps the time it was posted, and a copy beside it is not read.)
+- A dispatch with `reread` reads a head whatever is on record.
+
+An author
+from outside the repository cannot run the review on the host, so no hold is put on one. A
+dispatch with `reread` reads a held head, as it reads one past the cap.
+
+A record is a file named `<full sha>.json` that holds
+`{"version":1,"head_sha":"<sha>","verdict":"APPROVE","at":"<time>"}` in at most 4,096 bytes. It is
+opened with a link refused at open and without blocking, and what was opened is what is read. A
+system that cannot refuse a link at open takes no record at all, so every head past two rounds
+is held there. A file by that name that is not such a record is not taken, and the log names the
+file without its content. Whoever can write the directory can have any head
+read and nothing more: the head is then reviewed as any head is. The account the review runs
+under needs to read the directory and should not be able to write it.
+
 ### The trust boundary
 
 A repository can state who its owners trust inside it, such as the accounts on a runner host or a
@@ -162,6 +203,13 @@ one. Both are read trimmed.
 There it must be a whole number from 0 to 999 (0 turns the cap
 off): anything else ends the run. The env file's own `REDLINE_ROUND_CAP` is read as before, and a
 value there that is not such a number counts as the default.
+
+The file may set `REDLINE_LOCAL_READS` too, the directory of local review records (the hold,
+above): an absolute path, or blank for no hold. It replaces the env file's, with no note in the
+log. The value judged is the one left after the models file is laid over the env file: when
+that is set and is not an absolute path, a review in CI ends, and a local review goes on and
+leaves its approval off the record (below). A relative path in the env file that the models
+file replaces with an absolute one is never judged.
 
 Every run lists the models dario serves on `GET /v1/models` (its Claude catalog and the ChatGPT
 seat's models, whatever the key), prints them in the log, and writes `models.json`: the pins, their
@@ -311,6 +359,24 @@ remove the directory.
 Only committed work is reviewed, against the merge base with origin's default branch (`--base`
 names another). A local review spends the same model budget as one in CI, the deep key included
 when the change routes there.
+
+When the host's settings name a directory in `REDLINE_LOCAL_READS` (the models file's, else the
+env file's, else the environment's, as the review in CI reads it), `review` puts an approval on
+record there: `<directory>/<full sha>.json` for the
+commit it reviewed, written whole under another name and moved into place. The record is given
+to the directory's group and made readable by it (mode 0640), whatever the writer's own group
+and umask are. The group and the mode are changed on the file the command opened and not by its
+name, so they cannot reach something another writer of the directory puts under that name or
+its target. The move into place and the removal after a failed step are by name: they move or
+remove whatever is under the temporary name then, which may be another writer's. The review in CI reads it when it holds a head for a local review (the hold,
+above). A request for changes puts nothing on record. The directory is the host's to make: its
+group is the one the account of the review in CI reads through, and that account should have no
+way to write it. When the directory is not there, or cannot be written, or the record cannot be
+given to its group, or the setting is not an absolute path, the review stands, its exit status
+is the same, nothing is left in the directory, and stderr says that the approval is not on
+record. The sha is the one the pack names
+for its head: the host does not compare the packed tree with it. A record stays until the host
+removes it.
 
 ## Dashes and credits: `public-text.yml` and `public-text.mjs`
 
