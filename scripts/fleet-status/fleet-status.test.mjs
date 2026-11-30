@@ -836,7 +836,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   let runs = 0;
   for (let turn = 1; reached.size < 10 && turn <= 12; turn++, runs++) for (const h of headsOf(budget(turn))) reached.add(h);
   check('CLI: later runs start further round, so every head is reached within a few runs though no run reaches them all',
-    reached.size === 10 && runs <= 8, `${reached.size} heads in ${runs} runs`);
+    reached.size === 10 && runs <= 8);
   const roomy = budget(1, 1000);
   check('CLI: with the allowance to spare the reconciliation reaches every head', roomy.status === 0 && headsOf(roomy).length === 10 && !/::notice::stopped/.test(roomy.out));
   const eventRun = run(fixture({ several: true, pulls: many, reviewsOf: manyReviews, quota: { limit: 1000, remaining: 100 } }), { PR: '20' });
