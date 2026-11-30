@@ -114,11 +114,14 @@ limits of that count with it:
   not to the count the notices state, so the count can come out lower than the rounds there
   were. The notices still state two or more, so a pushed head is still held without a record;
   what comes out lower is the count the round cap is compared with.
-- A verdict standing at a head is reused when a run reads that head again (the branch moved back
-  to it), and is written into that run's `verdict.json`, where it stands at that run's time.
-  A notice reused after an approval carries its count past the approval, and the next head is
-  held without a record although no round was asked since. An approval reused after requests
-  clears them, and the next head is read without a record.
+- A run's verdict stands at the time its run was made. A run that GitHub runs again keeps that
+  time, though its verdict was given later; that is how the round cap orders a re-run too.
+
+A verdict standing at a head is reused when a run reads that head again (the branch moved back to
+it). The run writes it to its own `verdict.json` with `standing_since`, the time it was first
+given, and it is read back at that time: a reused approval does not clear requests made since it
+was given, and a reused notice does not carry its count past an approval given since. (A verdict
+posted on a public repository keeps the time it was posted, and a copy beside it is not read.)
 - A dispatch with `reread` reads a head whatever is on record.
 
 An author

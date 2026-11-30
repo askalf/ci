@@ -14,7 +14,7 @@ import {
 } from './review.mjs';
 import { deflateRawSync } from 'node:zlib';
 import * as reviewModule from './review.mjs';
-import { HOLD_AFTER_ROUNDS, LOCAL_READS_KEY, LOCAL_READ_MAX_BYTES, localReadsDir, localReadFile, localReadRecord, approvedLocally, holdApplies, stoppedAt } from './review.mjs';
+import { HOLD_AFTER_ROUNDS, LOCAL_READS_KEY, LOCAL_READ_MAX_BYTES, localReadsDir, localReadFile, localReadRecord, approvedLocally, holdApplies, stoppedAt, standsFrom } from './review.mjs';
 import { constants as fsConstants, openSync } from 'node:fs';
 import { protectedIn, baseAttributes, capturedFindings, PROTECTED_ATTR, trustBoundary, trustFromAnswer, systemWithTrust, trustWithin, TRUST_PATH } from './review.mjs';
 import { withRetry, OutOfTime, darioAccess, socketFetch, withDarioSocket, callModelWith, modelContext, DEFAULT_MODEL } from './review.mjs';
@@ -2555,9 +2555,45 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       }));
       const { ctx, calls } = back();
       const r = await runReview({ ...ctx, headSha: sha(5), localReads: reads });
-      check('a notice standing at the head is reused: request changes, no model call, nothing posted, and this run writes the same notice',
+      check('a notice standing at the head is reused: request changes, no model call, nothing posted, and this run writes it with the time it was first given',
         r.outcome === 'existing' && r.verdict === 'REQUEST_CHANGES' && calls.model.length === 0 && calls.posted.length === 0
-        && r.record?.body === heldVr(sha(5)).body && r.record.event === 'REQUEST_CHANGES' && r.record.posted === false && verdictProblem(r.record) === null);
+        && r.record?.body === heldVr(sha(5)).body && r.record.event === 'REQUEST_CHANGES' && r.record.posted === false
+        && r.record.standing_since === '2026-11-08T05:00:00Z' && verdictProblem(r.record) === null);
+    }
+    {
+      // The branch moved back to a head, both ways, on a pull request whose verdicts are in the
+      // runs alone. A copy written with the time it was first given keeps its place; one dated
+      // by its own run (what a copy without the time did) takes a new one.
+      const at = (id) => `2026-11-08T0${id}:00:00Z`;
+      // Each run is titled for the head its verdict is at: a run whose title names another head is
+      // not read (earlierVerdicts), so a copy under a run of its own head would prove nothing.
+      const histOf = (rows) => withIo(world({
+        runs: rows.map(([id, v]) => run(id, { display_title: title(v.head_sha) })).reverse(), artifacts: artsOf(rows.map(([id]) => id)),
+        zips: Object.fromEntries(rows.map(([id, v]) => [100 + id, makeZip('verdict.json', JSON.stringify(v))])),
+        turns: [submit(APPROVE)], association: 'OWNER',
+      }));
+      // An approval at head 5, two requests (6, 7), then a run at head 5 again that reused the
+      // approval. The two requests stand: the next head is held.
+      const approvedCopy = (since) => ({ ...vr(sha(5), 'APPROVE', 'approved at 5555555'), ...(since ? { standing_since: since } : {}) });
+      const back1 = (since) => histOf([[5, vr(sha(5), 'APPROVE', 'approved at 5555555')], [6, vr(sha(6))], [7, vr(sha(7))], [8, { ...approvedCopy(since) }]]);
+      const { ctx, calls } = back1(at(5));
+      const r = await runReview({ ...ctx, localReads: reads, log: () => {} });
+      check('an approval reused after two requests keeps its first time: the requests stand, and a head with no record is held',
+        r.held === true && r.rounds === 2 && calls.model.length === 0);
+      const { ctx: old, calls: oldCalls } = back1(null);
+      const o = await runReview({ ...old, localReads: reads });
+      check('...where a copy dated by its own run cleared them and the head was read', o.outcome === 'posted' && oldCalls.model.length === 1);
+      // Two requests (1, 2), a hold notice at head 3, an approval at head 4, then a run at head 3
+      // again that reused the notice. The approval stands: no round since, the next head is read.
+      const notice3 = vr(sha(3), 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, sha(3), { full: 4 }));
+      const back2 = (since) => histOf([[1, vr(sha(1))], [2, vr(sha(2))], [3, notice3], [4, vr(sha(4), 'APPROVE', 'approved at 4444444')], [6, { ...notice3, ...(since ? { standing_since: since } : {}) }]]);
+      const { ctx: c2, calls: k2 } = back2(at(3));
+      const r2 = await runReview({ ...c2, localReads: reads });
+      check('a notice reused after an approval keeps its first time: the approval stands, no round since, and the head is read with no record',
+        r2.outcome === 'posted' && r2.held === undefined && k2.model.length === 1);
+      const { ctx: o2, calls: ok2 } = back2(null);
+      const p2 = await runReview({ ...o2, localReads: reads });
+      check('...where a copy dated by its own run carried the count past the approval and held it', p2.held === true && ok2.model.length === 0);
     }
     {
       // A window filled by runs at one held head, each reusing the notice: its count is still
@@ -2579,6 +2615,19 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       const { ctx: again, calls: againCalls } = copies({ heads: [h5] });
       const a = await runReview({ ...again, headSha: h5, localReads: reads });
       check('...and one more run at the held head reuses it', a.outcome === 'existing' && againCalls.model.length === 0 && a.record?.body === notice.body);
+    }
+    check('standsFrom: the run\'s own time, or the earlier time a reused verdict was first given; a later time or one that is no time is not taken',
+      standsFrom({}, '2026-11-08T05:00:00Z') === '2026-11-08T05:00:00Z' && standsFrom({ standing_since: '2026-11-08T04:00:00Z' }, '2026-11-08T05:00:00Z') === '2026-11-08T04:00:00Z'
+      && standsFrom({ standing_since: '2026-11-08T05:00:00Z' }, '2026-11-08T05:00:00Z') === '2026-11-08T05:00:00Z' && standsFrom({ standing_since: '2026-11-08T06:00:00Z' }, '2026-11-08T05:00:00Z') === '2026-11-08T05:00:00Z'
+      && standsFrom({ standing_since: 'soon' }, '2026-11-08T05:00:00Z') === '2026-11-08T05:00:00Z' && standsFrom({ standing_since: 5 }, '2026-11-08T05:00:00Z') === '2026-11-08T05:00:00Z'
+      && standsFrom({ standing_since: '2026-11-08T04:00:00Z' }, '') === '' && standsFrom(null, 'x') === 'x');
+    {
+      const base = { repo: 'askalf/r', pr: 7, headSha: HEAD, event: 'APPROVE', body: 'ok', posted: false };
+      check('verdictRecord writes standing_since only for a reused verdict, and verdictProblem takes a time there and nothing else',
+        !('standing_since' in verdictRecord(base)) && !('standing_since' in verdictRecord({ ...base, standingSince: '' })) && !('standing_since' in verdictRecord({ ...base, standingSince: 5 }))
+        && verdictRecord({ ...base, standingSince: '2026-11-08T04:00:00Z' }).standing_since === '2026-11-08T04:00:00Z'
+        && verdictProblem(verdictRecord(base)) === null && verdictProblem(verdictRecord({ ...base, standingSince: '2026-11-08T04:00:00Z' })) === null
+        && verdictProblem({ ...verdictRecord(base), standing_since: 'soon' }) === 'standing_since must be a time' && verdictProblem({ ...verdictRecord(base), standing_since: 5 }) === 'standing_since must be a time');
     }
     check('localReadsDir: unset or blank is no directory, a path is read trimmed, and one that is not absolute is refused',
       localReadsDir(undefined) === '' && localReadsDir('') === '' && localReadsDir('  ') === '' && localReadsDir(' /var/lib/reads ') === '/var/lib/reads'

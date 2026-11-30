@@ -677,9 +677,19 @@ export function earlierReviewsSection(reviews, headSha) {
 export const VERDICT_VERSION = 1;
 export const VERDICT_EVENTS = ['APPROVE', 'REQUEST_CHANGES', 'COMMENT'];
 
-/** verdict.json: the review exactly as it is (or would be) posted, and whether it was. */
-export function verdictRecord({ repo, pr, headSha, event, body, comments = [], posted }) {
-  return { version: VERDICT_VERSION, repo, pr, head_sha: headSha, event, body, comments, posted: posted === true };
+/**
+ * verdict.json: the review exactly as it is (or would be) posted, and whether it was.
+ * `standingSince`, for a verdict this run did not give but found standing at the head and reused,
+ * is the time it was first given (`standing_since`): the copy then keeps that verdict's place
+ * among the pull request's verdicts. Dated by its own run, a reused approval would stand after
+ * requests made since it was given and clear them, and a reused notice would stand after an
+ * approval given since and hold a head again.
+ */
+export function verdictRecord({ repo, pr, headSha, event, body, comments = [], posted, standingSince }) {
+  return {
+    version: VERDICT_VERSION, repo, pr, head_sha: headSha, event, body, comments, posted: posted === true,
+    ...(typeof standingSince === 'string' && standingSince ? { standing_since: standingSince } : {}),
+  };
 }
 
 /** Why a parsed verdict.json is malformed, or null. The ops tick applies its own checks as well. */
@@ -698,6 +708,7 @@ export function verdictProblem(v) {
     }
   }
   if (typeof v.posted !== 'boolean') return 'posted must be true or false';
+  if (v.standing_since !== undefined && (typeof v.standing_since !== 'string' || !Number.isFinite(Date.parse(v.standing_since)))) return 'standing_since must be a time';
   return null;
 }
 
@@ -895,10 +906,21 @@ export function reviewRunsOf(runs, { repo, pr, defaultBranch }) {
   return out;
 }
 
+/**
+ * The time a run's verdict stands from: the run's own, or, for a verdict the run only reused
+ * (standing_since), the earlier time it was first given. A time that is not a time, or is later
+ * than the run's own, is not taken. Pure.
+ */
+export function standsFrom(v, runAt) {
+  const since = Date.parse(typeof v?.standing_since === 'string' ? v.standing_since : '');
+  const own = Date.parse(runAt ?? '');
+  return Number.isFinite(since) && Number.isFinite(own) && since <= own ? v.standing_since : runAt;
+}
+
 /** A verdict.json as a review row, the shape the posted reviews have, so every reader treats it alike. */
 export function verdictAsReview(v, run) {
   const state = v.event === 'APPROVE' ? 'APPROVED' : v.event === 'REQUEST_CHANGES' ? 'CHANGES_REQUESTED' : 'COMMENTED';
-  return { user: { login: REVIEWER_LOGIN }, state, commit_id: v.head_sha, body: v.body, html_url: run.url, submitted_at: run.at, from_run: run.id };
+  return { user: { login: REVIEWER_LOGIN }, state, commit_id: v.head_sha, body: v.body, html_url: run.url, submitted_at: standsFrom(v, run.at), from_run: run.id };
 }
 
 /** The bytes of a GitHub read as the read token: an artifact zip, which the API answers with a redirect fetch follows. */
@@ -2071,12 +2093,13 @@ export async function runReview(ctx) {
   const reviews = mergeVerdicts(postedReviews, await earlierVerdicts(ctx, { pr }));
   // A re-read reviews the head again: the verdict standing there is the one being reconsidered. A
   // standing verdict is written to verdict.json too, so this run carries it like the run that made
-  // it; a dry run writes nothing.
+  // it; a dry run writes nothing. The copy says when the verdict was first given (standing_since),
+  // so it keeps that verdict's place among the pull request's verdicts (verdictRecord).
   const standing = ctx.reread ? null : verdictAtHead(reviews, headSha);
   if (standing) {
     const verdict = standing.state === 'APPROVED' ? 'APPROVE' : 'REQUEST_CHANGES';
     const record = !ctx.dryRun && typeof standing.body === 'string' && standing.body.trim()
-      ? verdictRecord({ repo, pr: n, headSha, event: verdict, body: standing.body, comments: [], posted: !standing.from_run })
+      ? verdictRecord({ repo, pr: n, headSha, event: verdict, body: standing.body, comments: [], posted: !standing.from_run, standingSince: standing.submitted_at })
       : undefined;
     return { outcome: 'existing', verdict, url: standing.html_url, record };
   }
