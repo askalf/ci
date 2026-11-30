@@ -2,7 +2,7 @@
 // A throwaway git repository stands in for the workstation's branch; the model is stubbed through
 // ctx.fetch, so nothing leaves the machine.
 
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, linkSync, chmodSync, chownSync, fchownSync, symlinkSync, lstatSync, statSync, openSync, fstatSync, closeSync, constants as fsConstants } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, linkSync, chmodSync, chownSync, fchownSync, symlinkSync, lstatSync, openSync, fstatSync, closeSync, constants as fsConstants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { PassThrough } from 'node:stream';
