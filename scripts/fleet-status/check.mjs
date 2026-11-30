@@ -539,6 +539,38 @@ export const SELF_TEST_TRIGGERS = [
  */
 export const SELF_TEST_TRIGGERS_EVERY_PR = SELF_TEST_TRIGGERS.slice(0, 3);
 
+/**
+ * A workflow's `on:` block as { trigger: [the lines under it, trimmed] }, read by structure: the
+ * triggers are the keys at the indentation of the block's first line, whatever that width is, and
+ * a trigger's lines are the deeper ones after it, or list items written flush with it, which YAML
+ * reads as its value. Null when the block is not a mapping of bare `key:` lines (an inline or flow
+ * form, a key with a value on its line, a line shallower than the first, a key twice).
+ */
+export function triggersOf(y) {
+  if (!/^on:[ \t]*(#.*)?$/m.test(y)) return null;
+  const lines = onBlock(y).split('\n').slice(1).map((l) => l.trimEnd()).filter((l) => l.trim() !== '');
+  if (!lines.length) return null;
+  const width = (l) => /^ */.exec(l)[0].length;
+  const top = width(lines[0]);
+  const out = {};
+  let key = null;
+  for (const l of lines) {
+    const w = width(l);
+    const text = l.trim();
+    if (w < top) return null;
+    if (w === top && !text.startsWith('- ')) {
+      const k = /^([\w-]+):$/.exec(text)?.[1];
+      if (!k || Object.hasOwn(out, k)) return null;
+      key = k;
+      out[k] = [];
+    } else {
+      if (key === null) return null;
+      out[key].push(text);
+    }
+  }
+  return out;
+}
+
 /** The grants the status and backfill jobs hold, exactly: what the action reads, and statuses. */
 export const STATUS_PERMISSIONS = ['contents: read', 'pull-requests: read', 'issues: read', 'checks: read', 'statuses: write'];
 
@@ -839,19 +871,21 @@ export function checkCaller(dir, opts = {}) {
     // either order. A per-commit backfill on a dispatch alone still passes, for the caller that
     // moved before this rule and whose pin has to reach it before it can add the schedule; that
     // allowance goes with EARLIER_TRIGGERS.
-    // The block is read line by line with its indentation, so a schedule written under
-    // workflow_dispatch, which declares no scheduled event, is not taken for one: the two keys
-    // are siblings at the block's own indentation, and the one cron sits under schedule. The cron
-    // may be quoted either way.
-    const blines = onBlock(backfill.y).split('\n').map((l) => l.trimEnd()).filter((l) => l.trim() !== '').join('\n');
-    const cron = '    - cron: (?:\'([^\'\n]*)\'|"([^"\\\\\n]*)")';
-    const sched = new RegExp(`^(?:  schedule:\n${cron}\n  workflow_dispatch:|  workflow_dispatch:\n  schedule:\n${cron})$`).exec(blines);
-    const expr = sched ? sched.slice(1).find((x) => x !== undefined) : null;
+    // The block is read as structure, not as columns (triggersOf): a schedule written under
+    // workflow_dispatch declares no scheduled event and is not taken for one, while any
+    // indentation width, a cron list written flush with its key, and either quote are the same
+    // workflow to GitHub and to this check.
+    const btriggers = triggersOf(backfill.y);
+    const dispatchAlone = btriggers !== null && Object.keys(btriggers).join() === 'workflow_dispatch' && btriggers.workflow_dispatch.length === 0;
+    const scheduled = btriggers !== null && Object.keys(btriggers).sort().join() === 'schedule,workflow_dispatch'
+      && btriggers.workflow_dispatch.length === 0 && btriggers.schedule.length === 1;
+    const cronOf = scheduled ? /^- cron: (?:'([^']*)'|"([^"\\]*)")$/.exec(btriggers.schedule[0]) : null;
+    const expr = cronOf ? cronOf[1] ?? cronOf[2] : null;
     if (earlier) {
-      check('the backfill runs on a dispatch alone', blines === '  workflow_dispatch:');
+      check('the backfill runs on a dispatch alone', dispatchAlone);
     } else {
       check('the backfill runs on a schedule, at least hourly, and on a dispatch, or on a dispatch alone, and on nothing else',
-        blines === '  workflow_dispatch:' || (expr !== null && /^[0-5]?[0-9](?:,[0-5]?[0-9])* \* \* \* \*$/.test(expr)));
+        dispatchAlone || (expr !== null && /^[0-5]?[0-9](?:,[0-5]?[0-9])* \* \* \* \*$/.test(expr)));
       // One writer on an older pin would ignore per-commit and compute each PR alone.
       check('the backfill and the status job pin the action at the same commit',
         usesOf(backfill.y).length === 1 && usesOf(backfill.y)[0] === usesOf(own)[0]);

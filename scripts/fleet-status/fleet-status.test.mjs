@@ -553,13 +553,15 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       if (init.method === 'POST') { posted.push({ path: p, ...JSON.parse(init.body) }); return json({}, 201); }
       if (p.endsWith('/files')) return json(fx.files);
       if (p.endsWith('/reviews')) return (fx.unreadable ?? []).includes(n) ? json({ message: 'no' }, 502) : json(fx.reviewsOf?.[n] ?? fx.reviews);
-      if (p.endsWith('/comments')) return json([]);
+      if (p.endsWith('/comments')) return json(fx.commentsOf?.[Number(/[/]issues[/]([0-9]+)/.exec(p)?.[1] ?? 0)] ?? []);
       if (p.includes('/rules/branches/')) { rules++; return json(rules > 1 && fx.rulesThen ? fx.rulesThen : fx.rules); }
       if (/[/]branches[/][^/]+$/.test(p)) return json(fx.branch ?? { protected: false });
       if (p.endsWith('/statuses')) return json(posted.filter((s) => s.path.endsWith(p.split('/').at(-2))).reverse());
       if (p.endsWith('/check-runs')) return json({ check_runs: fx.checkRuns });
-      // left: PRs that are no longer open, as a lookup by number finds them.
+      // left: PRs that are no longer open, as a lookup by number finds them. detail: a PR as a
+      // read of it finds it, where that differs from what the list held a moment earlier.
       if (n && fx.left?.[n]) return json(fx.left[n]);
+      if (n && fx.detail?.[n]) return json(fx.detail[n]);
       if (fx.several && n) return json(open.find((x) => x.number === n) ?? { message: 'Not Found' }, open.some((x) => x.number === n) ? 200 : 404);
       if (/[/]pulls[/]7$/.test(p)) return json(fx.pr);
       return json({ message: 'unexpected ' + p }, 404);
@@ -854,11 +856,56 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     headsOf(short1).every((h) => short1.posted.filter((s) => s.path.endsWith(h)).length === 2));
   // Room for the first pass and its writes, not for the correction pass that follows them.
   const midPass = budget(1, 500);
-  check('CLI: the correction pass is held to the reserve too: the run stops in it with the reserve unspent',
-    midPass.status === 0 && midPass.left === FLOOR && midPass.refused === 0 && /heads of pass [12] not done/.test(midPass.out));
+  check('CLI: the correction pass is held to the reserve too: the first pass posts every head, and the run stops in the second with the reserve unspent',
+    midPass.status === 0 && midPass.left === FLOOR && midPass.refused === 0 && headsOf(midPass).length === 10
+    && /heads of pass 2 not done/.test(midPass.out) && !/of pass 1 not done/.test(midPass.out));
   const atFloor = budget(1, FLOOR + 1);
   check('CLI: with nothing above the reserve but the list, it reads the list, posts nothing and exits 0',
     atFloor.status === 0 && atFloor.posted.length === 0 && atFloor.left === FLOOR && /10 of 10 heads of pass 1 not done/.test(atFloor.out));
+  // A stop inside a head's reads is a stop, whichever read it lands on. One open PR, and exactly
+  // enough above the reserve for the list and every read but the check runs; the head already
+  // shows what unread checks would compute, so nothing would be posted either way.
+  const lone = forkAt(20, HEAD, 'c0/r');
+  const waiting = [
+    { path: `/repos/o/r/statuses/${HEAD}`, context: CONTEXTS.verify, state: 'pending', description: `Waiting on required CI at ${HEAD.slice(0, 7)}` },
+    { path: `/repos/o/r/statuses/${HEAD}`, context: CONTEXTS.review, state: 'pending', description: `Waiting on Redline at ${HEAD.slice(0, 7)}` },
+  ];
+  const cutAtChecks = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, seed: waiting, quota: { limit: 1000, remaining: FLOOR + 8 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: a stop on a head\'s last read is not taken for checks that could not be read: the head is not done, and the run says so',
+    cutAtChecks.status === 0 && cutAtChecks.posted.length === 0 && cutAtChecks.left === FLOOR && cutAtChecks.refused === 0
+    && /1 of 1 heads of pass 1 not done/.test(cutAtChecks.out));
+  for (const short of [1, 2, 3, 4, 5, 6, 7]) {
+    const r = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, seed: waiting, quota: { limit: 1000, remaining: FLOOR + short } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+    check(`CLI: ${short} above the reserve: the head is not done, nothing is posted, and nothing is spent below the reserve`,
+      r.status === 0 && r.posted.length === 0 && r.left === FLOOR && r.refused === 0 && /1 of 1 heads of pass 1 not done/.test(r.out));
+  }
+  // A list of a hundred open PRs has a second page. With one request above the reserve the first
+  // page is read and the second is not: how many heads there are is not known.
+  const hundred = Array.from({ length: 100 }, (_, i) => forkAt(100 + i, String(i).padStart(40, 'e'), `c${i}/r`));
+  const cutList = run(fixture({ several: true, pulls: hundred, reviewsOf: {}, quota: { limit: 1000, remaining: FLOOR + 1 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: a stop between pages of the list reads no head and says the list is not whole, not that no head was left',
+    cutList.status === 0 && cutList.posted.length === 0 && cutList.left === FLOOR && cutList.refused === 0
+    && /the open PRs could not be listed whole, so no head of pass 1 is done/.test(cutList.out) && !/0 of 0/.test(cutList.out));
+  // A failure before the stop is still a failure: the stop alone is what exits 0.
+  const failThenStop = run(fixture({ several: true, pulls: many, reviewsOf: manyReviews, unreadable: [many[0].number], quota: { limit: 1000, remaining: 430 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: a head that failed before the stop still fails the run, and both are reported',
+    failThenStop.status === 1 && /^#20: not reported: GET/m.test(failThenStop.out) && /::notice::stopped at the request reserve/.test(failThenStop.out) && failThenStop.left >= FLOOR && failThenStop.refused === 0);
+
+  // Each PR at a head is read itself, after the list. A same-repo code PR, verified by label and
+  // comment, shows green; the list still holds the label, and by the read of the PR it is gone.
+  const labelled = { ...samePr, number: 9, html_url: 'https://x/pull/9', labels: [{ name: 'verified' }] };
+  const labelGone = run(fixture({ several: true, rules: [], pulls: [labelled], detail: { 9: { ...labelled, labels: [] } },
+    reviewsOf: { 9: approvedAt(HEAD) }, commentsOf: { 9: [{ user: { login: VERIFIER_LOGIN }, body: `## Verification at ${HEAD}` }] },
+    seed: [{ path: `/repos/o/r/statuses/${HEAD}`, context: CONTEXTS.verify, state: 'success', description: `Verified at ${HEAD.slice(0, 7)}` },
+      { path: `/repos/o/r/statuses/${HEAD}`, context: CONTEXTS.review, state: 'success', description: `Redline approved ${HEAD.slice(0, 7)}` }] }), { ALL_OPEN: 'true' });
+  check('CLI: a label removed after the list and before the PR is read counts: the newer read decides, and verify goes back to pending',
+    labelGone.status === 0 && labelGone.posted.some((s) => s.context === CONTEXTS.verify && s.state === 'pending' && /Waiting on the Breaker/.test(s.description)));
+  const labelKept = run(fixture({ several: true, rules: [], pulls: [labelled],
+    reviewsOf: { 9: approvedAt(HEAD) }, commentsOf: { 9: [{ user: { login: VERIFIER_LOGIN }, body: `## Verification at ${HEAD}` }] },
+    seed: [{ path: `/repos/o/r/statuses/${HEAD}`, context: CONTEXTS.verify, state: 'success', description: `Verified at ${HEAD.slice(0, 7)}` },
+      { path: `/repos/o/r/statuses/${HEAD}`, context: CONTEXTS.review, state: 'success', description: `Redline approved ${HEAD.slice(0, 7)}` }] }), { ALL_OPEN: 'true' });
+  check('CLI: with the label still there the same head needs no post', labelKept.status === 0 && labelKept.posted.length === 0);
+
   const reached = new Set();
   let runs = 0;
   for (let turn = 1; reached.size < 10 && turn <= 12; turn++, runs++) for (const h of headsOf(budget(turn))) reached.add(h);

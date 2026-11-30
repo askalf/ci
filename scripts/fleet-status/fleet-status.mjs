@@ -385,6 +385,11 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         (await (await gh(`/repos/${repo}/commits/${p.head.sha}/check-runs?per_page=100&page=${n}`, token)).json()).check_runs ?? []),
     ]);
     const [rulesRead, branchRead] = await baseRead;
+    // A read the reserve stopped is not a read that failed: it must not be taken for rules or
+    // checks that could not be read, which would compute lanes from part of the facts.
+    for (const r of [rulesRead, branchRead, statusesRead, runsRead]) {
+      if (r.status === 'rejected' && r.reason instanceof BudgetStop) throw r.reason;
+    }
     // Unreadable rules or checks count as pending, as the dispatcher waits on them; neither can
     // turn fleet/verify green. A branch requires checks two ways, and both count: rulesets, and
     // classic branch protection, whose enforced contexts the branch itself lists. A protected
@@ -521,9 +526,11 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   for (let pass = 1; pass <= 3; pass++) {
     let pulls;
     try { pulls = await openPulls(); } catch (err) {
-      // The list a correction pass starts with is held to the reserve like any other request.
+      // A list is held to the reserve like any other request, its later pages included. Without
+      // the whole list there is no telling which PRs are at a head, so no head of this pass is
+      // done, and on the first pass not even how many there are.
       if (!(err instanceof BudgetStop)) throw err;
-      stopped = { pass, left: heads.size, of: heads.size };
+      stopped = { pass, list: true };
       break;
     }
     if (pass === 1) {
@@ -559,9 +566,11 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
     const next = new Set();
     // The reconciliation is the one run sized by how many PRs are open, so it is the one held to
     // the request allowance (`held`, in gh): once the unspent allowance is down to QUOTA_RESERVE
-    // of the hour's, no request of the run is sent, on any pass. That is a stop, not a failure:
-    // the head being read gets no post, the heads after it are left for a later run, and each
-    // run starts further round the heads (rotated), so those come early in a run soon after.
+    // of the hour's, no request of the run is sent, on any pass. The balance is learned from the
+    // first answer, so the first request, a page of the list, is always sent. A stop is not a
+    // failure: the head being read gets no post, the heads after it are left for a later run, and
+    // each run starts further round the heads (rotated), so those come early in a run soon after.
+    // A read or post that failed before the stop still fails the run.
     const order = allOpen && pass === 1 ? rotated([...heads].sort(), turn) : [...heads];
     let done = 0;
     for (const head of order) {
@@ -613,7 +622,9 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
     baseReads = new Map();
   }
   if (stopped) {
-    console.log(`::notice::stopped at the request reserve, ${quota.remaining} of ${quota.limit} left this hour: ${stopped.left} of ${stopped.of} heads of pass ${stopped.pass} not done; a later run starts further round`);
+    const undone = stopped.list ? `the open PRs could not be listed whole, so no head of pass ${stopped.pass} is done`
+      : `${stopped.left} of ${stopped.of} heads of pass ${stopped.pass} not done`;
+    console.log(`::notice::stopped at the request reserve, ${quota.remaining} of ${quota.limit} left this hour: ${undone}; a later run starts further round`);
   }
   if (errors.length && named) throw errors[0].err;
   for (const { members, err } of errors) {

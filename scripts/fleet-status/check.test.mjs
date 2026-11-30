@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkCaller, condOf, evalExpr, evalIf, homeOf, jobsOf, misfits, onlyStep, Other, uncomment, UNKNOWN, workflowRunList, yamlGaps } from './check.mjs';
+import { checkCaller, condOf, triggersOf, evalExpr, evalIf, homeOf, jobsOf, misfits, onlyStep, Other, uncomment, UNKNOWN, workflowRunList, yamlGaps } from './check.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -413,6 +413,20 @@ check('the same cron in double quotes passes',
   caught({ [BACKFILL]: (y) => y.replace("'23,53 * * * *'", '"23,53 * * * *"') }).length === 0);
 check('a cron under a key that is not schedule is caught',
   caught({ [BACKFILL]: (y) => y.replace('  schedule:\n', '  push:\n') }).some((n) => /backfill runs on a schedule, at least hourly/.test(n)));
+// The same triggers written another way are the same workflow: the check reads structure.
+const wide = (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n  workflow_dispatch:\n", "    schedule:\n        - cron: '23,53 * * * *'\n    workflow_dispatch:\n");
+const flush = (y) => y.replace("    - cron: '23,53 * * * *'\n", "  - cron: '23,53 * * * *'\n");
+check('the triggers indented four spaces under on: pass', caught({ [BACKFILL]: wide }).length === 0);
+check('a cron list written flush with schedule: passes', caught({ [BACKFILL]: flush }).length === 0);
+check('a dispatch alone, indented four spaces, passes for a caller on the earlier triggers and for a per-commit one',
+  caught({ [STATUS]: toEarlier, [BACKFILL]: (y) => backfillAlone(y).replace('  workflow_dispatch:\n', '    workflow_dispatch:\n') }).length === 0
+  && caught({ [BACKFILL]: (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n  workflow_dispatch:\n", '    workflow_dispatch:\n') }).length === 0);
+check('two crons flush with schedule: are still two schedules, and caught',
+  caught({ [BACKFILL]: (y) => flush(y).replace("  - cron: '23,53 * * * *'\n", "  - cron: '23,53 * * * *'\n  - cron: '0 3 * * *'\n") }).some((n) => /backfill runs on a schedule, at least hourly/.test(n)));
+check('triggersOf reads keys at the block\'s own indentation and their lines, and no inline or flow form',
+  JSON.stringify(triggersOf("on:\n    workflow_dispatch:\n    schedule:\n    - cron: 'x'\njobs:\n")) === '{"workflow_dispatch":[],"schedule":["- cron: \'x\'"]}'
+  && triggersOf('on: workflow_dispatch\njobs:\n') === null && triggersOf('on:\n  workflow_dispatch: {}\njobs:\n') === null
+  && triggersOf('on:\n  push:\n  push:\njobs:\n') === null && JSON.stringify(triggersOf('on:\n  constructor:\njobs:\n')) === '{"constructor":[]}');
 check('a caller on the earlier triggers needs no backfill', caught({ [STATUS]: toEarlier, [BACKFILL]: null }).length === 0);
 check('an hourly reconciliation at one minute passes', caught({ [BACKFILL]: (y) => y.replace("'23,53 * * * *'", "'7 * * * *'") }).length === 0);
 check('a caller on the earlier triggers may not ask for lanes per commit: it does not hear a fork PR open or any PR close',

@@ -84,14 +84,24 @@ The reconciliation is the one run sized by how many PRs are open, so it is the o
 token's hourly request allowance, which the status jobs that answer events share. A pass that
 writes nothing, with every answer on one page, costs one list, two reads per base branch and six
 per open PR; a long file list, review list or check list adds a request per further page, and a
-pass that posts is followed by another pass over the heads it wrote, up to three. Whatever the
-run costs, none of its requests is sent once the unspent allowance is down to 40% of the hour's:
-not a list, a page, a read or a post, on any pass. The run then stops, says how many heads of
-that pass were not done, and exits 0. A head is posted whole or not at all: one whose reads were
-cut short, or whose lanes could not all be posted above the reserve, gets no post. The run keeps
-nothing from one time to the next, so each starts further round the heads, by the golden ratio of
-their number: the ones a run did not reach come early in a run soon after. A run that answers an
-event is never stopped this way.
+pass that posts is followed by another pass over the heads it wrote, up to three.
+
+The run learns the allowance from GitHub's answers, so its first request, a page of the list, is
+sent before it knows the balance. From then on none of its requests is sent once the unspent
+allowance is down to 40% of the hour's: not a further page, a read or a post, on any pass. The
+run stops there and says how many heads of that pass were not done, or that the list could not
+be read whole. A stop on its own exits 0; a read or a post that failed earlier in the run still
+makes it exit 1. Other jobs spend the same allowance meanwhile, which the run sees only in the
+next answer it gets.
+
+A head whose reads were cut short gets no post, whichever read the stop landed on. Before posting
+a head's lanes the run checks there is room above the reserve for all of them and sends none
+otherwise. That is a check before sending, not a transaction: the lanes are separate requests,
+and if GitHub takes one and refuses another, one is left posted until a later pass or run.
+
+The run keeps nothing from one time to the next, so each starts further round the heads, by the
+golden ratio of their number: the ones a run did not reach come early in a run soon after. A run
+that answers an event is never stopped this way.
 
 Every per-commit pass reads each PR at a head fresh, its labels and head included, and what a
 base branch requires once for the pass; the next pass reads both again.

@@ -21,11 +21,14 @@ names the commit's date and the pull request it came from.
   it at least hourly as well as running it by hand. The schedule is the interval between
   attempts: a head is put right when a run reaches it, reads it and posts. That run is held to
   the token's hourly request allowance, which the event-driven status jobs share: a per-commit
-  pass reads what a base branch requires once, not once a pull request, and no request of the
-  reconciliation, on any pass, is sent once the unspent allowance is down to 40% of the hour's.
-  It then stops, says how many heads were not done and exits 0, with no head left half posted,
-  and each run starts further round the heads so those come early soon after. `fleet-status-check` requires a per-commit caller
-  to have the backfill, scheduled hourly or better as a sibling of the dispatch in either order, at the
+  pass reads what a base branch requires once, not once a pull request, and once the run has
+  learned the balance from GitHub's first answer, no request of it, on any pass, is sent when the
+  unspent allowance is down to 40% of the hour's. It then stops and says how many heads were not
+  done; a stop alone exits 0, and a read or post that failed before it still fails the run. A
+  head is posted only when all its reads were made and there is room above the reserve for all
+  its lanes, though the lanes remain separate requests to GitHub. Each run starts further round
+  the heads so the ones not done come early soon after. `fleet-status-check` requires a per-commit caller
+  to have the backfill, scheduled hourly or better as a sibling of the dispatch, read by structure whatever the indentation, at the
   status job's own pin of the action. One still on a dispatch alone passes until every caller's
   pin carries this, since the check a caller pins today refuses the schedule. A caller that
   computes each pull request on its own is unchanged: its backfill is optional, and a dispatch
