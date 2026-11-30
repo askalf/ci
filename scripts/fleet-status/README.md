@@ -10,7 +10,7 @@ statuses on every pull request head, and a merge waits on both:
 
 | piece | what it is |
 |---|---|
-| `actions/fleet-status` | runs `fleet-status.mjs` on the runner's own Node (a JavaScript action, no setup-node): reads the PR through the REST API in two parallel rounds and posts what differs from the head's newest statuses, then reads again and corrects a stale overwrite (three passes at most). By default each chosen PR is computed on its own, and a named run lists nothing. With `per-commit: 'true'` it lists the open PRs and reads every one at a head before posting there, so a green lane covers every PR sharing the commit. `all-open: true` chooses every open same-repo PR, the backfill. A run in the repository that names no PR chooses every open fork PR. |
+| `actions/fleet-status` | runs `fleet-status.mjs` on the runner's own Node (a JavaScript action, no setup-node): reads the PR through the REST API in two parallel rounds and posts what differs from the head's newest statuses, then reads again and corrects a stale overwrite (three passes at most). By default each chosen PR is computed on its own, and a named run lists nothing. With `per-commit: 'true'` it lists the open PRs and reads every one at a head before posting there, so a green lane covers every PR sharing the commit. `all-open: true` is the backfill: every open same-repo PR, or with `per-commit` every open PR. A run in the repository that names no PR chooses every open fork PR. |
 | `actions/fleet-status-check` | runs `check.mjs` over a caller's `.github/workflows`, as that repository's `self-test` job. |
 | `fleet-status.test.mjs` | the lane rules, and the CLI against a stubbed GitHub. |
 | `check.test.mjs` | the checker over `test-fixtures/caller`, a caller that passes, and over copies with one thing broken each. |
@@ -72,7 +72,64 @@ head no open PR is at gets nothing. A PR number that names no pull request is Gi
 fails the run. A named PR that is open but in neither of two lists of the open PRs fails the run
 as well, since what stands at its head cannot be told.
 
-Lanes per commit are right only where all of those events are heard, so `per-commit` and the
+Those events are not a promise. GitHub can hold a `pull_request_target` run for approval, pass
+one over, or lose a delivery, and a push heard only through a finished CI run carries no `before`
+for the head left behind. So a per-commit caller also reconciles: its backfill is scheduled at
+least hourly, over every open PR, a fork's included, and computes every head any of them is at.
+The schedule is the interval between attempts, not a bound: GitHub can start a scheduled run late
+or drop it, and a head is put right when a run reaches it, reads it and posts. Until then a PR
+there can show a lane that is not its own.
+
+The reconciliation is the one run sized by how many PRs are open, so it is the one held to the
+token's hourly request allowance, which the status jobs that answer events share. A pass that
+writes nothing, with every answer on one page, costs one list, two reads per base branch and six
+per open PR; a long file list, review list or check list adds a request per further page, and a
+pass that posts is followed by another pass over the heads it wrote, up to three.
+
+The run learns the allowance from GitHub's answers, so its first request, a page of the list, is
+sent before it knows the balance. From then on none of its requests is sent once the unspent
+allowance is down to 40% of the hour's: not a further page, a read or a post, on any pass. The
+run stops there and says how many heads of that pass were cut short or not started, or that the
+list could not be read whole. A stop on its own exits 0, and it does not stand in for a failure.
+What the run records as a failure, prints at its end and exits 1 for:
+
+- a read of a PR's own details, files, reviews or comments that GitHub refused: each one refused
+  among the four, which are sent together, against the head the PR was listed at;
+- the status list of a head failing to read for a PR that is at that head when it is read, in
+  which case nothing is posted there. A PR found at another commit than it was listed at has its
+  status list read for that other commit, and a failure of it is not recorded against either;
+- each post GitHub refused;
+- on a correction pass, the list of open PRs failing to read. On the first pass that rejects the
+  run instead, since nothing has been read yet.
+
+A failure recorded for a head stays recorded whatever comes after it in the run: a stop in the
+same batch, on a later PR of the head or on a later head, or a later failure. A run for one named
+PR rejects with the first of them instead of printing the list.
+
+Two reads are not on the list, and failing them does not itself fail the run. When what the base
+branch requires cannot be read, the required checks are taken as not yet passed; when the check
+runs cannot be read and the base requires some, likewise. The PR's own rules still decide what is
+posted: a docs-only PR needs no verification either way, and where the base requires no checks
+the label and the verification comment decide as they always do.
+
+Other jobs spend the same allowance meanwhile, which the run sees only in the next answer it gets.
+
+A head whose reads were cut short gets no post, whichever read the stop landed on. Before posting
+a head's lanes the run checks there is room above the reserve for all of them and sends none
+otherwise. That is a check before sending, not a transaction: the lanes are separate requests,
+and if GitHub takes one and refuses another, one is left posted until a later pass or run.
+
+The run keeps nothing from one time to the next, so each starts further round the heads, by the
+golden ratio of their number: the ones a run did not reach come early in a run soon after. That
+helps a head a run did not get to, not one too big to read: a head is read whole before it is
+posted, at six requests a PR, so a single commit with more open PRs at it than fit above the
+reserve (about a hundred, on a full hour's allowance) is cut short by every run and never posted
+by the reconciliation. A run that answers an event is never stopped this way.
+
+Every per-commit pass reads each PR at a head fresh, its labels and head included, and what a
+base branch requires once for the pass; the next pass reads both again.
+
+Lanes per commit are right only where those events are heard at all, so `per-commit` and the
 triggers go together and `fleet-status-check` holds a caller to both or to neither. Everything
 that writes the lanes in a repository reports the same way: the backfill passes `per-commit`
 exactly when the status job does, and so must anything else that runs `fleet-status.mjs` there
