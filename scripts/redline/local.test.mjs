@@ -732,7 +732,8 @@ console.log('\n  an approval goes on record where the host keeps them');
     const after = statSync(victim);
     check('a link put under the other name does not turn the group or the mode change onto its target',
       swapped && (after.mode & 0o777) === 0o600 && after.gid === before.gid && after.uid === before.uid && readFileSync(victim, 'utf8') === 'not a record\n');
-    check('...and what then stands under the record\'s name is that link, which the review in CI does not take', lstatSync(localReadFile(sdir, A)).isSymbolicLink() && approvedLocally(sdir, A, null, READS_IO) === false);
+    const isLink = (f) => { try { return lstatSync(f).isSymbolicLink(); } catch { return false; } };
+    check('...and what then stands under the record\'s name is that link, which the review in CI does not take', isLink(localReadFile(sdir, A)) && approvedLocally(sdir, A, null, READS_IO) === false);
   }
   rmSync(rdir, { recursive: true, force: true });
 }
