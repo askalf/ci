@@ -81,12 +81,20 @@ or drop it, and a head is put right when a run reaches it, reads it and posts. U
 there can show a lane that is not its own.
 
 The reconciliation is the one run sized by how many PRs are open, so it is the one held to the
-token's hourly request allowance, which the status jobs that answer events share. It costs one
-list, two reads per base branch and five per open PR (the PR itself comes from the list). It
-stops while 40% of the hour's allowance is still unspent, says how many heads it did not reach,
-and exits 0. It keeps nothing from one run to the next, so each run starts further round the
-heads, by the golden ratio of their number: the ones a run did not reach come early in a run soon
-after. A run that answers an event is never stopped this way.
+token's hourly request allowance, which the status jobs that answer events share. A pass that
+writes nothing, with every answer on one page, costs one list, two reads per base branch and six
+per open PR; a long file list, review list or check list adds a request per further page, and a
+pass that posts is followed by another pass over the heads it wrote, up to three. Whatever the
+run costs, none of its requests is sent once the unspent allowance is down to 40% of the hour's:
+not a list, a page, a read or a post, on any pass. The run then stops, says how many heads of
+that pass were not done, and exits 0. A head is posted whole or not at all: one whose reads were
+cut short, or whose lanes could not all be posted above the reserve, gets no post. The run keeps
+nothing from one time to the next, so each starts further round the heads, by the golden ratio of
+their number: the ones a run did not reach come early in a run soon after. A run that answers an
+event is never stopped this way.
+
+Every per-commit pass reads each PR at a head fresh, its labels and head included, and what a
+base branch requires once for the pass; the next pass reads both again.
 
 Lanes per commit are right only where those events are heard at all, so `per-commit` and the
 triggers go together and `fleet-status-check` holds a caller to both or to neither. Everything

@@ -277,22 +277,35 @@ export function laneStatuses(facts) {
 }
 
 // CLI
-// What GitHub last said is left of the token's hourly request allowance: every answer carries it.
-const quota = { limit: null, remaining: null };
+/**
+ * The token's hourly request allowance, as far as this run knows it: every answer from GitHub
+ * carries the limit and what is left, and each request sent takes one off before its answer is
+ * in, so requests made together are all counted. `held` is set for the reconciliation alone.
+ */
+const quota = { limit: null, remaining: null, held: false };
 /**
  * The share of the hourly allowance a reconciliation leaves alone. A repository's workflow token
  * has one allowance for everything that runs in the hour (1,000 requests, as GitHub documents it),
  * and the status jobs that answer events draw on it too: a sweep that spent it would stop them.
  */
 export const QUOTA_RESERVE = 0.4;
+/** The reconciliation has reached the reserve: not a failed read, and nothing more is sent. */
+export class BudgetStop extends Error {}
 
 async function gh(path, token, init = {}) {
+  // Held to the reserve on every request of the run: a list, a page, a read or a post, on any pass.
+  if (quota.held && quota.limit !== null && quota.remaining <= quota.limit * QUOTA_RESERVE) throw new BudgetStop(`${init.method ?? 'GET'} ${path}: not sent, the request reserve is reached`);
+  if (quota.remaining !== null) quota.remaining--;
   const res = await fetch(`https://api.github.com${path}`, {
     ...init,
     headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', ...(init.headers ?? {}) },
   });
+  // An answer can arrive after a later request was sent, so the lower of the two counts stands.
   const [limit, remaining] = ['x-ratelimit-limit', 'x-ratelimit-remaining'].map((h) => res.headers?.get?.(h));
-  if (/^\d+$/.test(limit ?? '') && /^\d+$/.test(remaining ?? '')) Object.assign(quota, { limit: Number(limit), remaining: Number(remaining) });
+  if (/^\d+$/.test(limit ?? '') && /^\d+$/.test(remaining ?? '')) {
+    quota.remaining = quota.remaining === null || quota.limit !== Number(limit) ? Number(remaining) : Math.min(quota.remaining, Number(remaining));
+    quota.limit = Number(limit);
+  }
   if (!res.ok) throw new Error(`${init.method ?? 'GET'} ${path}: HTTP ${res.status} ${await res.text()}`);
   return res;
 }
@@ -338,9 +351,10 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
    * Null when the PR is closed. The reads go in two parallel rounds, one per thing they need: the
    * PR number, then the PR's base branch and head. A status job's time is mostly these round trips.
    */
-  // What a base branch requires is the same for every PR on it and for every pass, so a run per
-  // commit reads it once per base. A run that computes each PR on its own reads it with the PR.
-  const baseReads = new Map();
+  // What a base branch requires is the same for every PR on it, so a pass per commit reads it once
+  // per base. It is read again on the next pass, which is there to see what changed since this
+  // one. A run that computes each PR on its own reads it with the PR.
+  let baseReads = new Map();
   const readBase = (base) => {
     const read = () => Promise.allSettled([
       gh(`/repos/${repo}/rules/branches/${base}?per_page=100`, token).then((r) => r.json()),
@@ -351,10 +365,9 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
     return baseReads.get(base);
   };
 
-  // `listed` is the PR as the list of open PRs just gave it, which saves reading it again.
-  async function readFacts(pr, listed = null) {
+  async function readFacts(pr) {
     const [p, files, reviews, comments] = await Promise.all([
-      listed ?? gh(`/repos/${repo}/pulls/${pr}`, token).then((r) => r.json()),
+      gh(`/repos/${repo}/pulls/${pr}`, token).then((r) => r.json()),
       ghAll(`/repos/${repo}/pulls/${pr}/files`, token),
       ghAll(`/repos/${repo}/pulls/${pr}/reviews`, token),
       ghAll(`/repos/${repo}/issues/${pr}/comments`, token),
@@ -499,13 +512,20 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   const errors = [];
   // A number that grows by one each run: the workflow's run number, or the half hour it is.
   const turn = /^\d+$/.test(env.RUN_NUMBER ?? '') ? Number(env.RUN_NUMBER) : Math.floor(Date.now() / 1800000);
-  Object.assign(quota, { limit: null, remaining: null });
+  Object.assign(quota, { limit: null, remaining: null, held: allOpen && perCommit });
+  let stopped = null;
   const where = new Map();
   const shown = new Set();
   let ours = [];
   let heads = new Set(formerHead && !/^0+$/.test(formerHead) ? [formerHead] : []);
   for (let pass = 1; pass <= 3; pass++) {
-    let pulls = await openPulls();
+    let pulls;
+    try { pulls = await openPulls(); } catch (err) {
+      // The list a correction pass starts with is held to the reserve like any other request.
+      if (!(err instanceof BudgetStop)) throw err;
+      stopped = { pass, left: heads.size, of: heads.size };
+      break;
+    }
     if (pass === 1) {
       ours = chosen(pulls);
       if (!named && !ours.length) nothing();
@@ -526,7 +546,6 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
       }
     }
     const at = new Map();
-    const asListed = new Map(pulls.map((p) => [p.number, p]));
     for (const p of pulls) {
       if (!at.has(p.head.sha)) at.set(p.head.sha, []);
       at.get(p.head.sha).push(p.number);
@@ -539,25 +558,21 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
     }
     const next = new Set();
     // The reconciliation is the one run sized by how many PRs are open, so it is the one held to
-    // the request allowance: it stops while QUOTA_RESERVE of the hour's requests is still there
-    // for the status jobs that answer events, and says how many heads it did not reach. Each run
-    // starts further round the heads (rotated), so the ones a run did not reach come early in a
-    // run soon after.
-    const sweep = allOpen && pass === 1;
-    const order = sweep ? rotated([...heads].sort(), turn) : [...heads];
+    // the request allowance (`held`, in gh): once the unspent allowance is down to QUOTA_RESERVE
+    // of the hour's, no request of the run is sent, on any pass. That is a stop, not a failure:
+    // the head being read gets no post, the heads after it are left for a later run, and each
+    // run starts further round the heads (rotated), so those come early in a run soon after.
+    const order = allOpen && pass === 1 ? rotated([...heads].sort(), turn) : [...heads];
     let done = 0;
     for (const head of order) {
-      if (sweep && quota.limit !== null && quota.remaining < quota.limit * QUOTA_RESERVE) {
-        console.log(`::notice::stopped with ${quota.remaining} of ${quota.limit} requests left this hour: ${order.length - done} of ${order.length} heads not reached; a later run starts further round`);
-        break;
-      }
+      if (stopped) break;
       done++;
       const members = at.get(head) ?? [];
       if (!members.length) continue;
       try {
         // In turn, so a pass reads one PR's two rounds at a time.
         const reads = [];
-        for (const n of members) reads.push(await readFacts(n, asListed.get(n)));
+        for (const n of members) reads.push(await readFacts(n));
         // A PR that closed or moved since the list is no longer at this head; the head is computed
         // from the PRs still there, and again on the next pass.
         const here = reads.filter((r) => r && r.facts.head === head);
@@ -575,6 +590,11 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         const todo = statusesToPost(want, latestByContext(statuses.value));
         if (!todo.length) continue;
         if (pass > 1) console.log(`pass ${pass}: correcting ${todo.map((s) => s.context).join(', ')}`);
+        // A head's lanes are posted together or not at all: short of the reserve by fewer requests
+        // than there are lanes to post, none is sent.
+        if (quota.held && quota.limit !== null && quota.remaining - todo.length < quota.limit * QUOTA_RESERVE) {
+          throw new BudgetStop(`${todo.length} posts for ${short(head)}: not sent, the request reserve is too near`);
+        }
         // One context each, so the order of the posts does not matter.
         await Promise.all(todo.map((s) => gh(`/repos/${repo}/statuses/${head}`, token, {
           method: 'POST',
@@ -584,11 +604,16 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         next.add(head);
       } catch (err) {
         next.delete(head);
-        errors.push({ members, err });
+        if (err instanceof BudgetStop) stopped = { pass, left: order.length - done + 1, of: order.length };
+        else errors.push({ members, err });
       }
     }
-    if (dryRun || !next.size) break;
+    if (stopped || dryRun || !next.size) break;
     heads = next;
+    baseReads = new Map();
+  }
+  if (stopped) {
+    console.log(`::notice::stopped at the request reserve, ${quota.remaining} of ${quota.limit} left this hour: ${stopped.left} of ${stopped.of} heads of pass ${stopped.pass} not done; a later run starts further round`);
   }
   if (errors.length && named) throw errors[0].err;
   for (const { members, err } of errors) {

@@ -406,6 +406,13 @@ check('a per-commit backfill on a dispatch alone still passes, until every calle
   caught({ [BACKFILL]: (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n", '') }).length === 0);
 check('a schedule added below the dispatch passes: the order of the two triggers changes nothing',
   caught({ [BACKFILL]: (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n  workflow_dispatch:\n", "  workflow_dispatch:\n  schedule:\n    - cron: '23,53 * * * *'\n") }).length === 0);
+check('a schedule nested under workflow_dispatch declares no scheduled event, and is caught',
+  caught({ [BACKFILL]: (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n  workflow_dispatch:\n", "  workflow_dispatch:\n    schedule:\n      - cron: '23,53 * * * *'\n") })
+    .some((n) => /backfill runs on a schedule, at least hourly/.test(n)));
+check('the same cron in double quotes passes',
+  caught({ [BACKFILL]: (y) => y.replace("'23,53 * * * *'", '"23,53 * * * *"') }).length === 0);
+check('a cron under a key that is not schedule is caught',
+  caught({ [BACKFILL]: (y) => y.replace('  schedule:\n', '  push:\n') }).some((n) => /backfill runs on a schedule, at least hourly/.test(n)));
 check('a caller on the earlier triggers needs no backfill', caught({ [STATUS]: toEarlier, [BACKFILL]: null }).length === 0);
 check('an hourly reconciliation at one minute passes', caught({ [BACKFILL]: (y) => y.replace("'23,53 * * * *'", "'7 * * * *'") }).length === 0);
 check('a caller on the earlier triggers may not ask for lanes per commit: it does not hear a fork PR open or any PR close',

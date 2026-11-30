@@ -422,24 +422,22 @@ console.log('\n  required CI is the verification where the base branch requires 
   // A status job's time is its round trips: a pass lists the open PRs, to know which share the
   // head, reads in two rounds of four requests at once (what the PR number names, then what its
   // base branch and head name) and posts its lanes together.
-  // Per commit the PR comes from the list, so the first round is three requests and the pass eight.
-  check('a pass lists the open PRs, then reads in two rounds of at most four requests at once', quiet.peak === 4 && quiet.gets === 8);
+  check('a pass lists the open PRs, then reads in two rounds of four requests at once', quiet.peak === 4 && quiet.gets === 9);
   const quietAlone = runAlone(fixture({ statuses: [settled] }));
   check('each PR on its own: a pass is the two rounds alone, and a posting run two passes', quietAlone.posted.length === 0 && quietAlone.gets === 8
     && runAlone(fixture({ statuses: [[], settled] })).gets === 16);
   const closedAlone = runAlone(fixture({ pr: pr({ state: 'closed' }) }));
   check('each PR on its own: a closed PR gets no post', closedAlone.status === 0 && closedAlone.posted.length === 0 && /#7 is closed; nothing to report/.test(closedAlone.out));
   const twoPasses = run(fixture({ statuses: [[], settled] }));
-  // The second pass lists and reads the PR again; what the base branch requires is read once a run.
   check('a run that posts reads one pass, posts both lanes at once, and reads one pass again',
-    twoPasses.status === 0 && twoPasses.posted.length === 2 && twoPasses.postPeak === 2 && twoPasses.gets === 14);
+    twoPasses.status === 0 && twoPasses.posted.length === 2 && twoPasses.postPeak === 2 && twoPasses.gets === 18);
   const verifiedByCi = [
     want(CONTEXTS.verify, 'success', `Required CI passed at ${HEAD.slice(0, 7)}`),
     want(CONTEXTS.review, 'pending', `Waiting on Redline at ${HEAD.slice(0, 7)}`),
   ];
   const settledByCi = run(fixture({ rules: requireTest, checkRuns: passingRun, statuses: [verifiedByCi] }));
   check('required checks add no read: one statuses read serves the checks and the lanes',
-    settledByCi.status === 0 && settledByCi.lane(CONTEXTS.verify)[0] === 'success' && settledByCi.posted.length === 0 && settledByCi.gets === 8);
+    settledByCi.status === 0 && settledByCi.lane(CONTEXTS.verify)[0] === 'success' && settledByCi.posted.length === 0 && settledByCi.gets === 9);
 
   // The action's entry: the runner hands inputs over as INPUT_<NAME> with the hyphens kept, and an
   // empty target-url links the run.
@@ -459,7 +457,7 @@ console.log('\n  required CI is the verification where the base branch requires 
   check('action: no pr and no head is a usage error', action(fixture(), { INPUT_PR: '' }).status === 2);
   check('action: without per-commit a run for one PR reads no list of the open PRs, as before',
     action(fixture({ statuses: [settled] }), { 'INPUT_PER-COMMIT': 'false' }).gets === 8 && action(fixture({ statuses: [settled] }), { 'INPUT_PER-COMMIT': '' }).gets === 8
-    && action(fixture({ statuses: [settled] })).gets === 8);
+    && action(fixture({ statuses: [settled] })).gets === 9);
   check('action: a former head without per-commit is a usage error', action(fixture(), { 'INPUT_PER-COMMIT': 'false', 'INPUT_FORMER-HEAD': 'a'.repeat(40) }).status === 2);
   check('action: the former-head input reaches the script (one that is not a full sha is a usage error)',
     action(fixture(), { 'INPUT_FORMER-HEAD': 'abc1234' }).status === 2 && action(fixture({ statuses: [settled] }), { 'INPUT_FORMER-HEAD': 'a'.repeat(40) }).status === 0);
@@ -529,10 +527,16 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     let open = fx.pulls;
     let lists = 0;
     // quota: the hourly request allowance GitHub reports on every answer, one less each request.
+    // With none left GitHub refuses the request, as it does a token that has spent its hour.
+    // rulesThen: what the base branch requires from the second read of it on.
     let left = fx.quota?.remaining ?? 0;
     let rules = 0;
-    const json = (body, status = 200) => new Response(JSON.stringify(body), { status,
-      headers: fx.quota ? { 'x-ratelimit-limit': String(fx.quota.limit), 'x-ratelimit-remaining': String(Math.max(0, --left)) } : {} });
+    let refused = 0;
+    const json = (body, status = 200) => {
+      if (fx.quota && left <= 0) { refused++; return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), { status: 403 }); }
+      return new Response(JSON.stringify(body), { status,
+        headers: fx.quota ? { 'x-ratelimit-limit': String(fx.quota.limit), 'x-ratelimit-remaining': String(--left) } : {} });
+    };
     globalThis.fetch = async (url, init = {}) => {
       const u = new URL(url);
       const p = u.pathname;
@@ -550,7 +554,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       if (p.endsWith('/files')) return json(fx.files);
       if (p.endsWith('/reviews')) return (fx.unreadable ?? []).includes(n) ? json({ message: 'no' }, 502) : json(fx.reviewsOf?.[n] ?? fx.reviews);
       if (p.endsWith('/comments')) return json([]);
-      if (p.includes('/rules/branches/')) { rules++; return json(fx.rules); }
+      if (p.includes('/rules/branches/')) { rules++; return json(rules > 1 && fx.rulesThen ? fx.rulesThen : fx.rules); }
       if (/[/]branches[/][^/]+$/.test(p)) return json(fx.branch ?? { protected: false });
       if (p.endsWith('/statuses')) return json(posted.filter((s) => s.path.endsWith(p.split('/').at(-2))).reverse());
       if (p.endsWith('/check-runs')) return json({ check_runs: fx.checkRuns });
@@ -560,7 +564,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       if (/[/]pulls[/]7$/.test(p)) return json(fx.pr);
       return json({ message: 'unexpected ' + p }, 404);
     };
-    process.on('exit', () => process.stdout.write('ASKED ' + JSON.stringify(fx.asked ?? null) + '\\nLISTS ' + lists + '\\nRULES ' + rules + '\\nPOSTED ' + JSON.stringify(posted.slice(seeded)) + '\\n'));
+    process.on('exit', () => process.stdout.write('ASKED ' + JSON.stringify(fx.asked ?? null) + '\\nLISTS ' + lists + '\\nRULES ' + rules + '\\nLEFT ' + left + '\\nREFUSED ' + refused + '\\nPOSTED ' + JSON.stringify(posted.slice(seeded)) + '\\n'));
   `;
   const run = (fixture, env, ...args) => {
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(stub)}`, script, ...args], {
@@ -572,6 +576,8 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       asked: JSON.parse(/^ASKED (.*)$/m.exec(r.stdout)?.[1] ?? 'null'),
       lists: Number(/^LISTS (\d+)$/m.exec(r.stdout)?.[1] ?? -1),
       rules: Number(/^RULES (\d+)$/m.exec(r.stdout)?.[1] ?? -1),
+      left: Number(/^LEFT (-?\d+)$/m.exec(r.stdout)?.[1] ?? NaN),
+      refused: Number(/^REFUSED (\d+)$/m.exec(r.stdout)?.[1] ?? -1),
       posted: JSON.parse(/^POSTED (.*)$/m.exec(r.stdout)?.[1] ?? '[]'),
       lane: (c) => new RegExp(`^${c}\\s+(\\S+)\\s+(.*)$`, 'm').exec(r.stdout)?.slice(1) ?? [],
     };
@@ -817,21 +823,42 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     reviewsOf: { 7: [{ user: { login: REDLINE_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: 'ok' }], 8: [], 9: [] } }), { ALL_OPEN: 'true' });
   check('CLI: the backfill per commit reports every open PR\'s head, a head only a fork PR is at included',
     everyHead.status === 0 && [HEAD, OTHER, OWN].every((sha) => everyHead.posted.filter((s) => s.path.endsWith(sha)).length === 2));
-  check('CLI: the backfill per commit reads what the base branch requires once, not once a PR, and reads no PR the list already gave it',
-    everyHead.rules === 1 && !/unexpected/.test(everyHead.out));
+  // Three PRs on one base, all needing a write, so two passes: the rules are read once a pass.
+  check('CLI: the backfill per commit reads what the base branch requires once a pass, not once a PR',
+    everyHead.rules === 2);
+  // What the base requires can change while a run is going. The first pass posts verify green from
+  // rules that require one check, which passed; by the correction pass the base requires a second.
+  const twoChecks = [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }, { context: 'lint' }] } }];
+  const rulesMoved = run(fixture({ several: true, pulls: [forkAt(7, HEAD, 'contributor/r')], reviewsOf: { 7: [] }, rulesThen: twoChecks }), { ALL_OPEN: 'true' });
+  check('CLI: the correction pass reads what the base requires again, and takes back a green the new rules do not give',
+    rulesMoved.status === 0 && rulesMoved.rules === 3
+    && rulesMoved.posted.filter((s) => s.context === CONTEXTS.verify).map((s) => s.state).join() === 'success,pending'
+    && /^pass 2: correcting fleet\/verify$/m.test(rulesMoved.out));
 
-  // The reconciliation is held to the hour's request allowance. Ten open PRs, each at its own
-  // head; the allowance says 1,000 with 430 left, and the run stops once fewer than 400 are.
+  // The reconciliation is held to the hour's request allowance on every request of the run. Ten
+  // open PRs, each at its own head and each needing both lanes posted; the allowance is 1,000,
+  // and the stub refuses a request once none is left, as GitHub does.
   const many = Array.from({ length: 10 }, (_, i) => forkAt(20 + i, String(i).repeat(40), `c${i}/r`));
   const manyReviews = Object.fromEntries(many.map((p) => [p.number, []]));
+  const FLOOR = 1000 * QUOTA_RESERVE;
   const budget = (turn, remaining = 430) => run(fixture({ several: true, pulls: many, reviewsOf: manyReviews, quota: { limit: 1000, remaining } }), { ALL_OPEN: 'true', RUN_NUMBER: String(turn) });
   const headsOf = (r) => [...new Set(r.posted.map((s) => s.path.slice(-40)))];
   const short1 = budget(1);
-  check('CLI: the reconciliation stops while the reserve of the hour\'s requests is left, says how many heads it did not reach, and is not a failed run',
+  check('CLI: the reconciliation stops at the reserve, says how many heads were not done, and is not a failed run',
     short1.status === 0 && headsOf(short1).length > 0 && headsOf(short1).length < 10
-    && new RegExp(`^::notice::stopped with \\d+ of 1000 requests left this hour: ${10 - headsOf(short1).length} of 10 heads not reached`, 'm').test(short1.out));
-  check('CLI: it never spends below the reserve by more than one head\'s requests',
-    Number(/stopped with (\d+) of 1000/.exec(short1.out)?.[1]) >= 1000 * QUOTA_RESERVE - 8);
+    && /^::notice::stopped at the request reserve, 400 of 1000 left this hour: \d+ of 10 heads of pass 1 not done/m.test(short1.out)
+    && !/not reported/.test(short1.out));
+  check('CLI: after the whole run the reserve is unspent to the request, and GitHub refused none',
+    short1.left === FLOOR && short1.refused === 0);
+  check('CLI: a head is posted whole or not at all: no head has one lane alone',
+    headsOf(short1).every((h) => short1.posted.filter((s) => s.path.endsWith(h)).length === 2));
+  // Room for the first pass and its writes, not for the correction pass that follows them.
+  const midPass = budget(1, 500);
+  check('CLI: the correction pass is held to the reserve too: the run stops in it with the reserve unspent',
+    midPass.status === 0 && midPass.left === FLOOR && midPass.refused === 0 && /heads of pass [12] not done/.test(midPass.out));
+  const atFloor = budget(1, FLOOR + 1);
+  check('CLI: with nothing above the reserve but the list, it reads the list, posts nothing and exits 0',
+    atFloor.status === 0 && atFloor.posted.length === 0 && atFloor.left === FLOOR && /10 of 10 heads of pass 1 not done/.test(atFloor.out));
   const reached = new Set();
   let runs = 0;
   for (let turn = 1; reached.size < 10 && turn <= 12; turn++, runs++) for (const h of headsOf(budget(turn))) reached.add(h);
@@ -842,6 +869,13 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   const eventRun = run(fixture({ several: true, pulls: many, reviewsOf: manyReviews, quota: { limit: 1000, remaining: 100 } }), { PR: '20' });
   check('CLI: a run that answers an event is not held to the reserve: it is what the reserve is for',
     eventRun.status === 0 && eventRun.posted.length === 2 && !/::notice::stopped/.test(eventRun.out));
+  // One list, eight reads for the first head, and then one request short of its two posts.
+  const onePostShort = run(fixture({ several: true, pulls: many.slice(0, 2), reviewsOf: manyReviews, quota: { limit: 1000, remaining: FLOOR + 10 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: one request short of a head\'s two posts, neither lane is posted',
+    onePostShort.status === 0 && onePostShort.posted.length === 0 && onePostShort.left === FLOOR + 1 && onePostShort.refused === 0);
+  const partway = run(fixture({ several: true, pulls: many.slice(0, 2), reviewsOf: manyReviews, quota: { limit: 1000, remaining: FLOOR + 5 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: a head that runs out partway through its reads gets no post, and is counted as not done',
+    partway.status === 0 && partway.posted.length === 0 && partway.left === FLOOR && partway.refused === 0 && /2 of 2 heads of pass 1 not done/.test(partway.out));
   check('rotated starts somewhere else each turn, keeps every item, and leaves a short list alone',
     rotated(['a', 'b', 'c', 'd', 'e'], 1).join('') === 'deabc' && rotated(['a', 'b', 'c', 'd', 'e'], 2).join('') === 'bcdea'
     && [0, 1, 2, 3, 4, 5, 6].every((t) => rotated(['a', 'b', 'c', 'd', 'e'], t).sort().join('') === 'abcde') && rotated(['a'], 9).join('') === 'a');

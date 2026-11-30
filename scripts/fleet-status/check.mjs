@@ -839,13 +839,19 @@ export function checkCaller(dir, opts = {}) {
     // either order. A per-commit backfill on a dispatch alone still passes, for the caller that
     // moved before this rule and whose pin has to reach it before it can add the schedule; that
     // allowance goes with EARLIER_TRIGGERS.
-    const bon = onBlock(backfill.y).replace(/\s+/g, ' ').trim();
-    const hourly = "schedule: - cron: '[0-5]?[0-9](?:,[0-5]?[0-9])* \\* \\* \\* \\*'";
+    // The block is read line by line with its indentation, so a schedule written under
+    // workflow_dispatch, which declares no scheduled event, is not taken for one: the two keys
+    // are siblings at the block's own indentation, and the one cron sits under schedule. The cron
+    // may be quoted either way.
+    const blines = onBlock(backfill.y).split('\n').map((l) => l.trimEnd()).filter((l) => l.trim() !== '').join('\n');
+    const cron = '    - cron: (?:\'([^\'\n]*)\'|"([^"\\\\\n]*)")';
+    const sched = new RegExp(`^(?:  schedule:\n${cron}\n  workflow_dispatch:|  workflow_dispatch:\n  schedule:\n${cron})$`).exec(blines);
+    const expr = sched ? sched.slice(1).find((x) => x !== undefined) : null;
     if (earlier) {
-      check('the backfill runs on a dispatch alone', bon === 'workflow_dispatch:');
+      check('the backfill runs on a dispatch alone', blines === '  workflow_dispatch:');
     } else {
       check('the backfill runs on a schedule, at least hourly, and on a dispatch, or on a dispatch alone, and on nothing else',
-        bon === 'workflow_dispatch:' || new RegExp(`^(?:${hourly} workflow_dispatch:|workflow_dispatch: ${hourly})$`).test(bon));
+        blines === '  workflow_dispatch:' || (expr !== null && /^[0-5]?[0-9](?:,[0-5]?[0-9])* \* \* \* \*$/.test(expr)));
       // One writer on an older pin would ignore per-commit and compute each PR alone.
       check('the backfill and the status job pin the action at the same commit',
         usesOf(backfill.y).length === 1 && usesOf(backfill.y)[0] === usesOf(own)[0]);
