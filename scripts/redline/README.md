@@ -103,12 +103,11 @@ record in the directory (`local.mjs`, below, writes the record when its review o
 approves). A head with no record gets the cap's notice at two rounds, under the same rule
 `round-cap` and with no model call; the notice says that the cap is two for a head with no record
 and what it is for a head that has one. For a head that has a record the round cap stands as
-before, and at the cap the cap's own notice is given whether or not there is a record. The rounds
-go on counting from a notice: what it states, plus the heads read and sent back after it, so
-held pushes that fill the history a run reads do not start the count over. A verdict standing at
-a head and reused by a later run there is written to that run's `verdict.json` with
-`standing_since`, the time it was first given, so the copy keeps the verdict's place among the
-pull request's verdicts and does not stand after verdicts given since. An author
+before, and at the cap the cap's own notice is given whether or not there is a record. A notice,
+the cap's or the hold's, lists the heads it counted (a comment line, `redline:rounds`, before the
+head marker; up to 200 heads). Those heads and the heads the history still shows are counted as
+one set, so held pushes that fill the history a run reads do not start the count over, and a
+notice whose run was made before requests it counted does not count them twice. An author
 from outside the repository cannot run the review on the host, so no hold is put on one. A
 dispatch with `reread` reads a held head, as it reads one past the cap.
 
@@ -190,8 +189,10 @@ value there that is not such a number counts as the default.
 
 The file may set `REDLINE_LOCAL_READS` too, the directory of local review records (the hold,
 above): an absolute path, or blank for no hold. It replaces the env file's, with no note in the
-log. A value that is neither, in either file, ends a review in CI; a local review goes on and
-leaves its approval off the record (below).
+log. The value judged is the one left after the models file is laid over the env file: when
+that is set and is not an absolute path, a review in CI ends, and a local review goes on and
+leaves its approval off the record (below). A relative path in the env file that the models
+file replaces with an absolute one is never judged.
 
 Every run lists the models dario serves on `GET /v1/models` (its Claude catalog and the ChatGPT
 seat's models, whatever the key), prints them in the log, and writes `models.json`: the pins, their
@@ -347,7 +348,9 @@ env file's, else the environment's, as the review in CI reads it), `review` puts
 record there: `<directory>/<full sha>.json` for the
 commit it reviewed, written whole under another name and moved into place. The record is given
 to the directory's group and made readable by it (mode 0640), whatever the writer's own group
-and umask are; a step that fails removes the file it made. The review in CI reads it when it holds a head for a local review (the hold,
+and umask are. Both changes are made on the file the command opened and not by its name, so
+something another writer of the directory puts under that name is not touched; a step that
+fails removes the file it made. The review in CI reads it when it holds a head for a local review (the hold,
 above). A request for changes puts nothing on record. The directory is the host's to make: its
 group is the one the account of the review in CI reads through, and that account should have no
 way to write it. When the directory is not there, or cannot be written, or the record cannot be

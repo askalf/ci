@@ -44,7 +44,7 @@
 // Only committed work is reviewed: the head commit and the commits since its merge base with the base
 // branch (origin's default branch unless --base names one).
 
-import { readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync, linkSync, rmSync, openSync, closeSync, chmodSync, chownSync, renameSync, statSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync, linkSync, rmSync, openSync, closeSync, fchmodSync, fchownSync, renameSync, statSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -481,25 +481,32 @@ export async function reviewLocal(ctx, dir) {
  * when the pull request's review holds a head for one). The record is written whole under another
  * name and moved into place. It is given to the directory's group and made readable by that
  * group, whatever the writer's own group and umask are: the review in CI runs under its own
- * account, and the directory's group is how the host lets that account read. Where the writer may
- * not give a file to that group, that is an error. A step that fails removes the file this call
- * made and nothing else: a name another writer already holds is left as it is. The directory is
- * the host's to make; one that is not there is an error, as is a sha that is not a full one.
- * Returns the record's path. `io` replaces the group change and the other name in tests.
+ * account, and the directory's group is how the host lets that account read. Both changes are
+ * made on the file this call opened, never by its name: another writer of the directory can put
+ * something else under that name, and this writer's rights must not reach what is put there.
+ * Where the writer may not give a file to that group, that is an error. A step that fails removes
+ * the file this call made and nothing else: a name another writer already holds is left as it is.
+ * The directory is the host's to make; one that is not there is an error, as is a sha that is not
+ * a full one. Returns the record's path. `io` replaces the group change and the other name in
+ * tests.
  */
 export function recordLocalApprove(dir, headSha, at = new Date().toISOString(), io = {}) {
   if (!SHA.test(String(headSha))) throw new Error('the reviewed head is not a full sha');
-  const fs = { chown: chownSync, tmpName: () => `.${headSha}.${randomBytes(6).toString('hex')}.tmp`, ...io };
+  const fs = { fchown: fchownSync, tmpName: () => `.${headSha}.${randomBytes(6).toString('hex')}.tmp`, ...io };
   const file = localReadFile(dir, headSha);
   const tmp = join(dir, fs.tmpName());
   let made = false;
   try {
     const fd = openSync(tmp, 'wx', 0o640);
     made = true;
-    try { writeFileSync(fd, `${JSON.stringify(localReadRecord(headSha, at))}\n`); } finally { closeSync(fd); }
-    // Nothing to give where the system has no user and group ids.
-    if (typeof process.getuid === 'function') fs.chown(tmp, process.getuid(), statSync(dir).gid);
-    chmodSync(tmp, 0o640);
+    try {
+      writeFileSync(fd, `${JSON.stringify(localReadRecord(headSha, at))}\n`);
+      // Nothing to give where the system has no user and group ids.
+      if (typeof process.getuid === 'function') fs.fchown(fd, process.getuid(), statSync(dir).gid);
+      fchmodSync(fd, 0o640);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmp, file);
   } catch (e) {
     if (made) rmSync(tmp, { force: true });

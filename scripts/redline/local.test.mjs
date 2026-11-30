@@ -2,7 +2,7 @@
 // A throwaway git repository stands in for the workstation's branch; the model is stubbed through
 // ctx.fetch, so nothing leaves the machine.
 
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, linkSync, chmodSync, chownSync, lstatSync, constants as fsConstants } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, linkSync, chmodSync, chownSync, fchownSync, symlinkSync, lstatSync, statSync, constants as fsConstants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -702,16 +702,37 @@ console.log('\n  an approval goes on record where the host keeps them');
       check('the record is given to the directory\'s group, whatever the writer\'s own is', gidOf(g) === other && gidOf(g) !== mine && modeOf(g) === 0o640 && readdirSync(gdir).length === 1);
     }
     // The group change refused, as it is for a group the writer is not in: an error, the file this
-    // call made is removed, and no record is left.
+    // call made is removed, and no record is left. The change is asked of the open file, not of
+    // its name.
     const fdir = join(rdir, 'refused');
     mkdirSync(fdir);
     const asked = [];
     let refusedBy = null;
     try {
-      recordLocalApprove(fdir, A, 'x', { chown: (f, uid, gid) => { asked.push([existsSync(f), uid, gid]); const e = new Error('operation not permitted'); e.code = 'EPERM'; throw e; } });
+      recordLocalApprove(fdir, A, 'x', { fchown: (fd, uid, gid) => { asked.push([typeof fd, uid, gid]); const e = new Error('operation not permitted'); e.code = 'EPERM'; throw e; } });
     } catch (e) { refusedBy = e; }
     check('a group change that is refused is an error, and nothing is left in the directory',
-      refusedBy?.code === 'EPERM' && readdirSync(fdir).length === 0 && asked.length === 1 && asked[0][0] === true && asked[0][1] === process.getuid() && asked[0][2] === lstatSync(fdir).gid, asked);
+      refusedBy?.code === 'EPERM' && readdirSync(fdir).length === 0 && asked.length === 1 && asked[0][0] === 'number' && asked[0][1] === process.getuid() && asked[0][2] === lstatSync(fdir).gid, asked);
+    // Another writer of the directory puts a link to a file of theirs under the other name, after
+    // this call made its file and before it changes the group and the mode. Both changes reach
+    // the file this call opened and not the link's target: the target keeps its group and mode.
+    const sdir = join(rdir, 'swapped');
+    mkdirSync(sdir);
+    const victim = join(rdir, 'victim');
+    writeFileSync(victim, 'not a record\n');
+    chmodSync(victim, 0o600);
+    const before = statSync(victim);
+    let swapped = true;
+    try {
+      recordLocalApprove(sdir, A, 'x', {
+        tmpName: () => '.swap.tmp',
+        fchown: (fd, uid, gid) => { rmSync(join(sdir, '.swap.tmp')); symlinkSync(victim, join(sdir, '.swap.tmp')); return fchownSync(fd, uid, gid); },
+      });
+    } catch { swapped = false; }
+    const after = statSync(victim);
+    check('a link put under the other name does not turn the group or the mode change onto its target',
+      swapped && (after.mode & 0o777) === 0o600 && after.gid === before.gid && after.uid === before.uid && readFileSync(victim, 'utf8') === 'not a record\n');
+    check('...and what then stands under the record\'s name is that link, which the review in CI does not take', lstatSync(localReadFile(sdir, A)).isSymbolicLink() && approvedLocally(sdir, A, null, READS_IO) === false);
   }
   rmSync(rdir, { recursive: true, force: true });
 }
