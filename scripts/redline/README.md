@@ -103,11 +103,13 @@ record in the directory (`local.mjs`, below, writes the record when its review o
 approves). A head with no record gets the cap's notice at two rounds, under the same rule
 `round-cap` and with no model call; the notice says that the cap is two for a head with no record
 and what it is for a head that has one. For a head that has a record the round cap stands as
-before, and at the cap the cap's own notice is given whether or not there is a record. A notice,
-the cap's or the hold's, lists the heads it counted (a comment line, `redline:rounds`, before the
-head marker; up to 200 heads). Those heads and the heads the history still shows are counted as
-one set, so held pushes that fill the history a run reads do not start the count over, and a
-notice whose run was made before requests it counted does not count them twice. An author
+before, and at the cap the cap's own notice is given whether or not there is a record. Rounds
+are counted as for the cap: the larger of the heads the history shows and the count a notice
+there states. A limit follows: a run reads the newest 40 verdicts, so on a pull request with
+enough held pushes for its first requests to leave that window, heads read after the notices
+add to what the window shows and not to the count the notices state, and the count can come
+out lower than the rounds there were. Every head read then still had an approving local
+review. An author
 from outside the repository cannot run the review on the host, so no hold is put on one. A
 dispatch with `reread` reads a held head, as it reads one past the cap.
 
@@ -348,9 +350,10 @@ env file's, else the environment's, as the review in CI reads it), `review` puts
 record there: `<directory>/<full sha>.json` for the
 commit it reviewed, written whole under another name and moved into place. The record is given
 to the directory's group and made readable by it (mode 0640), whatever the writer's own group
-and umask are. Both changes are made on the file the command opened and not by its name, so
-something another writer of the directory puts under that name is not touched; a step that
-fails removes the file it made. The review in CI reads it when it holds a head for a local review (the hold,
+and umask are. The group and the mode are changed on the file the command opened and not by its
+name, so they cannot reach something another writer of the directory puts under that name or
+its target. The move into place and the removal after a failed step are by name: they move or
+remove whatever is under the temporary name then, which may be another writer's. The review in CI reads it when it holds a head for a local review (the hold,
 above). A request for changes puts nothing on record. The directory is the host's to make: its
 group is the one the account of the review in CI reads through, and that account should have no
 way to write it. When the directory is not there, or cannot be written, or the record cannot be

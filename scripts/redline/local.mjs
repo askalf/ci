@@ -484,8 +484,10 @@ export async function reviewLocal(ctx, dir) {
  * account, and the directory's group is how the host lets that account read. Both changes are
  * made on the file this call opened, never by its name: another writer of the directory can put
  * something else under that name, and this writer's rights must not reach what is put there.
- * Where the writer may not give a file to that group, that is an error. A step that fails removes
- * the file this call made and nothing else: a name another writer already holds is left as it is.
+ * Where the writer may not give a file to that group, that is an error. The move into place and
+ * the removal after a failed step are by name, so they move or remove whatever is under the
+ * temporary name by then; a name another writer held before this call made its file is left
+ * alone (the exclusive create fails first).
  * The directory is the host's to make; one that is not there is an error, as is a sha that is not
  * a full one. Returns the record's path. `io` replaces the group change and the other name in
  * tests.

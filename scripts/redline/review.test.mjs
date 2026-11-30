@@ -14,7 +14,7 @@ import {
 } from './review.mjs';
 import { deflateRawSync } from 'node:zlib';
 import * as reviewModule from './review.mjs';
-import { HOLD_AFTER_ROUNDS, LOCAL_READS_KEY, LOCAL_READ_MAX_BYTES, localReadsDir, localReadFile, localReadRecord, approvedLocally, holdApplies, stoppedAt, capNoticeHeads, headsAsked, NOTICE_HEADS_MAX } from './review.mjs';
+import { HOLD_AFTER_ROUNDS, LOCAL_READS_KEY, LOCAL_READ_MAX_BYTES, localReadsDir, localReadFile, localReadRecord, approvedLocally, holdApplies, stoppedAt } from './review.mjs';
 import { constants as fsConstants, openSync } from 'node:fs';
 import { protectedIn, baseAttributes, capturedFindings, PROTECTED_ATTR, trustBoundary, trustFromAnswer, systemWithTrust, trustWithin, TRUST_PATH } from './review.mjs';
 import { withRetry, OutOfTime, darioAccess, socketFetch, withDarioSocket, callModelWith, modelContext, DEFAULT_MODEL } from './review.mjs';
@@ -2254,36 +2254,13 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     && capNoticeQuote(capRow(sha(5)))?.body === 'The loop skips the last item.' && capNoticeQuote(capRow(sha(5)))?.commit_id === '9999999'
     && capNoticeQuote(postedRow(sha(5), 'CHANGES_REQUESTED')) === null);
   {
-    // A notice that lists the heads it counted, as renderCapBody now writes one.
-    const listRow = (head, counted) => ({ ...postedRow(head, 'CHANGES_REQUESTED'), body: renderCapBody(counted.length, 2, { commit_id: sha(9), body: 'q' }, head, { full: 8 }, counted.map((i) => sha(i))) });
+    // A hold's notice is a cap notice to every reader: its count and quote, and no round itself.
+    const holdRow = (head, n) => ({ ...postedRow(head, 'CHANGES_REQUESTED'), body: renderCapBody(n, 2, { commit_id: sha(9), body: 'q' }, head, { full: 8 }) });
     const ask = (i) => postedRow(sha(i), 'CHANGES_REQUESTED');
-    const heads = (rows) => [...headsAsked(rows, HEAD)].map((h) => h[0]).sort().join('');
-    check('capNoticeHeads: the heads a notice lists, in its own order; none for a notice that lists none, or for what is no notice',
-      JSON.stringify(capNoticeHeads(listRow(sha(5), [2, 1]))) === JSON.stringify([sha(2), sha(1)]) && capNoticeHeads(capRow(sha(5))) === null
-      && capNoticeHeads(postedRow(sha(5), 'CHANGES_REQUESTED')) === null && capNoticeHeads({ ...postedRow(sha(5), 'CHANGES_REQUESTED'), body: `<!-- redline:rounds=${sha(1)} -->` }) === null);
-    check('a notice that lists its heads is still a cap notice to every reader: the count, the quote, the rule, and the head marker last',
-      isCapNotice(listRow(sha(5), [1, 2])) && capNoticeRounds(listRow(sha(5), [1, 2])) === 2 && capNoticeQuote(listRow(sha(5), [1, 2])).body === 'q'
-      && listRow(sha(5), [1, 2]).body.endsWith(`rule:${ROUND_CAP_RULE}\n\n<!-- redline:rounds=${sha(1)},${sha(2)} -->\n<!-- redline:head=${sha(5)} -->`));
-    check('headsAsked: the heads a notice lists and the heads the history shows are one set',
-      heads([listRow(sha(5), [1, 2]), ask(6), ask(7)]) === '1267' && roundsAsked([listRow(sha(5), [1, 2]), ask(6), ask(7)], HEAD) === 4
-      && heads([ask(1), ask(2), listRow(sha(5), [1, 2]), ask(2)]) === '12' && heads([listRow(sha(5), [1, 2]), listRow(sha(6), [1, 2]), ask(7)]) === '127');
-    check('...whatever the order: a notice dated before the requests it counted (a run made, then run again later) counts them once',
-      roundsAsked([listRow(sha(5), [6, 7]), ask(6), ask(7)], HEAD) === 2 && roundsAsked([ask(6), listRow(sha(5), [6, 7]), ask(7)], HEAD) === 2
-      && roundsAsked([ask(6), ask(7), listRow(sha(5), [6, 7])], HEAD) === 2 && roundsAsked([listRow(sha(5), [6, 7]), listRow(sha(5), [6, 7]), ask(8)], HEAD) === 3);
-    check('...the head being read is no round though a notice lists it, another reviewer\'s rows are none, and an approval clears the notices before it',
-      roundsAsked([listRow(sha(5), [1, 2]).body.includes(HEAD) ? null : { ...listRow(sha(5), [1]), body: listRow(sha(5), [1]).body.replace(sha(1), HEAD) }, ask(6)].filter(Boolean), HEAD) === 1
-      && roundsAsked([{ ...listRow(sha(5), [1, 2]), user: { login: 'someone' } }, ask(6)], HEAD) === 1
-      && roundsAsked([listRow(sha(5), [1, 2]), ask(6), postedRow(sha(7), 'APPROVED'), ask(8)], HEAD) === 1);
-    check('roundsAsked: a notice that lists no heads still holds the count it states, as before: the larger of it and the heads shown',
-      roundsAsked([capRow(sha(5)), ask(6)], HEAD) === 4 && roundsAsked([ask(1), ask(2), ask(3), ask(4), capRow(sha(5)), ask(6)], HEAD) === 5
-      && roundsAsked([capRow(sha(5)), listRow(sha(6), [1, 2]), ask(7)], HEAD) === 4);
-    const many = Array.from({ length: NOTICE_HEADS_MAX + 1 }, (_, i) => i.toString(16).padStart(40, '0'));
-    const body = (counted) => renderCapBody(counted.length, 4, null, HEAD, null, counted);
-    check('renderCapBody lists up to NOTICE_HEADS_MAX heads and none past that, and only full shas',
-      NOTICE_HEADS_MAX === 200 && body(many.slice(0, NOTICE_HEADS_MAX)).includes(`<!-- redline:rounds=${many.slice(0, NOTICE_HEADS_MAX).join(',')} -->\n<!-- redline:head=${HEAD} -->`)
-      && !body(many).includes('redline:rounds') && body(many).endsWith(`<!-- redline:head=${HEAD} -->`)
-      && !body([]).includes('redline:rounds') && !renderCapBody(4, 4, null, HEAD).includes('redline:rounds')
-      && body(['not-a-sha', sha(1), '--> x']).includes(`<!-- redline:rounds=${sha(1)} -->`));
+    check('roundsAsked: a hold notice counts as a cap notice does: the larger of the count it states and the heads the history shows',
+      isCapNotice(holdRow(sha(5), 2)) && capNoticeRounds(holdRow(sha(5), 2)) === 2 && capNoticeQuote(holdRow(sha(5), 2)).body === 'q'
+      && roundsAsked([holdRow(sha(5), 2)], HEAD) === 2 && roundsAsked([ask(1), ask(2), holdRow(sha(5), 2), ask(6)], HEAD) === 3
+      && roundsAsked([holdRow(sha(5), 2), ask(6)], HEAD) === 2 && roundsAsked([holdRow(sha(5), 2), ask(6), postedRow(sha(7), 'APPROVED')], HEAD) === 0);
   }
   check('roundsAsked: with only cap notices left in the history, the count they state holds, so the PR stays capped',
     roundsAsked([capRow(sha(5)), capRow(sha(6)), capRow(sha(7))], HEAD) === 4
@@ -2361,9 +2338,8 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       const body = calls.posted[0].body;
       check('the notice opens as a cap notice does, then says what the lower count is and how a head is read past it',
         body.startsWith('**Verdict: request changes.** This pull request has had 2 rounds of requested changes and the cap is 2, so this head is not read: a person takes it from here. The cap is 2 for a head with no approving local review on record, and 4 for a head that has one: review the next commit before it is pushed (local.mjs read), and a head whose commit that review approved is read here. The last request, at 2222222, follows; what it asked and is still open is the list. A dispatch with reread reads this head after all.\n\nasked at 2222222\n\n')
-        && body.endsWith(`rule:${ROUND_CAP_RULE}\n\n<!-- redline:rounds=${sha(1)},${sha(2)} -->\n<!-- redline:head=${HEAD} -->`));
+        && body.endsWith(`rule:${ROUND_CAP_RULE}\n\n<!-- redline:head=${HEAD} -->`));
       const row = { ...postedRow(HEAD, 'CHANGES_REQUESTED'), body };
-      check('...and lists the two heads it counted', JSON.stringify(capNoticeHeads(row)) === JSON.stringify([sha(1), sha(2)]));
       check('...and is a cap notice to every reader of one: the count it states, and the request it quotes with nothing of the hold in it',
         isCapNotice(row) && capNoticeRounds(row) === 2 && capNoticeQuote(row).body === 'asked at 2222222' && capNoticeQuote(row).commit_id === '2222222'
         && /^\*\*Verdict: request changes\.\*\* This pull request has had \d+ rounds of requested changes and the cap is \d+, so this head is not read/.test(body)
@@ -2541,10 +2517,11 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       clear(HEAD);
     }
     {
-      // The count goes on past notices. Two requests, then held pushes that fill the history a
-      // run reads but for two places, then two heads that had a local review and were read and
-      // sent back: four rounds. The window shows two requests; the notices list the two before.
-      const heldVr = (h) => vr(h, 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, h, { full: 6 }, [sha(1), sha(2)]));
+      // The limit of main's count, as the README states it. Two requests, then held pushes that
+      // fill the history a run reads but for two places, then two heads that had a local review
+      // and were read and sent back. The window shows those two requests and notices that state
+      // two: the count is two, not four, so under a round cap of four a head with a record is read.
+      const heldVr = (h) => vr(h, 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, h, { full: 4 }));
       const hd = (id) => (id < 10 ? sha(id) : id.toString(16).padStart(40, '0'));
       const W = LIMITS.earlierRuns;
       const notices = Array.from({ length: W - 2 }, (_, i) => 5 + i);
@@ -2559,21 +2536,18 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       record(HEAD);
       const { ctx, calls } = world4();
       const r = await runReview({ ...ctx, localReads: reads, roundCap: 4 });
-      check('two requests behind a window of hold notices, then two more heads read and sent back: four rounds, so the round cap of four stops a head that has a record',
-        r.outcome === 'capped' && r.held === undefined && r.rounds === 4 && r.cap === 4 && calls.model.length === 0);
-      const { ctx: six, calls: sixCalls } = world4();
-      const r6 = await runReview({ ...six, localReads: reads, roundCap: 6 });
-      check('...and under a round cap of six it is read, at four rounds', r6.outcome === 'posted' && sixCalls.model.length === 1);
+      check('past a window of hold notices the count is the larger of the notices\' two and the two heads shown: a head with a record is read under a cap of four (the limit the README states)',
+        r.outcome === 'posted' && calls.model.length === 1);
       clear(HEAD);
       const { ctx: bare, calls: bareCalls } = world4();
-      const rb = await runReview({ ...bare, localReads: reads, roundCap: 6 });
-      check('...and with no record it is held, and the notice states four rounds', rb.held === true && rb.rounds === 4 && bareCalls.model.length === 0 && bareCalls.posted[0].body.startsWith('**Verdict: request changes.** This pull request has had 4 rounds of requested changes and the cap is 2,'));
+      const rb = await runReview({ ...bare, localReads: reads, roundCap: 4 });
+      check('...and a head with no record is still held there', rb.held === true && rb.rounds === 2 && bareCalls.model.length === 0);
     }
     {
       // A notice standing at its head is reused and written to this run's verdict.json as any
       // standing verdict is. The history: a hold notice at head 5, a head read and sent back
       // after it, and the pull request back at head 5.
-      const heldVr = (h) => vr(h, 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, h, { full: 4 }, [sha(1), sha(2)]));
+      const heldVr = (h) => vr(h, 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, h, { full: 4 }));
       const back = () => withIo(world({
         heads: [sha(5)], runs: [run(6), run(5)], artifacts: artsOf([5, 6]),
         zips: { 105: makeZip('verdict.json', JSON.stringify(heldVr(sha(5)))), 106: makeZip('verdict.json', JSON.stringify(vr(sha(6)))) },
@@ -2586,34 +2560,12 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
         && r.record?.body === heldVr(sha(5)).body && r.record.event === 'REQUEST_CHANGES' && r.record.posted === false && verdictProblem(r.record) === null);
     }
     {
-      // A run made early and run again later. The dispatch for head 5 was made first, so its
-      // verdict stands first in the history; it ran after heads 6 and 8 were read and sent back,
-      // and its hold notice counted both. Counted by time, the two would be added to the two the
-      // notice states. They are the heads it lists, so the pull request has had two rounds.
-      const late = vr(sha(5), 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(8), body: 'asked at 8888888' }, sha(5), { full: 4 }, [sha(6), sha(8)]));
-      const rerun = () => withIo(world({
-        runs: [run(8), run(6), run(5)], artifacts: artsOf([5, 6, 8]),
-        zips: { 105: makeZip('verdict.json', JSON.stringify(late)), 106: makeZip('verdict.json', JSON.stringify(vr(sha(6)))), 108: makeZip('verdict.json', JSON.stringify(vr(sha(8)))) },
-        turns: [submit(APPROVE)], association: 'OWNER',
-      }));
-      record(HEAD);
-      const { ctx, calls } = rerun();
-      const r = await runReview({ ...ctx, localReads: reads });
-      check('a notice dated before the two requests it counted: two rounds, not four, so a head with a record is read under a round cap of four',
-        r.outcome === 'posted' && calls.model.length === 1);
-      clear(HEAD);
-      const { ctx: bare, calls: bareCalls } = rerun();
-      const b = await runReview({ ...bare, localReads: reads });
-      check('...and with no record it is held at two rounds, listing the same two heads',
-        b.held === true && b.rounds === 2 && bareCalls.model.length === 0 && bareCalls.posted[0].body.includes(`<!-- redline:rounds=${sha(6)},${sha(8)} -->`));
-    }
-    {
-      // A window filled by runs at one held head, each reusing the notice: its count and its list
-      // are still there for a new head.
+      // A window filled by runs at one held head, each reusing the notice: its count is still
+      // there for a new head.
       const W = LIMITS.earlierRuns;
       const ids = Array.from({ length: W }, (_, i) => 10 + i);
       const h5 = sha(5);
-      const notice = vr(h5, 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, h5, { full: 4 }, [sha(1), sha(2)]));
+      const notice = vr(h5, 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, h5, { full: 4 }));
       const copies = (over = {}) => withIo(world({
         runs: [...ids].reverse().map((id) => run(id, { display_title: title(h5), created_at: new Date(Date.UTC(2026, 10, 8, 1, 0, id)).toISOString() })),
         artifacts: artsOf(ids),
@@ -2622,8 +2574,8 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       }));
       const { ctx, calls } = copies();
       const r = await runReview({ ...ctx, localReads: reads });
-      check('a history of nothing but copies of one notice still holds a new head, at the two heads the notice lists',
-        r.held === true && r.rounds === 2 && calls.model.length === 0 && calls.posted[0].body.includes(`<!-- redline:rounds=${sha(1)},${sha(2)} -->`));
+      check('a history of nothing but copies of one notice still holds a new head, at the count the notice states',
+        r.held === true && r.rounds === 2 && calls.model.length === 0);
       const { ctx: again, calls: againCalls } = copies({ heads: [h5] });
       const a = await runReview({ ...again, headSha: h5, localReads: reads });
       check('...and one more run at the held head reuses it', a.outcome === 'existing' && againCalls.model.length === 0 && a.record?.body === notice.body);

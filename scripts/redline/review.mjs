@@ -842,21 +842,6 @@ export function holdApplies(dir, pr, rounds, cap) {
   return !!dir && FIRST_PARTY.has(pr?.author_association) && rounds >= HOLD_AFTER_ROUNDS && (cap === 0 || rounds < cap);
 }
 
-/** A notice lists at most this many heads; one that counted more lists none, and its count stands alone. */
-export const NOTICE_HEADS_MAX = 200;
-const ROUNDS_MARK = /<!-- redline:rounds=([0-9a-f]{40}(?:,[0-9a-f]{40})*) -->/;
-
-/**
- * The heads a notice counted (renderCapBody's `redline:rounds` line), or null for a notice that
- * lists none: one written before notices listed them, or one that counted more than
- * NOTICE_HEADS_MAX. Pure.
- */
-export function capNoticeHeads(r) {
-  if (!isCapNotice(r)) return null;
-  const m = ROUNDS_MARK.exec(String(r.body ?? ''));
-  return m ? m[1].split(',') : null;
-}
-
 /** A round cap as it is written: a whole number from 0 to 999. */
 const ROUND_CAP_VALUE = /^\d{1,3}$/;
 
@@ -1068,45 +1053,23 @@ export function mergeVerdicts(posted, fromRuns) {
 }
 
 /**
- * The heads of this PR, other than the one being read, that Redline read and asked to change
+ * How many heads of this PR, other than the one being read, Redline read and asked to change
  * since its newest approval. `reviews` is oldest first (mergeVerdicts). A cap notice is no round
  * (isCapNotice), and an approval (a re-read's included; a deterministic one is not Redline's)
  * clears the count: the PR met the bar there, and the rounds that capped it were before.
- *
- * A run reads only the newest LIMITS.earlierRuns verdicts, so once notices fill that window the
- * requests behind them are no longer in it. A notice therefore lists the heads it counted
- * (capNoticeHeads), and they are taken with the heads the window still shows: the same head is
- * one head however often and in whatever order it is met, so nothing here depends on when a
- * notice's run was made, queued or run again. Pure.
- */
-export function headsAsked(reviews, headSha) {
-  const list = reviews ?? [];
-  let from = 0;
-  list.forEach((r, i) => { if (isReviewer(r) && r.state === 'APPROVED') from = i + 1; });
-  const heads = new Set();
-  for (const r of list.slice(from)) {
-    if (!isReviewer(r)) continue;
-    if (isCapNotice(r)) {
-      for (const h of capNoticeHeads(r) ?? []) if (h !== headSha) heads.add(h);
-    } else if (r.state === 'CHANGES_REQUESTED' && r.commit_id && r.commit_id !== headSha) {
-      heads.add(r.commit_id);
-    }
-  }
-  return heads;
-}
-
-/**
- * How many rounds this PR has had: the heads asked (headsAsked), and never fewer than a notice
- * since the newest approval states (capNoticeRounds). A notice that lists no heads still holds
- * the count it states, so a capped PR stays capped until an approval or a re-read once its
- * requests have left the window. Pure.
+ * A cap notice since that approval still holds the count it states (capNoticeRounds): a run reads
+ * only the newest LIMITS.earlierRuns verdicts, and once capped pushes fill that window the requests
+ * behind the cap are no longer in it. So the count is the larger of the two, and a capped PR stays
+ * capped until an approval or a re-read. Pure.
  */
 export function roundsAsked(reviews, headSha) {
   const list = reviews ?? [];
   let from = 0;
   list.forEach((r, i) => { if (isReviewer(r) && r.state === 'APPROVED') from = i + 1; });
-  const carried = list.slice(from).filter((r) => isReviewer(r)).reduce((n, r) => Math.max(n, capNoticeRounds(r)), 0);
-  return Math.max(headsAsked(reviews, headSha).size, carried);
+  const since = list.slice(from);
+  const read = new Set(since.filter((r) => isRead(r) && r.state === 'CHANGES_REQUESTED' && r.commit_id && r.commit_id !== headSha).map((r) => r.commit_id)).size;
+  const carried = since.filter((r) => isReviewer(r)).reduce((n, r) => Math.max(n, capNoticeRounds(r)), 0);
+  return Math.max(read, carried);
 }
 
 /**
@@ -1144,13 +1107,8 @@ export function stripComments(text) {
  * what the lower count is and how a head gets read past it. It goes into the first paragraph: the
  * paragraphs after it are the quoted request (capNoticeQuote), and the paragraph still opens as
  * every cap notice does, which is what tells one apart (CAP_HEADER, and the callers' own readers).
- * `counted`, the heads behind `rounds` (headsAsked), is written as a comment line just before the
- * head marker, which stays the body's last line; more than NOTICE_HEADS_MAX of them are not
- * listed. A comment is no part of the text any reader of a notice parses (stripComments).
  */
-export function renderCapBody(rounds, cap, last, headSha, hold = null, counted = null) {
-  const heads = Array.isArray(counted) ? counted.filter((h) => FULL_SHA.test(String(h))) : [];
-  const listed = heads.length > 0 && heads.length <= NOTICE_HEADS_MAX ? `<!-- redline:rounds=${heads.join(',')} -->\n` : '';
+export function renderCapBody(rounds, cap, last, headSha, hold = null) {
   const lastText = last ? stripComments(last.body).trim() : '';
   const where = String(last?.commit_id ?? '').slice(0, 7);
   const held = hold
@@ -1160,7 +1118,7 @@ export function renderCapBody(rounds, cap, last, headSha, hold = null, counted =
     `**Verdict: request changes.** This pull request has had ${rounds} rounds of requested changes and the cap is ${cap}, so this head is not read: a person takes it from here.${held} The last request${where ? `, at ${where},` : ''} follows; what it asked and is still open is the list. A dispatch with reread reads this head after all.`,
     ...(lastText ? [lastText] : []),
     `rule:${ROUND_CAP_RULE}`,
-    `${listed}<!-- redline:head=${headSha} -->`,
+    `<!-- redline:head=${headSha} -->`,
   ].join('\n\n');
 }
 
@@ -2134,7 +2092,7 @@ export async function runReview(ctx) {
   const cap = held ? HOLD_AFTER_ROUNDS : fullCap;
   if (cap > 0 && !ctx.reread && rounds >= cap) {
     const last = lastRequest(reviews, headSha);
-    const body = renderCapBody(rounds, cap, last, headSha, held ? { full: fullCap } : null, [...headsAsked(reviews, headSha)]);
+    const body = renderCapBody(rounds, cap, last, headSha, held ? { full: fullCap } : null);
     ctx.log?.(held
       ? `local review hold: ${rounds} request-changes rounds on #${n} and no approving local review of ${headSha.slice(0, 7)} on record in ${ctx.localReads}; it is not read`
       : `round cap: ${rounds} request-changes rounds on #${n} against a cap of ${cap}; ${headSha.slice(0, 7)} is not read`);
