@@ -417,6 +417,8 @@ check('a cron under a key that is not schedule is caught',
 const wide = (y) => y.replace("  schedule:\n    - cron: '23,53 * * * *'\n  workflow_dispatch:\n", "    schedule:\n        - cron: '23,53 * * * *'\n    workflow_dispatch:\n");
 const flush = (y) => y.replace("    - cron: '23,53 * * * *'\n", "  - cron: '23,53 * * * *'\n");
 check('the triggers indented four spaces under on: pass', caught({ [BACKFILL]: wide }).length === 0);
+check('a cron value aligned with more than one space after the key passes',
+  caught({ [BACKFILL]: (y) => y.replace("- cron: '23,53 * * * *'", "- cron:   '23,53 * * * *'") }).length === 0);
 check('a cron list written flush with schedule: passes', caught({ [BACKFILL]: flush }).length === 0);
 check('a dispatch alone, indented four spaces, passes for a caller on the earlier triggers and for a per-commit one',
   caught({ [STATUS]: toEarlier, [BACKFILL]: (y) => backfillAlone(y).replace('  workflow_dispatch:\n', '    workflow_dispatch:\n') }).length === 0

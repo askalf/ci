@@ -89,10 +89,11 @@ pass that posts is followed by another pass over the heads it wrote, up to three
 The run learns the allowance from GitHub's answers, so its first request, a page of the list, is
 sent before it knows the balance. From then on none of its requests is sent once the unspent
 allowance is down to 40% of the hour's: not a further page, a read or a post, on any pass. The
-run stops there and says how many heads of that pass were not done, or that the list could not
-be read whole. A stop on its own exits 0; a read or a post that failed earlier in the run still
-makes it exit 1. Other jobs spend the same allowance meanwhile, which the run sees only in the
-next answer it gets.
+run stops there and says how many heads of that pass were cut short or not started, or that the
+list could not be read whole. A stop on its own exits 0. It never stands in for a failure: a read
+or a post that failed earlier in the run, or among the requests sent together with the one that
+was stopped, is reported beside the stop and makes the run exit 1. Other jobs spend the same
+allowance meanwhile, which the run sees only in the next answer it gets.
 
 A head whose reads were cut short gets no post, whichever read the stop landed on. Before posting
 a head's lanes the run checks there is room above the reserve for all of them and sends none

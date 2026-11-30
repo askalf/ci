@@ -289,8 +289,31 @@ const quota = { limit: null, remaining: null, held: false };
  * and the status jobs that answer events draw on it too: a sweep that spent it would stop them.
  */
 export const QUOTA_RESERVE = 0.4;
-/** The reconciliation has reached the reserve: not a failed read, and nothing more is sent. */
-export class BudgetStop extends Error {}
+/**
+ * The reconciliation has reached the reserve: not a failed read, and nothing more is sent.
+ * `failed` holds what did fail among the requests sent with the one that was stopped: a stop is
+ * reported beside a failure, never in place of one.
+ */
+export class BudgetStop extends Error {
+  /** @param {string} message @param {unknown[]} [failed] */
+  constructor(message, failed = []) { super(message); this.failed = failed; }
+}
+
+/**
+ * The values of a batch of reads sent together, once every one of them has an answer. With none
+ * stopped at the reserve, the first failure among them is thrown, as awaiting them together would
+ * throw it. With one stopped, the stop is thrown carrying the failures: a stop cut the batch
+ * short, and a request of it that GitHub refused is still a failure of this run.
+ * @param {PromiseSettledResult<unknown>[]} settled
+ * @param {(i: number) => boolean} [fatal] which reads fail the batch when they fail; all by default
+ */
+export function batch(settled, fatal = () => true) {
+  const stop = settled.find((r) => r.status === 'rejected' && r.reason instanceof BudgetStop)?.reason;
+  const failed = settled.filter((r, i) => r.status === 'rejected' && !(r.reason instanceof BudgetStop) && fatal(i)).map((r) => r.reason);
+  if (stop) throw new BudgetStop(stop.message, [...stop.failed, ...failed]);
+  if (failed.length) throw failed[0];
+  return settled;
+}
 
 async function gh(path, token, init = {}) {
   // Held to the reserve on every request of the run: a list, a page, a read or a post, on any pass.
@@ -366,12 +389,14 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   };
 
   async function readFacts(pr) {
-    const [p, files, reviews, comments] = await Promise.all([
+    // Settled, then judged together (batch): a stop at the reserve on one of these must not come
+    // back before a failure of another that was already sent.
+    const [p, files, reviews, comments] = batch(await Promise.allSettled([
       gh(`/repos/${repo}/pulls/${pr}`, token).then((r) => r.json()),
       ghAll(`/repos/${repo}/pulls/${pr}/files`, token),
       ghAll(`/repos/${repo}/pulls/${pr}/reviews`, token),
       ghAll(`/repos/${repo}/issues/${pr}/comments`, token),
-    ]);
+    ])).map((r) => r.value);
     if (p.state !== 'open') { console.log(`#${pr} is ${p.state}; nothing to report`); return null; }
     // Settled, not all: a failed read is judged where it is used, and never cuts the others short.
     // The check runs are read before it is known whether any check is required; a fleet branch
@@ -386,9 +411,12 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
     ]);
     const [rulesRead, branchRead] = await baseRead;
     // A read the reserve stopped is not a read that failed: it must not be taken for rules or
-    // checks that could not be read, which would compute lanes from part of the facts.
-    for (const r of [rulesRead, branchRead, statusesRead, runsRead]) {
-      if (r.status === 'rejected' && r.reason instanceof BudgetStop) throw r.reason;
+    // checks that could not be read, which would compute lanes from part of the facts. Of these
+    // four only the statuses failing fails a head that is posted to (the others read as pending),
+    // so with a stop among them that is the failure the stop carries. With no stop nothing is
+    // thrown here: each failed read is judged where it is used, below and by the caller.
+    if ([rulesRead, branchRead, statusesRead, runsRead].some((r) => r.status === 'rejected' && r.reason instanceof BudgetStop)) {
+      batch([rulesRead, branchRead, statusesRead, runsRead], (i) => i === 2 && !dryRun);
     }
     // Unreadable rules or checks count as pending, as the dispatcher waits on them; neither can
     // turn fleet/verify green. A branch requires checks two ways, and both count: rulesets, and
@@ -599,8 +627,9 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         const todo = statusesToPost(want, latestByContext(statuses.value));
         if (!todo.length) continue;
         if (pass > 1) console.log(`pass ${pass}: correcting ${todo.map((s) => s.context).join(', ')}`);
-        // A head's lanes are posted together or not at all: short of the reserve by fewer requests
-        // than there are lanes to post, none is sent.
+        // A head's lanes are sent together or not at all: short of the reserve by fewer requests
+        // than there are lanes to post, none is sent. That is a check before sending, not a
+        // transaction: each lane is its own request, and GitHub can take one and refuse another.
         if (quota.held && quota.limit !== null && quota.remaining - todo.length < quota.limit * QUOTA_RESERVE) {
           throw new BudgetStop(`${todo.length} posts for ${short(head)}: not sent, the request reserve is too near`);
         }
@@ -613,8 +642,12 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         next.add(head);
       } catch (err) {
         next.delete(head);
-        if (err instanceof BudgetStop) stopped = { pass, left: order.length - done + 1, of: order.length };
-        else errors.push({ members, err });
+        // A stop is not a failure, and does not hide one: what failed among the requests sent
+        // with the stopped one is reported as this head's failure.
+        if (err instanceof BudgetStop) {
+          stopped = { pass, left: order.length - done + 1, of: order.length };
+          if (err.failed.length) errors.push({ members, err: err.failed[0] });
+        } else errors.push({ members, err });
       }
     }
     if (stopped || dryRun || !next.size) break;
@@ -623,7 +656,7 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   }
   if (stopped) {
     const undone = stopped.list ? `the open PRs could not be listed whole, so no head of pass ${stopped.pass} is done`
-      : `${stopped.left} of ${stopped.of} heads of pass ${stopped.pass} not done`;
+      : `${stopped.left} of the ${stopped.of} heads of pass ${stopped.pass} cut short or not started`;
     console.log(`::notice::stopped at the request reserve, ${quota.remaining} of ${quota.limit} left this hour: ${undone}; a later run starts further round`);
   }
   if (errors.length && named) throw errors[0].err;

@@ -879,7 +879,7 @@ export function checkCaller(dir, opts = {}) {
     const dispatchAlone = btriggers !== null && Object.keys(btriggers).join() === 'workflow_dispatch' && btriggers.workflow_dispatch.length === 0;
     const scheduled = btriggers !== null && Object.keys(btriggers).sort().join() === 'schedule,workflow_dispatch'
       && btriggers.workflow_dispatch.length === 0 && btriggers.schedule.length === 1;
-    const cronOf = scheduled ? /^- cron: (?:'([^']*)'|"([^"\\]*)")$/.exec(btriggers.schedule[0]) : null;
+    const cronOf = scheduled ? /^- cron:[ \t]+(?:'([^']*)'|"([^"\\]*)")$/.exec(btriggers.schedule[0]) : null;
     const expr = cronOf ? cronOf[1] ?? cronOf[2] : null;
     if (earlier) {
       check('the backfill runs on a dispatch alone', dispatchAlone);

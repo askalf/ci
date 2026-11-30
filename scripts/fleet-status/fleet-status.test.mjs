@@ -18,6 +18,8 @@ import {
   forkPrs,
   rotated,
   QUOTA_RESERVE,
+  BudgetStop,
+  batch,
   sharedLanes,
 } from './fleet-status.mjs';
 import { spawnSync } from 'node:child_process';
@@ -556,7 +558,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       if (p.endsWith('/comments')) return json(fx.commentsOf?.[Number(/[/]issues[/]([0-9]+)/.exec(p)?.[1] ?? 0)] ?? []);
       if (p.includes('/rules/branches/')) { rules++; return json(rules > 1 && fx.rulesThen ? fx.rulesThen : fx.rules); }
       if (/[/]branches[/][^/]+$/.test(p)) return json(fx.branch ?? { protected: false });
-      if (p.endsWith('/statuses')) return json(posted.filter((s) => s.path.endsWith(p.split('/').at(-2))).reverse());
+      if (p.endsWith('/statuses')) return fx.statusesDown ? json({ message: 'no' }, 502) : json(posted.filter((s) => s.path.endsWith(p.split('/').at(-2))).reverse());
       if (p.endsWith('/check-runs')) return json({ check_runs: fx.checkRuns });
       // left: PRs that are no longer open, as a lookup by number finds them. detail: a PR as a
       // read of it finds it, where that differs from what the list held a moment earlier.
@@ -848,7 +850,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   const short1 = budget(1);
   check('CLI: the reconciliation stops at the reserve, says how many heads were not done, and is not a failed run',
     short1.status === 0 && headsOf(short1).length > 0 && headsOf(short1).length < 10
-    && /^::notice::stopped at the request reserve, 400 of 1000 left this hour: \d+ of 10 heads of pass 1 not done/m.test(short1.out)
+    && /^::notice::stopped at the request reserve, 400 of 1000 left this hour: \d+ of the 10 heads of pass 1 cut short or not started/m.test(short1.out)
     && !/not reported/.test(short1.out));
   check('CLI: after the whole run the reserve is unspent to the request, and GitHub refused none',
     short1.left === FLOOR && short1.refused === 0);
@@ -858,10 +860,10 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   const midPass = budget(1, 500);
   check('CLI: the correction pass is held to the reserve too: the first pass posts every head, and the run stops in the second with the reserve unspent',
     midPass.status === 0 && midPass.left === FLOOR && midPass.refused === 0 && headsOf(midPass).length === 10
-    && /heads of pass 2 not done/.test(midPass.out) && !/of pass 1 not done/.test(midPass.out));
+    && /heads of pass 2 cut short or not started/.test(midPass.out) && !/of pass 1 cut short or not started/.test(midPass.out));
   const atFloor = budget(1, FLOOR + 1);
   check('CLI: with nothing above the reserve but the list, it reads the list, posts nothing and exits 0',
-    atFloor.status === 0 && atFloor.posted.length === 0 && atFloor.left === FLOOR && /10 of 10 heads of pass 1 not done/.test(atFloor.out));
+    atFloor.status === 0 && atFloor.posted.length === 0 && atFloor.left === FLOOR && /10 of the 10 heads of pass 1 cut short or not started/.test(atFloor.out));
   // A stop inside a head's reads is a stop, whichever read it lands on. One open PR, and exactly
   // enough above the reserve for the list and every read but the check runs; the head already
   // shows what unread checks would compute, so nothing would be posted either way.
@@ -873,11 +875,11 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   const cutAtChecks = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, seed: waiting, quota: { limit: 1000, remaining: FLOOR + 8 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
   check('CLI: a stop on a head\'s last read is not taken for checks that could not be read: the head is not done, and the run says so',
     cutAtChecks.status === 0 && cutAtChecks.posted.length === 0 && cutAtChecks.left === FLOOR && cutAtChecks.refused === 0
-    && /1 of 1 heads of pass 1 not done/.test(cutAtChecks.out));
+    && /1 of the 1 heads of pass 1 cut short or not started/.test(cutAtChecks.out));
   for (const short of [1, 2, 3, 4, 5, 6, 7]) {
     const r = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, seed: waiting, quota: { limit: 1000, remaining: FLOOR + short } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
     check(`CLI: ${short} above the reserve: the head is not done, nothing is posted, and nothing is spent below the reserve`,
-      r.status === 0 && r.posted.length === 0 && r.left === FLOOR && r.refused === 0 && /1 of 1 heads of pass 1 not done/.test(r.out));
+      r.status === 0 && r.posted.length === 0 && r.left === FLOOR && r.refused === 0 && /1 of the 1 heads of pass 1 cut short or not started/.test(r.out));
   }
   // A list of a hundred open PRs has a second page. With one request above the reserve the first
   // page is read and the second is not: how many heads there are is not known.
@@ -886,6 +888,34 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   check('CLI: a stop between pages of the list reads no head and says the list is not whole, not that no head was left',
     cutList.status === 0 && cutList.posted.length === 0 && cutList.left === FLOOR && cutList.refused === 0
     && /the open PRs could not be listed whole, so no head of pass 1 is done/.test(cutList.out) && !/0 of 0/.test(cutList.out));
+  // A stop and a failure in the same batch of reads. One PR, nine requests above the reserve: the
+  // list, the PR's four reads, the base's two, the status list, which GitHub answers 502, and a
+  // full first page of check runs, whose second page is the request the reserve stops.
+  const fullPage = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: `lint-${i}`, status: 'completed', conclusion: 'success' }));
+  const failAndStop = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, checkRuns: fullPage, statusesDown: true, quota: { limit: 1000, remaining: FLOOR + 9 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: a failed status read and a stopped page in one batch: the failure is not hidden by the stop, both are reported, the run exits 1 and posts nothing',
+    failAndStop.status === 1 && failAndStop.posted.length === 0 && failAndStop.left === FLOOR
+    && /^#20: not reported: GET .*statuses.*HTTP 502/m.test(failAndStop.out) && /::notice::stopped at the request reserve/.test(failAndStop.out));
+  // The same in the first batch: the reviews answer 502 and the comments are the request stopped.
+  const bothFirst = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, unreadable: [20], quota: { limit: 1000, remaining: FLOOR + 4 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: a failed review read and a stopped comments read in one batch: both are reported, and the run exits 1',
+    bothFirst.status === 1 && bothFirst.posted.length === 0 && bothFirst.left === FLOOR
+    && /^#20: not reported: GET .*reviews.*HTTP 502/m.test(bothFirst.out) && /::notice::stopped at the request reserve/.test(bothFirst.out));
+  // A failed read that only reads as pending (the check runs, here) is not a failure to report.
+  {
+    const ok = (value) => ({ status: 'fulfilled', value });
+    const no = (reason) => ({ status: 'rejected', reason });
+    const stop = new BudgetStop('stopped');
+    const thrown = (fn) => { try { fn(); return null; } catch (e) { return e; } };
+    const e1 = thrown(() => batch([ok(1), no(new Error('502')), no(stop)]));
+    check('batch: a stop among the reads is thrown carrying what failed beside it', e1 instanceof BudgetStop && e1.failed.length === 1 && e1.failed[0].message === '502');
+    const e2 = thrown(() => batch([no(new Error('a')), ok(1), no(new Error('b'))]));
+    check('batch: with no stop the first failure is thrown, as awaiting the reads together throws it', !(e2 instanceof BudgetStop) && e2.message === 'a');
+    const e3 = thrown(() => batch([no(new Error('rules')), no(stop), no(new Error('statuses'))], (i) => i === 2));
+    check('batch: only the reads that fail the head are carried', e3 instanceof BudgetStop && e3.failed.map((x) => x.message).join() === 'statuses');
+    check('batch: all read, the answers come back', batch([ok(1), ok(2)]).map((r) => r.value).join() === '1,2');
+  }
+
   // A failure before the stop is still a failure: the stop alone is what exits 0.
   const failThenStop = run(fixture({ several: true, pulls: many, reviewsOf: manyReviews, unreadable: [many[0].number], quota: { limit: 1000, remaining: 430 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
   check('CLI: a head that failed before the stop still fails the run, and both are reported',
@@ -922,7 +952,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     onePostShort.status === 0 && onePostShort.posted.length === 0 && onePostShort.left === FLOOR + 1 && onePostShort.refused === 0);
   const partway = run(fixture({ several: true, pulls: many.slice(0, 2), reviewsOf: manyReviews, quota: { limit: 1000, remaining: FLOOR + 5 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
   check('CLI: a head that runs out partway through its reads gets no post, and is counted as not done',
-    partway.status === 0 && partway.posted.length === 0 && partway.left === FLOOR && partway.refused === 0 && /2 of 2 heads of pass 1 not done/.test(partway.out));
+    partway.status === 0 && partway.posted.length === 0 && partway.left === FLOOR && partway.refused === 0 && /2 of the 2 heads of pass 1 cut short or not started/.test(partway.out));
   check('rotated starts somewhere else each turn, keeps every item, and leaves a short list alone',
     rotated(['a', 'b', 'c', 'd', 'e'], 1).join('') === 'deabc' && rotated(['a', 'b', 'c', 'd', 'e'], 2).join('') === 'bcdea'
     && [0, 1, 2, 3, 4, 5, 6].every((t) => rotated(['a', 'b', 'c', 'd', 'e'], t).sort().join('') === 'abcde') && rotated(['a'], 9).join('') === 'a');

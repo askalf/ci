@@ -23,8 +23,9 @@ names the commit's date and the pull request it came from.
   the token's hourly request allowance, which the event-driven status jobs share: a per-commit
   pass reads what a base branch requires once, not once a pull request, and once the run has
   learned the balance from GitHub's first answer, no request of it, on any pass, is sent when the
-  unspent allowance is down to 40% of the hour's. It then stops and says how many heads were not
-  done; a stop alone exits 0, and a read or post that failed before it still fails the run. A
+  unspent allowance is down to 40% of the hour's. It then stops and says how many heads were cut
+  short or not started; a stop alone exits 0, and a read or post that failed before it, or beside
+  it among requests sent together, is reported with it and still fails the run. A
   head is posted only when all its reads were made and there is room above the reserve for all
   its lanes, though the lanes remain separate requests to GitHub. Each run starts further round
   the heads so the ones not done come early soon after. `fleet-status-check` requires a per-commit caller
