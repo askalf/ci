@@ -2467,12 +2467,12 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       logs.length = 0;
       check('on a system that cannot refuse a link at open the same record is not taken, nor is the file opened',
         (() => { let opened = 0; const r = approvedLocally(reads, HEAD, (l) => logs.push(l), { constants: withoutFlag, open: (f, fl) => { opened++; return openSync(f, fl); } }); return r === false && opened === 0; })()
-        && logs.length === 1 && logs[0] === `the local review record ${localReadFile(reads, HEAD)} cannot be opened with a link refused on this system: it is not taken`, logs);
+        && logs.length === 1 && logs[0] === `the local review record ${localReadFile(reads, HEAD)} cannot be opened with a link refused on this system: it is not taken`);
       logs.length = 0;
       const notOne = (name, rec, why) => {
         logs.length = 0;
         writeFileSync(localReadFile(reads, HEAD), typeof rec === 'string' ? rec : JSON.stringify(rec));
-        check(`${name} is no record, and the log says so without its content`, at() === false && logs.length === 1 && logs[0] === `the local review record ${localReadFile(reads, HEAD)} ${why}: it is not taken`, logs);
+        check(`${name} is no record, and the log says so without its content`, at() === false && logs.length === 1 && logs[0] === `the local review record ${localReadFile(reads, HEAD)} ${why}: it is not taken`);
       };
       notOne('a request for changes', { ...localReadRecord(HEAD, 'x'), verdict: 'REQUEST_CHANGES' }, 'is not an approval of this commit');
       notOne('an approval of another commit under this name', localReadRecord(sha(6), 'x'), 'is not an approval of this commit');
@@ -2490,7 +2490,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       clear(HEAD);
       mkdirSync(localReadFile(reads, HEAD));
       logs.length = 0;
-      check('a directory by the record\'s name is no record', at() === false && logs.length === 1 && /^the local review record .* (is not a regular file|cannot be opened \(E[A-Z]+\)): it is not taken$/.test(logs[0]), logs);
+      check('a directory by the record\'s name is no record', at() === false && logs.length === 1 && /^the local review record .* (is not a regular file|cannot be opened \(E[A-Z]+\)): it is not taken$/.test(logs[0]));
       clear(HEAD);
       // A link to a real record of this very commit is refused at open, where this account may
       // make a link and the system has the flag.
@@ -2500,7 +2500,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
         try { symlinkSync(localReadFile(reads, sha(6)), localReadFile(reads, HEAD)); } catch { linked = false; }
         if (linked) {
           logs.length = 0;
-          check('a link to a record is no record', at() === false && logs.length === 1 && logs[0] === `the local review record ${localReadFile(reads, HEAD)} cannot be opened (ELOOP): it is not taken`, logs);
+          check('a link to a record is no record', at() === false && logs.length === 1 && logs[0] === `the local review record ${localReadFile(reads, HEAD)} cannot be opened (ELOOP): it is not taken`);
         }
         clear(HEAD); clear(sha(6));
       }
@@ -2513,7 +2513,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       logs.length = 0;
       check('a record that cannot be opened is no record, and the log gives the system\'s code',
         approvedLocally(reads, HEAD, (l) => logs.push(l), { ...io, open: refusing('EACCES') }) === false
-        && logs.length === 1 && logs[0].endsWith('cannot be opened (EACCES): it is not taken'), logs);
+        && logs.length === 1 && logs[0].endsWith('cannot be opened (EACCES): it is not taken'));
       clear(HEAD);
     }
     {
