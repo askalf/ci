@@ -91,9 +91,10 @@ sent before it knows the balance. From then on none of its requests is sent once
 allowance is down to 40% of the hour's: not a further page, a read or a post, on any pass. The
 run stops there and says how many heads of that pass were cut short or not started, or that the
 list could not be read whole. A stop on its own exits 0. It never stands in for a failure: a read
-or a post that failed earlier in the run, or among the requests sent together with the one that
-was stopped, is reported beside the stop and makes the run exit 1. Other jobs spend the same
-allowance meanwhile, which the run sees only in the next answer it gets.
+or a post that failed earlier in the run, for another PR of the head being read, or among the
+requests sent together with the one that was stopped, is reported beside the stop, every one of
+them, and makes the run exit 1. Other jobs spend the same allowance meanwhile, which the run
+sees only in the next answer it gets.
 
 A head whose reads were cut short gets no post, whichever read the stop landed on. Before posting
 a head's lanes the run checks there is room above the reserve for all of them and sends none
@@ -101,8 +102,11 @@ otherwise. That is a check before sending, not a transaction: the lanes are sepa
 and if GitHub takes one and refuses another, one is left posted until a later pass or run.
 
 The run keeps nothing from one time to the next, so each starts further round the heads, by the
-golden ratio of their number: the ones a run did not reach come early in a run soon after. A run
-that answers an event is never stopped this way.
+golden ratio of their number: the ones a run did not reach come early in a run soon after. That
+helps a head a run did not get to, not one too big to read: a head is read whole before it is
+posted, at six requests a PR, so a single commit with more open PRs at it than fit above the
+reserve (about a hundred, on a full hour's allowance) is cut short by every run and never posted
+by the reconciliation. A run that answers an event is never stopped this way.
 
 Every per-commit pass reads each PR at a head fresh, its labels and head included, and what a
 base branch requires once for the pass; the next pass reads both again.

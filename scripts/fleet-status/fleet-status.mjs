@@ -493,6 +493,9 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   // there the last PR computed stands at a shared head, and no PR's lane waits on another PR's
   // event that the caller would never hear. A run over several PRs keeps going past one it cannot
   // read or post to; a run for one named PR rejects on its first error, and reads no list.
+  // The allowance is this run's to learn: nothing is kept from an earlier call of main in the same
+  // process, whichever way this one reports.
+  Object.assign(quota, { limit: null, remaining: null, held: allOpen && perCommit });
   if (!perCommit) {
     const prs = named ? [Number(prArg)] : chosen(await openPulls());
     if (!prs.length) nothing();
@@ -545,7 +548,6 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   const errors = [];
   // A number that grows by one each run: the workflow's run number, or the half hour it is.
   const turn = /^\d+$/.test(env.RUN_NUMBER ?? '') ? Number(env.RUN_NUMBER) : Math.floor(Date.now() / 1800000);
-  Object.assign(quota, { limit: null, remaining: null, held: allOpen && perCommit });
   let stopped = null;
   const where = new Map();
   const shown = new Set();
@@ -606,10 +608,19 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
       done++;
       const members = at.get(head) ?? [];
       if (!members.length) continue;
+      // What failed for a PR of this head as its reads came back, kept apart from the reads
+      // themselves: a stop on a later PR of the head must not leave it unreported.
+      const failedReads = [];
       try {
         // In turn, so a pass reads one PR's two rounds at a time.
         const reads = [];
-        for (const n of members) reads.push(await readFacts(n));
+        for (const n of members) {
+          const read = await readFacts(n);
+          // A status list that could not be read fails a head that is posted to; it is judged
+          // below, and noted here in case the head never gets that far.
+          if (read && !dryRun && read.statuses.status === 'rejected') failedReads.push(read.statuses.reason);
+          reads.push(read);
+        }
         // A PR that closed or moved since the list is no longer at this head; the head is computed
         // from the PRs still there, and again on the next pass.
         const here = reads.filter((r) => r && r.facts.head === head);
@@ -644,9 +655,11 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         next.delete(head);
         // A stop is not a failure, and does not hide one: what failed among the requests sent
         // with the stopped one is reported as this head's failure.
+        // Every one of them: the reads that failed for PRs of this head already read, and the
+        // ones the stop carries from its own batch.
         if (err instanceof BudgetStop) {
           stopped = { pass, left: order.length - done + 1, of: order.length };
-          if (err.failed.length) errors.push({ members, err: err.failed[0] });
+          for (const failure of [...failedReads, ...err.failed]) errors.push({ members, err: failure });
         } else errors.push({ members, err });
       }
     }

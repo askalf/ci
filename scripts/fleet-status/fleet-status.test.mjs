@@ -16,6 +16,7 @@ import {
   collectPages,
   prsFromHead,
   forkPrs,
+  main,
   rotated,
   QUOTA_RESERVE,
   BudgetStop,
@@ -558,7 +559,9 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       if (p.endsWith('/comments')) return json(fx.commentsOf?.[Number(/[/]issues[/]([0-9]+)/.exec(p)?.[1] ?? 0)] ?? []);
       if (p.includes('/rules/branches/')) { rules++; return json(rules > 1 && fx.rulesThen ? fx.rulesThen : fx.rules); }
       if (/[/]branches[/][^/]+$/.test(p)) return json(fx.branch ?? { protected: false });
-      if (p.endsWith('/statuses')) return fx.statusesDown ? json({ message: 'no' }, 502) : json(posted.filter((s) => s.path.endsWith(p.split('/').at(-2))).reverse());
+      // statusesDown: every read of a status list fails, or with a number that many do and the rest answer.
+      if (p.endsWith('/statuses') && fx.statusesDown && (fx.statusesDown === true || fx.statusesDown-- > 0)) return json({ message: 'no' }, 502);
+      if (p.endsWith('/statuses')) return json(posted.filter((s) => s.path.endsWith(p.split('/').at(-2))).reverse());
       if (p.endsWith('/check-runs')) return json({ check_runs: fx.checkRuns });
       // left: PRs that are no longer open, as a lookup by number finds them. detail: a PR as a
       // read of it finds it, where that differs from what the list held a moment earlier.
@@ -896,6 +899,19 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   check('CLI: a failed status read and a stopped page in one batch: the failure is not hidden by the stop, both are reported, the run exits 1 and posts nothing',
     failAndStop.status === 1 && failAndStop.posted.length === 0 && failAndStop.left === FLOOR
     && /^#20: not reported: GET .*statuses.*HTTP 502/m.test(failAndStop.out) && /::notice::stopped at the request reserve/.test(failAndStop.out));
+  // The failure and the stop on different PRs of one head. Two PRs at one commit and nine requests
+  // above the reserve: the list, then the first PR's reads, whose status list answers 502; the
+  // second PR's first read is the request stopped, and its stop carries nothing of the first PR's.
+  const pair = [forkAt(20, HEAD, 'c0/r'), forkAt(21, HEAD, 'c1/r')];
+  const acrossMembers = run(fixture({ several: true, pulls: pair, reviewsOf: { 20: [], 21: [] }, statusesDown: 1, quota: { limit: 1000, remaining: FLOOR + 9 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: one PR of a head fails a read and the next PR of that head hits the reserve: the failure is reported with the stop, the run exits 1 and posts nothing',
+    acrossMembers.status === 1 && acrossMembers.posted.length === 0 && acrossMembers.left === FLOOR && acrossMembers.refused === 0
+    && /^#20: not reported: GET .*statuses.*HTTP 502/m.test(acrossMembers.out) && /::notice::stopped at the request reserve/.test(acrossMembers.out));
+  // And every failure the stop carries is reported, not the first alone.
+  {
+    const stop = new BudgetStop('stopped', [new Error('first'), new Error('second')]);
+    check('a stop keeps every failure it was given', stop.failed.map((e) => e.message).join() === 'first,second');
+  }
   // The same in the first batch: the reviews answer 502 and the comments are the request stopped.
   const bothFirst = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, unreadable: [20], quota: { limit: 1000, remaining: FLOOR + 4 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
   check('CLI: a failed review read and a stopped comments read in one batch: both are reported, and the run exits 1',
@@ -963,6 +979,50 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       description: context === CONTEXTS.verify ? `Required CI passed at ${HEAD.slice(0, 7)}` : `Redline approved ${HEAD.slice(0, 7)}` })) }), { ALL_OPEN: 'true' });
   check('CLI: the backfill per commit takes a green head back to pending for an unreviewed fork PR whose opening was never heard',
     unheard.status === 0 && unheard.posted.map((s) => `${s.context} ${s.state}`).join() === `${CONTEXTS.review} pending`);
+}
+
+console.log('\n  main called twice in one process');
+{
+  // The allowance is each run's own. A reconciliation that stops at the reserve leaves nothing
+  // behind for a later call in the same process: a run for one PR, each PR on its own, is not
+  // held to a reserve at all, whatever the call before it learned.
+  const HEAD2 = 'f'.repeat(40);
+  const pr = { state: 'open', number: 7, html_url: 'https://x/pull/7', user: { login: 'contributor' }, labels: [],
+    head: { sha: HEAD2, ref: 'fix/x', repo: { full_name: 'contributor/r' } }, base: { ref: 'main' } };
+  let left = 0;
+  const posted = [];
+  const realFetch = globalThis.fetch;
+  const realLog = console.log;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    const p = u.pathname;
+    const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'x-ratelimit-limit': '1000', 'x-ratelimit-remaining': String(--left) } });
+    if (init.method === 'POST') { posted.push(JSON.parse(init.body)); return json({}, 201); }
+    if (p.endsWith('/statuses')) return json([...posted].reverse());
+    if (Number(u.searchParams.get('page') ?? 1) > 1) return p.endsWith('/check-runs') ? json({ check_runs: [] }) : json([]);
+    if (p.endsWith('/pulls')) return json([pr]);
+    if (p.endsWith('/check-runs')) return json({ check_runs: [] });
+    if (p.includes('/rules/branches/')) return json([]);
+    if (/[/]branches[/][^/]+$/.test(p)) return json({ protected: false });
+    if (/[/]pulls[/]7$/.test(p)) return json(pr);
+    return json([]);
+  };
+  const lines = [];
+  console.log = (...a) => { lines.push(a.join(' ')); };
+  let first, second;
+  try {
+    left = 1000 * QUOTA_RESERVE + 3;
+    first = await main({ GITHUB_TOKEN: 't', REPO: 'o/r', ALL_OPEN: 'true', PER_COMMIT: 'true', RUN_NUMBER: '0' }, []);
+    const afterFirst = posted.length;
+    left = 50;
+    second = await main({ GITHUB_TOKEN: 't', REPO: 'o/r', PR: '7' }, []).catch((e) => e);
+    console.log = realLog;
+    check('a reconciliation that stopped at the reserve exits 0 and posted nothing', first === 0 && afterFirst === 0 && lines.some((l) => /::notice::stopped at the request reserve/.test(l)));
+    check('a later run for one PR in the same process is not held to that reserve: it reads and posts', second === 0 && posted.length === 2);
+  } finally {
+    console.log = realLog;
+    globalThis.fetch = realFetch;
+  }
 }
 
 console.log(`\n  ${pass} pass, ${fail} fail`);
