@@ -91,19 +91,28 @@ sent before it knows the balance. From then on none of its requests is sent once
 allowance is down to 40% of the hour's: not a further page, a read or a post, on any pass. The
 run stops there and says how many heads of that pass were cut short or not started, or that the
 list could not be read whole. A stop on its own exits 0, and it does not stand in for a failure.
-What the run counts as a failure of a head, and reports whether or not a stop follows:
+What the run records as a failure, prints at its end and exits 1 for:
 
-- a read of a PR's own details, files, reviews or comments that GitHub refused, each one that was
-  refused in the batch;
-- the status list of the head failing to read for a PR that is still at that head, in which case
-  nothing is posted there (a PR read at a different commit than it was listed at is not counted
-  against the listed one);
-- each post GitHub refused.
+- a read of a PR's own details, files, reviews or comments that GitHub refused: each one refused
+  among the four, which are sent together, against the head the PR was listed at;
+- the status list of a head failing to read for a PR that is at that head when it is read, in
+  which case nothing is posted there. A PR found at another commit than it was listed at has its
+  status list read for that other commit, and a failure of it is not recorded against either;
+- each post GitHub refused;
+- on a correction pass, the list of open PRs failing to read. On the first pass that rejects the
+  run instead, since nothing has been read yet.
 
-Any of these exits 1, on that head or an earlier one, with a stop or without. What a base branch
-requires and the check runs are not in the list: when they cannot be read the head computes as
-pending, as it always has. Other jobs spend the same allowance meanwhile, which the run sees only
-in the next answer it gets.
+A failure recorded for a head stays recorded whatever comes after it in the run: a stop in the
+same batch, on a later PR of the head or on a later head, or a later failure. A run for one named
+PR rejects with the first of them instead of printing the list.
+
+Two reads are not on the list, and failing them does not itself fail the run. When what the base
+branch requires cannot be read, the required checks are taken as not yet passed; when the check
+runs cannot be read and the base requires some, likewise. The PR's own rules still decide what is
+posted: a docs-only PR needs no verification either way, and where the base requires no checks
+the label and the verification comment decide as they always do.
+
+Other jobs spend the same allowance meanwhile, which the run sees only in the next answer it gets.
 
 A head whose reads were cut short gets no post, whichever read the stop landed on. Before posting
 a head's lanes the run checks there is room above the reserve for all of them and sends none

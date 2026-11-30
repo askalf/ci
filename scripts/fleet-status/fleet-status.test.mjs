@@ -548,6 +548,8 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       if (p.endsWith('/pulls')) {
         fx.asked = u.searchParams.get('head');
         if (lists++ > 0 && fx.pullsThen?.length) open = fx.pullsThen.shift();
+        // listDownAt: the lists of open PRs that fail, counted from one.
+        if ((fx.listDownAt ?? []).includes(lists)) return json({ message: 'no' }, 500);
         return json(open);
       }
       // A fixture with several PRs names each one's reviews, and the PRs whose reviews GitHub
@@ -918,6 +920,19 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     twoWithStop.status === 1 && twoWithStop.posted.length === 0
     && /^#20: not reported: GET .*files.*HTTP 502/m.test(twoWithStop.out) && /^#20: not reported: GET .*reviews.*HTTP 502/m.test(twoWithStop.out)
     && /::notice::stopped at the request reserve/.test(twoWithStop.out));
+  // The same two refusals with the allowance to spare, so nothing is stopped: both are printed.
+  const twoNoStop = run(fixture({ several: true, pulls: [lone, forkAt(22, OTHER, 'c2/r')], reviewsOf: { 20: [], 22: [] }, unreadable: [20], filesDown: [20] }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: two reads of one PR fail with no stop: both are printed, the head gets no post, and the next head still gets its lanes',
+    twoNoStop.status === 1 && /^#20: not reported: GET .*files.*HTTP 502/m.test(twoNoStop.out) && /^#20: not reported: GET .*reviews.*HTTP 502/m.test(twoNoStop.out)
+    && twoNoStop.posted.length === 2 && twoNoStop.posted.every((s) => s.path.endsWith(OTHER)));
+  // A failure recorded on the first pass is still reported when the list that opens the
+  // correction pass cannot be read: #20 fails a read, #22 is posted, and the second list answers 500.
+  const listDownLater = run(fixture({ several: true, pulls: [lone, forkAt(22, OTHER, 'c2/r')], reviewsOf: { 20: [], 22: [] }, unreadable: [20], listDownAt: [2] }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: the list for the correction pass fails: the failure of the first pass and the failed list are both reported, and the run exits 1',
+    listDownLater.status === 1 && /^#20: not reported: GET .*reviews.*HTTP 502/m.test(listDownLater.out)
+    && /^not reported: GET .*pulls\?state=open.*HTTP 500/m.test(listDownLater.out) && listDownLater.posted.length === 2);
+  const listDownFirst = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, listDownAt: [1] }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: the first list failing leaves nothing to report, and the run rejects', listDownFirst.status !== 0 && listDownFirst.posted.length === 0 && /HTTP 500/.test(listDownFirst.out));
   // A failure with no stop on its head is kept too. Two PRs at one head that already shows the
   // right lanes: the first PR's status list is read, the second's answers 502. Nothing would be
   // posted either way, and the head still failed to be read.
@@ -940,6 +955,13 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     quota: { limit: 1000, remaining: FLOOR + 9 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
   check('CLI: a status read that failed for a PR which has left the head is not reported against that head',
     movedAndDown.status === 0 && !/not reported/.test(movedAndDown.out) && /::notice::stopped at the request reserve/.test(movedAndDown.out));
+  // The same when the stop is in that very batch: the moved PR's status list answers 502 and the
+  // second page of its check runs is the request stopped.
+  const movedDownSameBatch = run(fixture({ several: true, pulls: [lone], detail: { 20: { ...lone, head: { ...lone.head, sha: OTHER } } }, reviewsOf: { 20: [] },
+    checkRuns: fullPage, statusesDownAt: [1], quota: { limit: 1000, remaining: FLOOR + 9 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: nor when the stop lands in the same batch as that failed status read',
+    movedDownSameBatch.status === 0 && !/not reported/.test(movedDownSameBatch.out) && /::notice::stopped at the request reserve/.test(movedDownSameBatch.out)
+    && movedDownSameBatch.left === FLOOR);
   // The same in the first batch: the reviews answer 502 and the comments are the request stopped.
   const bothFirst = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, unreadable: [20], quota: { limit: 1000, remaining: FLOOR + 4 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
   check('CLI: a failed review read and a stopped comments read in one batch: both are reported, and the run exits 1',
@@ -954,7 +976,10 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     const e1 = thrown(() => batch([ok(1), no(new Error('502')), no(stop)]));
     check('batch: a stop among the reads is thrown carrying what failed beside it', e1 instanceof BudgetStop && e1.failed.length === 1 && e1.failed[0].message === '502');
     const e2 = thrown(() => batch([no(new Error('a')), ok(1), no(new Error('b'))]));
-    check('batch: with no stop the first failure is thrown, as awaiting the reads together throws it', !(e2 instanceof BudgetStop) && e2.message === 'a');
+    check('batch: with no stop and several failures they are thrown together, none dropped',
+      e2 instanceof AggregateError && e2.errors.map((e) => e.message).join() === 'a,b' && e2.message === 'a; b');
+    const e2b = thrown(() => batch([ok(1), no(new Error('only'))]));
+    check('batch: with no stop and one failure that failure is thrown itself', !(e2b instanceof AggregateError) && e2b.message === 'only');
     const e3 = thrown(() => batch([no(new Error('rules')), no(stop), no(new Error('statuses'))], (i) => i === 2));
     check('batch: only the reads that fail the head are carried', e3 instanceof BudgetStop && e3.failed.map((x) => x.message).join() === 'statuses');
     check('batch: all read, the answers come back', batch([ok(1), ok(2)]).map((r) => r.value).join() === '1,2');

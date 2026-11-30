@@ -301,9 +301,10 @@ export class BudgetStop extends Error {
 
 /**
  * The values of a batch of reads sent together, once every one of them has an answer. With none
- * stopped at the reserve, the first failure among them is thrown, as awaiting them together would
- * throw it. With one stopped, the stop is thrown carrying the failures: a stop cut the batch
- * short, and a request of it that GitHub refused is still a failure of this run.
+ * stopped at the reserve, a failure among them is thrown: the one, or an AggregateError of them
+ * all when there are several, so none is dropped. With one stopped, the stop is thrown carrying
+ * the failures: a stop cut the batch short, and a request of it that GitHub refused is still a
+ * failure of this run.
  * @param {PromiseSettledResult<unknown>[]} settled
  * @param {(i: number) => boolean} [fatal] which reads fail the batch when they fail; all by default
  */
@@ -311,9 +312,13 @@ export function batch(settled, fatal = () => true) {
   const stop = settled.find((r) => r.status === 'rejected' && r.reason instanceof BudgetStop)?.reason;
   const failed = settled.filter((r, i) => r.status === 'rejected' && !(r.reason instanceof BudgetStop) && fatal(i)).map((r) => r.reason);
   if (stop) throw new BudgetStop(stop.message, [...stop.failed, ...failed]);
-  if (failed.length) throw failed[0];
+  if (failed.length === 1) throw failed[0];
+  if (failed.length) throw new AggregateError(failed, failed.map((e) => (e instanceof Error ? e.message : String(e))).join('; '));
   return settled;
 }
+
+/** Each failure in what a read threw: the errors of an AggregateError, or the one error. */
+const eachFailure = (err) => (err instanceof AggregateError ? err.errors : [err]);
 
 async function gh(path, token, init = {}) {
   // Held to the reserve on every request of the run: a list, a page, a read or a post, on any pass.
@@ -416,6 +421,9 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
     // so with a stop among them that is the failure the stop carries. With no stop nothing is
     // thrown here: each failed read is judged where it is used, below and by the caller.
     if ([rulesRead, branchRead, statusesRead, runsRead].some((r) => r.status === 'rejected' && r.reason instanceof BudgetStop)) {
+      // The status list is a head's, and this PR may no longer be at the head it was listed at:
+      // the failure says which head it read, for the caller to count it or not.
+      if (statusesRead.status === 'rejected' && statusesRead.reason instanceof Error) statusesRead.reason.head = p.head.sha;
       batch([rulesRead, branchRead, statusesRead, runsRead], (i) => i === 2 && !dryRun);
     }
     // Unreadable rules or checks count as pending, as the dispatcher waits on them; neither can
@@ -559,8 +567,11 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
       // A list is held to the reserve like any other request, its later pages included. Without
       // the whole list there is no telling which PRs are at a head, so no head of this pass is
       // done, and on the first pass not even how many there are.
-      if (!(err instanceof BudgetStop)) throw err;
-      stopped = { pass, list: true };
+      if (err instanceof BudgetStop) { stopped = { pass, list: true }; break; }
+      // A list that cannot be read on the first pass leaves nothing to report, and rejects. On a
+      // correction pass it is one more failure of a run that may already have some to report.
+      if (pass === 1) throw err;
+      errors.push({ members: [], err });
       break;
     }
     if (pass === 1) {
@@ -663,8 +674,9 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         // A stop is not a failure, and carries what failed among the requests sent with it.
         if (err instanceof BudgetStop) {
           stopped = { pass, left: order.length - done + 1, of: order.length };
-          failures.push(...err.failed);
-        } else failures.push(err);
+          // A status list read for a PR that has left this head is that other head's failure.
+          failures.push(...err.failed.filter((f) => f?.head === undefined || f.head === head));
+        } else failures.push(...eachFailure(err));
       } finally {
         for (const failure of failures) errors.push({ members, err: failure });
       }
@@ -681,6 +693,7 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
   if (errors.length && named) throw errors[0].err;
   for (const { members, err } of errors) {
     for (const n of members) console.error(`#${n}: not reported: ${said(err)}`);
+    if (!members.length) console.error(`not reported: ${said(err)}`);
   }
   return errors.length ? 1 : 0;
 }
