@@ -494,6 +494,38 @@ The fixer's brief is `/etc/askalf/fix-prompt.md` on the same host, named by `FIX
 the env file's owner and mode; `fix.test.mjs` covers the parsing, the sandbox, the allowlist, the
 limits, the commit and bundle on a real repository, and both workflows.
 
+### The review before the push
+
+With `FIX_REVIEW_VIA=<absolute path>` in the env file, the fix lane has Redline review its fix
+before anything is pushed. The path names a host command with the contract of
+`/opt/askalf/redline-local.sh` (`local.mjs review` on the host): a pack on its stdin, the review
+on its stdout, status 0 for an approval, 1 for a request for changes, anything else for no
+review. Once the tests pass (or there are none) and the model calls `finish_fix`, the script writes
+the commit it would push (the tree on the reviewed head, as askalf, the subject alone, at a time
+it chooses) without checking it out, packs it as `local.mjs pack` would and hands the pack to the
+command:
+
+- The pack is the pull request as the gate reads it: the merge base GitHub names (fetched into the
+  checkout at depth 1 when it is not there, with the read token in git's environment and never on
+  its command line), the commit, the pull request's title and the description the fix leaves it
+  with, Redline's posted reviews, the repository's trust boundary, and the review being answered
+  as an earlier verdict, so it is read first as the delta since the head that review judged. The
+  checkout is shallow, so the commits listed are the reviewed head's and the fix's. The pack is
+  built in a child process with the run's git environment, which reads no configuration a command
+  of the checkout can write.
+- An approval: the run ends with that commit, by its id (HEAD is moved to it, and the staged tree
+  must be its tree), so the commit pushed is the commit reviewed. A host that keeps approvals on
+  record (`REDLINE_LOCAL_READS`, in the review) has one for it.
+- A request for changes goes back to the model as a `finish_fix` that did not go through, with the
+  review in it, as a failing test does, up to `FIX_REVIEW_ROUNDS` times (0 to 5, default 2).
+  Still asked for changes after that, the run is `refused` and its notes carry the last review.
+- No review (the command fails, is not there, says something else, reviews another commit, or
+  fewer than four minutes of the run are left): `refused`, and nothing is pushed.
+
+A dry run, a run whose tests fail and a run with no change are not reviewed. Without
+`FIX_REVIEW_VIA` nothing here changes. A value that is not an absolute path ends the run before
+anything is read.
+
 ## The build: `redline-build-run.yml` and `build.mjs`
 
 A ticket turned into a change. The fix lane answers a review on a pull request that exists; the

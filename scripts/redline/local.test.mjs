@@ -813,6 +813,27 @@ console.log('\n  an approval goes on record where the host keeps them');
   rmSync(dir, { recursive: true, force: true });
 }
 
+console.log('\n  buildChange: a commit given by its id');
+{
+  const rd = mkdtempSync(join(tmpdir(), 'redline-local-head-'));
+  const g = (...args) => git(rd, args);
+  g('init', '-q', '-b', 'main'); g('config', 'user.name', 't'); g('config', 'user.email', 't@example.invalid');
+  writeFileSync(join(rd, 'a.js'), '1\n'); g('add', '-A'); g('commit', '-q', '-m', 'base');
+  const base = g('rev-parse', 'HEAD').trim();
+  writeFileSync(join(rd, 'a.js'), '2\n'); g('add', '-A');
+  const tree = g('write-tree').trim();
+  const other = g('commit-tree', tree, '-p', base, '-m', 'not checked out').trim();
+  let c = null;
+  try { c = buildChange(rd, { base, head: other, headRef: 'feat/y', repo: 'askalf/r' }); } catch { c = null; }
+  check('buildChange packs the commit given by its id, not HEAD, under the branch name given',
+    c !== null && c.head.sha === other && c.head.ref === 'feat/y' && c.files.map((f) => f.filename).join() === 'a.js' && c.commits.length === 1 && c.commits[0].sha === other
+      && g('rev-parse', 'HEAD').trim() === base);
+  let refused = '';
+  try { buildChange(rd, { base, head: 'HEAD' }); } catch (e) { refused = e.message; }
+  check('...and a head that is no full sha is refused', refused === 'the head to pack is not a full commit sha');
+  rmSync(rd, { recursive: true, force: true });
+}
+
 console.log('\n  the pack command');
 {
   // Run outside any repository, with stdout piped as to ssh: GIT_CEILING_DIRECTORIES keeps git from

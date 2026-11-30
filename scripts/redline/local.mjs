@@ -271,8 +271,11 @@ export function earlierReview(text, name = 'the file') {
  * in this repository, or the two trees are the same.
  */
 export function buildChange(cwd, opts = {}) {
-  const head = git(cwd, ['rev-parse', 'HEAD']).trim();
-  const headRef = git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
+  // The commit reviewed: HEAD, or opts.head, a full sha (the fix lane packs a commit it has not
+  // checked out), with opts.headRef as its branch's name.
+  if (opts.head !== undefined && !SHA.test(String(opts.head))) throw new Error('the head to pack is not a full commit sha');
+  const head = opts.head ?? git(cwd, ['rev-parse', 'HEAD']).trim();
+  const headRef = opts.headRef ?? git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
   const ref = baseRef(cwd, opts.base);
   const base = git(cwd, ['merge-base', ref, head]).trim();
   if (base === head) throw new Error(`HEAD is ${ref}: there is nothing to review (commit the change on a branch first)`);
