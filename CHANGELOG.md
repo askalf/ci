@@ -13,6 +13,13 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- The fix lane can have Redline review its fix before it is pushed. With `FIX_REVIEW_VIA` in the
+  host's env file (a command with `redline-local.sh`'s contract: a pack in, a review out), the
+  commit the run would push is packed and reviewed once the tests pass. An approval ends the run
+  with that very commit, so what is pushed is what was reviewed; a request for changes goes back
+  to the model like a failing test, up to `FIX_REVIEW_ROUNDS` times (default 2), and past that, or
+  with no review, the run is refused and nothing is pushed. Without the setting nothing changes.
+  `local.mjs`'s `buildChange` can pack a commit given by its id (`head`, `headRef`).
 - A per-commit caller reconciles on a schedule. The lanes of a head depend on every pull request
   at it, and the events that say one arrived or left are not all delivered: GitHub can hold a
   `pull_request_target` run, pass one over or lose it, and a push heard through a finished CI run

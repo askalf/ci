@@ -18,6 +18,7 @@ import {
   HISTORY, FIX_POSTER, appliedFixComments, fixVerdicts, historyFinding, allReviews, repoFixHistory, formatHistory,
   LESSONS, lessonsAccess, lessonQuery, fetchLessons,
   runIdentity, alteredInTransit, alteredLines, fixRead, fixSearch, UNFINISHED_PREFIX, unfinished, CONNECTION_CUT_CHARS, occurrences, shownText, shownView, writeWhole, WRITE_IO, WriteFailed, openRegular,
+  reviewVia, reviewRoundsOf, REVIEW_ROUNDS_DEFAULT, reviewAnswer, reviewSendBack, mergeBaseOf,
 } from './fix.mjs';
 import { bumpCaller, fixCallerYaml, REVIEW_WORKFLOW, FIX_WORKFLOW, PUBLIC_TEXT_WORKFLOW, POST_WORKFLOW, CALLERS } from './pin.mjs';
 
@@ -751,7 +752,7 @@ const PR_FILES = [{ filename: 'src/b.js', status: 'modified', additions: 1, dele
 // The compare of the base with the reviewed head: by default the PR's files list, each with the
 // blob the reviewed tree holds at that path (none when it holds none), as GitHub would report it.
 const blobAt = (repo, p) => { const r = spawnSync('git', ['rev-parse', '-q', '--verify', `${repo.head}:${p}`], { cwd: repo.dir, encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : undefined; };
-function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewCommit, body = BODY, comments = [{ path: 'src/b.js', line: 1, body: 'Read it from the config instead.' }], dryRun = false, model = 'm', reviewUrl = REVIEW_URL, files = PR_FILES, compared = null, author = 'askalf', effort = '', priorReviews = [], reviewPages = null } = {}) {
+function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewCommit, body = BODY, comments = [{ path: 'src/b.js', line: 1, body: 'Read it from the config instead.' }], dryRun = false, model = 'm', reviewUrl = REVIEW_URL, files = PR_FILES, compared = null, author = 'askalf', effort = '', priorReviews = [], reviewPages = null, mergeBase = null } = {}) {
   const calls = { model: [], gh: [] };
   const head = prHead ?? repo.head;
   const compare = compared ?? files.map((f) => ({ ...f, sha: blobAt(repo, f.filename) }));
@@ -779,7 +780,7 @@ function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewC
     }
     if (p.endsWith('/files')) return json(u.searchParams.get('page') === '1' ? files : []);
     // Served for any head: a checkout that is not at the reviewed head is refused after this read.
-    if (/\/compare\/base0\.\.\.[0-9a-f]{40}$/.test(p)) return json({ files: compare });
+    if (/\/compare\/base0\.\.\.[0-9a-f]{40}$/.test(p)) return json({ files: compare, ...(mergeBase ? { merge_base_commit: { sha: mergeBase } } : {}) });
     return json({ message: `unexpected ${p}` }, 404);
   };
   const out = join(repo.dir, '..', `redline-fix-out-${Math.random().toString(36).slice(2)}`);
@@ -2484,6 +2485,197 @@ esac
       && /- run: node scripts\/redline\/fix\.test\.mjs\n\s+env:\n\s+REDLINE_TEST_RUN_AS: redline-run\n/.test(runAccountJob));
   check('the self-test runs these tests on every pull request', selfTest.includes('node scripts/redline/fix.test.mjs')
     && /^on:\n {2}pull_request:\n\n/m.test(selfTest.replace(/\r\n/g, '\n')) && !/^\s+paths(-ignore)?:/m.test(selfTest));
+}
+
+console.log('\n  the review before the push (FIX_REVIEW_VIA)');
+{
+  const rejects = (v) => { try { reviewVia(v); return false; } catch { return true; } };
+  let said = '';
+  try { reviewVia('dk_0123456789abcdefghij'); } catch (e) { said = e.message; }
+  check('FIX_REVIEW_VIA: an absolute path or nothing; anything else throws, and the value is never in the error',
+    reviewVia('/opt/askalf/redline-review') === '/opt/askalf/redline-review' && reviewVia(' /x ') === '/x' && reviewVia('') === '' && reviewVia(undefined) === ''
+      && ['opt/x', '/a b', '/a/../b', '/a/./b', '/..', '/a;b', '/a$(id)', 'dk_0123456789abcdefghij'].every(rejects)
+      && /^FIX_REVIEW_VIA is not an absolute path/.test(said) && !said.includes('dk_'));
+  check('FIX_REVIEW_ROUNDS: 0 to 5, else the default of 2',
+    REVIEW_ROUNDS_DEFAULT === 2 && reviewRoundsOf('0') === 0 && reviewRoundsOf(' 5 ') === 5 && reviewRoundsOf('6') === 2 && reviewRoundsOf('') === 2
+      && reviewRoundsOf(undefined) === 2 && reviewRoundsOf('-1') === 2 && reviewRoundsOf('1.5') === 2 && reviewRoundsOf('two') === 2);
+  const A = 'a'.repeat(40);
+  const out = (verdict, head = A, text = 'Looks right.') => `models: m\nRedline local review on m (nothing posted): ${verdict}\n\n**Verdict: ${verdict === 'APPROVE' ? 'approve' : 'request changes'}.** ${text}\n\n<!-- redline:head=${head} -->\n`;
+  check('reviewAnswer: status 0 with an approval of the commit is an approval; status 1 with a request is the request\'s text',
+    reviewAnswer(0, out('APPROVE'), A).approved === true && reviewAnswer(1, out('REQUEST_CHANGES', A, 'The loop skips one.'), A).asked.includes('The loop skips one.'));
+  check('...a review of another commit, a status that disagrees with the verdict, any other status, and output with no review are no review',
+    /is of bbbbbbb, not of aaaaaaa/.test(reviewAnswer(0, out('APPROVE', 'b'.repeat(40)), A).error) && /says CHANGES_REQUESTED and its status is 0/.test(reviewAnswer(0, out('REQUEST_CHANGES'), A).error)
+      && /says APPROVED and its status is 1/.test(reviewAnswer(1, out('APPROVE'), A).error) && /status 2/.test(reviewAnswer(2, out('APPROVE'), A).error)
+      && /without a status/.test(reviewAnswer(null, '', A).error) && /neither a verdict.json nor the saved output/.test(reviewAnswer(0, 'approved', A).error)
+      && /holds 2 local reviews/.test(reviewAnswer(0, out('APPROVE') + out('APPROVE'), A).error));
+  check('reviewSendBack: the request, said to be Redline\'s before the push, and the way on', reviewSendBack('### 1. Blocking: x').startsWith('Redline reviewed this change before it is pushed and asks for changes.')
+    && reviewSendBack('### 1. Blocking: x').endsWith('### 1. Blocking: x') && reviewSendBack('x').includes('call finish_fix'));
+  {
+    const answers = [{ merge_base_commit: { sha: A } }, { merge_base_commit: {} }, {}, { merge_base_commit: { sha: 'abc' } }];
+    const got = [];
+    for (const a of answers) {
+      try { got.push(await mergeBaseOf({ readToken: 'r', fetch: async () => ({ ok: true, status: 200, json: async () => a, text: async () => '' }), sleep: async () => {}, now: () => 0 }, 'askalf/r', 'base0', A)); } catch (e) { got.push(e.message); }
+    }
+    check('mergeBaseOf: the merge base GitHub names, and an error for none or one that is no full sha',
+      got[0] === A && got.slice(1).every((g) => g === 'GitHub named no merge base for the pull request'));
+  }
+}
+if (gitOk) {
+  // A repository with the pull request's base and its head (makeRepo's one commit is the head).
+  const baseAndHead = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'redline-fix-review-'));
+    sh(dir, ['init', '-q']);
+    sh(dir, ['config', 'core.autocrlf', 'false']);
+    mkdirSync(join(dir, 'src'));
+    writeFileSync(join(dir, 'src', 'b.js'), 'const y = 2;\n');
+    writeFileSync(join(dir, 'test.mjs'), 'process.exit(0);\n');
+    sh(dir, ['add', '-A']);
+    sh(dir, ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '-m', 'base']);
+    const base = sh(dir, ['rev-parse', 'HEAD']);
+    writeFileSync(join(dir, 'src', 'b.js'), 'export const token = process.env.X;\nconst y = 2;\n');
+    sh(dir, ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '-am', 'feat: add token']);
+    return { dir, base, head: sh(dir, ['rev-parse', 'HEAD']) };
+  };
+  // The review command: reads the pack, notes what it was given, and answers in turn from a list
+  // (approve, changes, fail), as /opt/askalf/redline-local.sh would print a review.
+  const stubDir = mkdtempSync(join(tmpdir(), 'redline-fix-review-stub-'));
+  const stub = join(stubDir, 'review.mjs');
+  writeFileSync(stub, `import { readFileSync, appendFileSync, existsSync } from 'node:fs';
+const [log, answersFile] = process.argv.slice(2);
+const tar = readFileSync(0);
+const entries = {};
+for (let at = 0; at + 512 <= tar.length;) {
+  const name = tar.subarray(at, at + 100).toString('utf8').replace(/\\0[\\s\\S]*$/, '');
+  if (!name) break;
+  const size = parseInt(tar.subarray(at + 124, at + 136).toString('ascii').replace(/\\0[\\s\\S]*$/, '').trim() || '0', 8);
+  entries[name] = tar.subarray(at + 512, at + 512 + size).toString('utf8');
+  at += 512 + Math.ceil(size / 512) * 512;
+}
+const change = JSON.parse(entries['change.json']);
+appendFileSync(log, JSON.stringify({ change, b: entries['tree/src/b.js'] ?? null }) + '\\n');
+const n = readFileSync(log, 'utf8').split('\\n').filter(Boolean).length;
+const answers = readFileSync(answersFile, 'utf8').split('\\n').filter(Boolean);
+const a = answers[Math.min(n - 1, answers.length - 1)];
+if (a === 'fail') { process.stderr.write('no review\\n'); process.exit(2); }
+const v = a === 'approve' ? 'APPROVE' : 'REQUEST_CHANGES';
+const body = a === 'approve' ? '**Verdict: approve.** Reads the config.' : '**Verdict: request changes.** One more.\\n\\n### 1. Blocking: \\x60src/b.js:2\\x60\\n\\n> const y = 2;\\n\\ny should come from the config too.\\n\\nrule:none';
+process.stdout.write('models: m\\nRedline local review on m (nothing posted): ' + v + '\\n\\n' + body + '\\n\\n<!-- redline:head=' + change.head.sha + ' -->\\n');
+process.exit(v === 'APPROVE' ? 0 : 1);
+`);
+  const setUp = (answers, { rounds = '', turns } = {}) => {
+    const repo = baseAndHead();
+    const log = join(stubDir, `log-${Math.random().toString(36).slice(2)}`);
+    const list = join(stubDir, `answers-${Math.random().toString(36).slice(2)}`);
+    writeFileSync(list, answers.join('\n'));
+    writeFileSync(log, '');
+    const w = world(repo, { mergeBase: repo.base, turns: turns ?? [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish(), tool('fix_write', { path: 'src/b.js', content: `${FIXED_B}// y from the config\n` }), finish()] });
+    w.ctx.reviewCommand = [process.execPath, stub, log, list];
+    w.ctx.reviewRounds = rounds;
+    const seen = () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    return { repo, w, seen };
+  };
+  const bundleHead = (w, repo) => {
+    const b = join(w.out, 'fix.bundle');
+    if (!existsSync(b)) return null;
+    const r = spawnSync('git', ['bundle', 'list-heads', b], { cwd: repo.dir, encoding: 'utf8' });
+    return r.status === 0 ? r.stdout.trim().split(/\s+/)[0] : null;
+  };
+  {
+    const { repo, w, seen } = setUp(['approve']);
+    const { record: r } = await runFix(w.ctx);
+    const s = seen();
+    check('an approval on the first review: fixed, and the commit pushed is the commit reviewed, by its id',
+      r.outcome === 'fixed' && s.length === 1 && r.new_head === s[0].change.head.sha && bundleHead(w, repo) === r.new_head);
+    const c = s[0]?.change ?? {};
+    check('...the pack is the commit on the pull request: the merge base, the head, the fixed file, the pull request\'s title, and the review being answered as the earlier verdict',
+      c.base?.sha === repo.base && c.repo === 'askalf/r' && c.number === 7 && c.title === 'feat: add token' && s[0].b === FIXED_B
+        && c.earlier?.length === 1 && c.earlier[0].state === 'CHANGES_REQUESTED' && c.earlier[0].commit_id === repo.head && c.earlier[0].body === BODY);
+    check('...read first as the delta since the head the review answered, and the whole change from the merge base',
+      c.since?.head === repo.head && c.since.files.map((f) => f.filename).join() === 'src/b.js' && c.files.map((f) => f.filename).join() === 'src/b.js');
+    // Read only when there is a head to read, so a run that pushed nothing fails these checks and
+    // does not end the suite.
+    const gitOut = (args) => { const x = spawnSync('git', args, { cwd: repo.dir, encoding: 'utf8' }); return x.status === 0 ? x.stdout.trim() : null; };
+    const msg = SHA.test(String(r.new_head)) ? gitOut(['log', '-1', '--format=%an <%ae>|%cn <%ce>|%B', r.new_head]) : null;
+    check('...one commit on the head, as askalf, its message the subject alone', msg === `askalf <${AUTHOR.email}>|askalf <${AUTHOR.email}>|fix: read the token from the config`
+      && SHA.test(String(r.new_head)) && gitOut(['rev-parse', `${r.new_head}^`]) === repo.head);
+  }
+  {
+    const { repo, w, seen } = setUp(['changes', 'approve']);
+    const { record: r } = await runFix(w.ctx);
+    const s = seen();
+    const sentBack = JSON.stringify(w.calls.model[2]?.messages.at(-1) ?? '');
+    check('a request for changes goes back to the model like a failing test, with the review in it',
+      sentBack.includes('Redline reviewed this change before it is pushed and asks for changes') && sentBack.includes('y should come from the config too.'));
+    check('...the next finish_fix is reviewed again, and the approved commit is the one pushed',
+      r.outcome === 'fixed' && s.length === 2 && s[0].change.head.sha !== s[1].change.head.sha && r.new_head === s[1].change.head.sha
+        && s[1].b === `${FIXED_B}// y from the config\n` && bundleHead(w, repo) === r.new_head);
+  }
+  {
+    // The description the fix leaves the pull request with is the one the review reads.
+    const { w, seen } = setUp(['approve'], { turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), tool('fix_describe', { body: 'Adds the token, read from the config.' }), finish()] });
+    const { record: r } = await runFix(w.ctx);
+    const s = seen();
+    check('the pack carries the description the fix leaves the pull request with, not the one it had', r.outcome === 'fixed' && s.length === 1 && s[0].change.body === 'Adds the token, read from the config.');
+  }
+  {
+    const { w, seen } = setUp(['changes'], { rounds: '1' });
+    const { record: r } = await runFix(w.ctx);
+    check('still asked for changes after the rounds FIX_REVIEW_ROUNDS allows: refused, nothing pushed, the last review in the notes',
+      r.outcome === 'refused' && seen().length === 2 && !existsSync(join(w.out, 'fix.bundle')) && r.new_head === null
+        && /still asks for changes after 2 reviews/.test(r.notes) && r.notes.includes('y should come from the config too.'));
+  }
+  {
+    const { w, seen } = setUp(['changes'], { rounds: '0', turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
+    const { record: r } = await runFix(w.ctx);
+    check('FIX_REVIEW_ROUNDS=0: one review, and a request for changes is a refusal at once', r.outcome === 'refused' && seen().length === 1 && /after 1 review,/.test(r.notes));
+  }
+  {
+    const { w, seen } = setUp(['fail']);
+    const { record: r } = await runFix(w.ctx);
+    check('a review that cannot be had: refused, nothing pushed, and the notes say why',
+      r.outcome === 'refused' && seen().length === 1 && !existsSync(join(w.out, 'fix.bundle')) && /review before the push could not be had, so nothing is pushed: the review command ended with status 2/.test(r.notes));
+  }
+  {
+    const { w, seen } = setUp(['approve']);
+    w.ctx.reviewCommand = [join(stubDir, 'not-there')];
+    const { record: r } = await runFix(w.ctx);
+    check('a review command that is not there: refused, and the review is not said to have run', r.outcome === 'refused' && seen().length === 0 && /could not run/.test(r.notes));
+  }
+  {
+    const { repo, w, seen } = setUp(['approve']);
+    w.ctx.reviewCommand = null;
+    const { record: r } = await runFix(w.ctx);
+    check('no FIX_REVIEW_VIA: no review, and the fix is pushed as before', r.outcome === 'fixed' && seen().length === 0 && bundleHead(w, repo) === r.new_head);
+  }
+  {
+    const { w, seen } = setUp(['approve']);
+    w.ctx.dryRun = true;
+    const { record: r } = await runFix(w.ctx);
+    check('a dry run is not reviewed', r.outcome === 'fixed' && seen().length === 0 && existsSync(join(w.out, 'diff.patch')));
+  }
+  {
+    const repo = baseAndHead();
+    writeFileSync(join(repo.dir, 'package.json'), `${JSON.stringify({ scripts: { test: 'node test.mjs' } })}\n`);
+    writeFileSync(join(repo.dir, 'test.mjs'), 'process.exit(1);\n');
+    sh(repo.dir, ['add', '-A']);
+    sh(repo.dir, ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '-m', 'tests that fail']);
+    const head = sh(repo.dir, ['rev-parse', 'HEAD']);
+    const log = join(stubDir, 'log-failing');
+    const list = join(stubDir, 'answers-failing');
+    writeFileSync(log, ''); writeFileSync(list, 'approve');
+    const w = world({ dir: repo.dir, head }, { mergeBase: repo.base, turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
+    w.ctx.reviewCommand = [process.execPath, stub, log, list];
+    const { record: r } = await runFix(w.ctx);
+    check('a change whose tests fail is not reviewed', r.outcome === 'tests_failed' && readFileSync(log, 'utf8') === '');
+  }
+  {
+    const { w, seen } = setUp(['approve']);
+    const read = w.ctx.fetch;
+    w.ctx.fetch = async (url, init) => (/\/compare\//.test(String(url)) ? { ok: true, status: 200, json: async () => ({ files: [] }), text: async () => '' } : read(url, init));
+    const { record: r } = await runFix(w.ctx);
+    check('no merge base from GitHub: refused before the model is called', r.outcome === 'refused' && seen().length === 0 && w.calls.model.length === 0 && /review before the push cannot be prepared/.test(r.notes));
+  }
+  rmSync(stubDir, { recursive: true, force: true });
 }
 
 rmSync(root, { recursive: true, force: true });
