@@ -608,17 +608,18 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
       done++;
       const members = at.get(head) ?? [];
       if (!members.length) continue;
-      // What failed for a PR of this head as its reads came back, kept apart from the reads
-      // themselves: a stop on a later PR of the head must not leave it unreported.
-      const failedReads = [];
+      // Everything that failed for this head, a read or a post, whichever way the head ends: read
+      // whole and posted, read whole and not posted, cut short by the reserve, or thrown out of.
+      // Each is reported, and none is lost to a stop that comes after it.
+      const failures = [];
       try {
         // In turn, so a pass reads one PR's two rounds at a time.
         const reads = [];
         for (const n of members) {
           const read = await readFacts(n);
-          // A status list that could not be read fails a head that is posted to; it is judged
-          // below, and noted here in case the head never gets that far.
-          if (read && !dryRun && read.statuses.status === 'rejected') failedReads.push(read.statuses.reason);
+          // A status list that could not be read fails a head that is posted to. It counts for
+          // this head only while the PR is at it: one that has moved was read at its new head.
+          if (read && !dryRun && read.facts.head === head && read.statuses.status === 'rejected') failures.push(read.statuses.reason);
           reads.push(read);
         }
         // A PR that closed or moved since the list is no longer at this head; the head is computed
@@ -633,8 +634,9 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
           for (const s of want) console.log(`${s.context.padEnd(18)} ${s.state.padEnd(8)} ${s.description}`);
         }
         if (dryRun) continue;
+        // What the head shows could not be read for one of its PRs: nothing is posted there.
+        if (failures.length) { next.delete(head); continue; }
         const { statuses, url } = here[0];
-        if (statuses.status === 'rejected') throw statuses.reason;
         const todo = statusesToPost(want, latestByContext(statuses.value));
         if (!todo.length) continue;
         if (pass > 1) console.log(`pass ${pass}: correcting ${todo.map((s) => s.context).join(', ')}`);
@@ -644,23 +646,27 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         if (quota.held && quota.limit !== null && quota.remaining - todo.length < quota.limit * QUOTA_RESERVE) {
           throw new BudgetStop(`${todo.length} posts for ${short(head)}: not sent, the request reserve is too near`);
         }
-        // One context each, so the order of the posts does not matter.
-        await Promise.all(todo.map((s) => gh(`/repos/${repo}/statuses/${head}`, token, {
+        // One context each, so the order of the posts does not matter. Settled, so that each
+        // refusal is kept, not the first alone.
+        const sent = await Promise.allSettled(todo.map((s) => gh(`/repos/${repo}/statuses/${head}`, token, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ ...s, target_url: targetUrl || url }),
         })));
-        next.add(head);
+        const refused = sent.filter((r) => r.status === 'rejected').map((r) => r.reason);
+        failures.push(...refused.filter((e) => !(e instanceof BudgetStop)));
+        const cut = refused.find((e) => e instanceof BudgetStop);
+        if (cut) throw cut;
+        if (!refused.length) next.add(head);
       } catch (err) {
         next.delete(head);
-        // A stop is not a failure, and does not hide one: what failed among the requests sent
-        // with the stopped one is reported as this head's failure.
-        // Every one of them: the reads that failed for PRs of this head already read, and the
-        // ones the stop carries from its own batch.
+        // A stop is not a failure, and carries what failed among the requests sent with it.
         if (err instanceof BudgetStop) {
           stopped = { pass, left: order.length - done + 1, of: order.length };
-          for (const failure of [...failedReads, ...err.failed]) errors.push({ members, err: failure });
-        } else errors.push({ members, err });
+          failures.push(...err.failed);
+        } else failures.push(err);
+      } finally {
+        for (const failure of failures) errors.push({ members, err: failure });
       }
     }
     if (stopped || dryRun || !next.size) break;

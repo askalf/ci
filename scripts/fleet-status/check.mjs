@@ -552,7 +552,8 @@ export function triggersOf(y) {
   if (!lines.length) return null;
   const width = (l) => /^ */.exec(l)[0].length;
   const top = width(lines[0]);
-  const out = {};
+  // No prototype: a trigger may be named anything, `__proto__` included, and is a key like any other.
+  const out = Object.create(null);
   let key = null;
   for (const l of lines) {
     const w = width(l);

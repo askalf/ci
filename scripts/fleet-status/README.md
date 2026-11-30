@@ -90,11 +90,20 @@ The run learns the allowance from GitHub's answers, so its first request, a page
 sent before it knows the balance. From then on none of its requests is sent once the unspent
 allowance is down to 40% of the hour's: not a further page, a read or a post, on any pass. The
 run stops there and says how many heads of that pass were cut short or not started, or that the
-list could not be read whole. A stop on its own exits 0. It never stands in for a failure: a read
-or a post that failed earlier in the run, for another PR of the head being read, or among the
-requests sent together with the one that was stopped, is reported beside the stop, every one of
-them, and makes the run exit 1. Other jobs spend the same allowance meanwhile, which the run
-sees only in the next answer it gets.
+list could not be read whole. A stop on its own exits 0, and it does not stand in for a failure.
+What the run counts as a failure of a head, and reports whether or not a stop follows:
+
+- a read of a PR's own details, files, reviews or comments that GitHub refused, each one that was
+  refused in the batch;
+- the status list of the head failing to read for a PR that is still at that head, in which case
+  nothing is posted there (a PR read at a different commit than it was listed at is not counted
+  against the listed one);
+- each post GitHub refused.
+
+Any of these exits 1, on that head or an earlier one, with a stop or without. What a base branch
+requires and the check runs are not in the list: when they cannot be read the head computes as
+pending, as it always has. Other jobs spend the same allowance meanwhile, which the run sees only
+in the next answer it gets.
 
 A head whose reads were cut short gets no post, whichever read the stop landed on. Before posting
 a head's lanes the run checks there is room above the reserve for all of them and sends none

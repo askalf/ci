@@ -429,6 +429,10 @@ check('triggersOf reads keys at the block\'s own indentation and their lines, an
   JSON.stringify(triggersOf("on:\n    workflow_dispatch:\n    schedule:\n    - cron: 'x'\njobs:\n")) === '{"workflow_dispatch":[],"schedule":["- cron: \'x\'"]}'
   && triggersOf('on: workflow_dispatch\njobs:\n') === null && triggersOf('on:\n  workflow_dispatch: {}\njobs:\n') === null
   && triggersOf('on:\n  push:\n  push:\njobs:\n') === null && JSON.stringify(triggersOf('on:\n  constructor:\njobs:\n')) === '{"constructor":[]}');
+check('a trigger named __proto__ is a trigger like any other, and a backfill that has one is caught',
+  Object.keys(triggersOf('on:\n  __proto__:\n  workflow_dispatch:\njobs:\n')).join() === '__proto__,workflow_dispatch'
+  && caught({ [BACKFILL]: (y) => y.replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  __proto__:\n') }).some((n) => /backfill runs on a schedule, at least hourly/.test(n))
+  && caught({ [STATUS]: toEarlier, [BACKFILL]: (y) => backfillAlone(y).replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  __proto__:\n') }).some((n) => /backfill runs on a dispatch alone/.test(n)));
 check('a caller on the earlier triggers needs no backfill', caught({ [STATUS]: toEarlier, [BACKFILL]: null }).length === 0);
 check('an hourly reconciliation at one minute passes', caught({ [BACKFILL]: (y) => y.replace("'23,53 * * * *'", "'7 * * * *'") }).length === 0);
 check('a caller on the earlier triggers may not ask for lanes per commit: it does not hear a fork PR open or any PR close',

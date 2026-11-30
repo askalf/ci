@@ -535,6 +535,7 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     let left = fx.quota?.remaining ?? 0;
     let rules = 0;
     let refused = 0;
+    let statusReads = 0;
     const json = (body, status = 200) => {
       if (fx.quota && left <= 0) { refused++; return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), { status: 403 }); }
       return new Response(JSON.stringify(body), { status,
@@ -554,12 +555,15 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
       const n = Number(/[/]pulls[/]([0-9]+)/.exec(p)?.[1] ?? 0);
       if (init.method === 'POST' && (fx.refuse ?? []).some((sha) => p.endsWith(sha))) return json({ message: 'no' }, 422);
       if (init.method === 'POST') { posted.push({ path: p, ...JSON.parse(init.body) }); return json({}, 201); }
-      if (p.endsWith('/files')) return json(fx.files);
+      if (p.endsWith('/files')) return (fx.filesDown ?? []).includes(n) ? json({ message: 'no' }, 502) : json(fx.files);
       if (p.endsWith('/reviews')) return (fx.unreadable ?? []).includes(n) ? json({ message: 'no' }, 502) : json(fx.reviewsOf?.[n] ?? fx.reviews);
       if (p.endsWith('/comments')) return json(fx.commentsOf?.[Number(/[/]issues[/]([0-9]+)/.exec(p)?.[1] ?? 0)] ?? []);
       if (p.includes('/rules/branches/')) { rules++; return json(rules > 1 && fx.rulesThen ? fx.rulesThen : fx.rules); }
       if (/[/]branches[/][^/]+$/.test(p)) return json(fx.branch ?? { protected: false });
-      // statusesDown: every read of a status list fails, or with a number that many do and the rest answer.
+      // statusesDown: every read of a status list fails, or with a number that many do and the rest
+      // answer. statusesDownAt: the reads of a status list that fail, counted from one.
+      if (p.endsWith('/statuses')) statusReads++;
+      if (p.endsWith('/statuses') && (fx.statusesDownAt ?? []).includes(statusReads)) return json({ message: 'no' }, 502);
       if (p.endsWith('/statuses') && fx.statusesDown && (fx.statusesDown === true || fx.statusesDown-- > 0)) return json({ message: 'no' }, 502);
       if (p.endsWith('/statuses')) return json(posted.filter((s) => s.path.endsWith(p.split('/').at(-2))).reverse());
       if (p.endsWith('/check-runs')) return json({ check_runs: fx.checkRuns });
@@ -907,11 +911,35 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   check('CLI: one PR of a head fails a read and the next PR of that head hits the reserve: the failure is reported with the stop, the run exits 1 and posts nothing',
     acrossMembers.status === 1 && acrossMembers.posted.length === 0 && acrossMembers.left === FLOOR && acrossMembers.refused === 0
     && /^#20: not reported: GET .*statuses.*HTTP 502/m.test(acrossMembers.out) && /::notice::stopped at the request reserve/.test(acrossMembers.out));
-  // And every failure the stop carries is reported, not the first alone.
-  {
-    const stop = new BudgetStop('stopped', [new Error('first'), new Error('second')]);
-    check('a stop keeps every failure it was given', stop.failed.map((e) => e.message).join() === 'first,second');
-  }
+  // Every failure the stop carries is reported, not the first alone: the PR's files and its
+  // reviews both answer 502, and its comments are the request stopped.
+  const twoWithStop = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, unreadable: [20], filesDown: [20], quota: { limit: 1000, remaining: FLOOR + 4 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: two reads fail and a third is stopped in one batch: both failures are printed beside the stop',
+    twoWithStop.status === 1 && twoWithStop.posted.length === 0
+    && /^#20: not reported: GET .*files.*HTTP 502/m.test(twoWithStop.out) && /^#20: not reported: GET .*reviews.*HTTP 502/m.test(twoWithStop.out)
+    && /::notice::stopped at the request reserve/.test(twoWithStop.out));
+  // A failure with no stop on its head is kept too. Two PRs at one head that already shows the
+  // right lanes: the first PR's status list is read, the second's answers 502. Nothing would be
+  // posted either way, and the head still failed to be read.
+  const secondDown = run(fixture({ several: true, pulls: pair, reviewsOf: { 20: [], 21: [] }, seed: waiting, statusesDownAt: [2] }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: the second PR of a head fails its status read with no stop anywhere: the run exits 1 and reports it, and nothing is posted there',
+    secondDown.status === 1 && secondDown.posted.length === 0 && /^#21: not reported: GET .*statuses.*HTTP 502/m.test(secondDown.out));
+  // ... and it is still there when a later head hits the reserve.
+  const downThenStop = run(fixture({ several: true, pulls: [...pair, forkAt(22, OTHER, 'c2/r')], reviewsOf: { 20: [], 21: [], 22: [] }, seed: waiting, statusesDownAt: [2],
+    quota: { limit: 1000, remaining: FLOOR + 17 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: that failure is still reported when the next head is the one the reserve stops',
+    downThenStop.status === 1 && /not reported: GET .*statuses.*HTTP 502/.test(downThenStop.out) && /::notice::stopped at the request reserve/.test(downThenStop.out)
+    && downThenStop.left === FLOOR);
+  // Both lanes refused: each refusal is reported.
+  const bothRefused = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, refuse: [HEAD] }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: GitHub refuses both of a head\'s posts: both refusals are reported, not the first alone',
+    bothRefused.status === 1 && (bothRefused.out.match(/^#20: not reported: POST .*HTTP 422/gm) ?? []).length === 2);
+  // A failed read counts for the head the PR is at. #20 was listed at one commit and is read at
+  // another, whose status list answers 502; the next PR of the listed head is then stopped.
+  const movedAndDown = run(fixture({ several: true, pulls: pair, detail: { 20: { ...pair[0], head: { ...pair[0].head, sha: OTHER } } }, reviewsOf: { 20: [], 21: [] }, statusesDownAt: [1],
+    quota: { limit: 1000, remaining: FLOOR + 9 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: a status read that failed for a PR which has left the head is not reported against that head',
+    movedAndDown.status === 0 && !/not reported/.test(movedAndDown.out) && /::notice::stopped at the request reserve/.test(movedAndDown.out));
   // The same in the first batch: the reviews answer 502 and the comments are the request stopped.
   const bothFirst = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, unreadable: [20], quota: { limit: 1000, remaining: FLOOR + 4 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
   check('CLI: a failed review read and a stopped comments read in one batch: both are reported, and the run exits 1',
