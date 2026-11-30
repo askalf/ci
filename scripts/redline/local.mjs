@@ -44,13 +44,13 @@
 // Only committed work is reviewed: the head commit and the commits since its merge base with the base
 // branch (origin's default branch unless --base names one).
 
-import { readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync, linkSync, rmSync, openSync, closeSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync, linkSync, rmSync, openSync, closeSync, chmodSync, chownSync, renameSync, statSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
-  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, TRUST_PATH, TRUST_QUERY, trustVariables, trustFromAnswer, trustWithin, withModelsFile, REVIEWER_LOGIN, lastJudged,
+  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, TRUST_PATH, TRUST_QUERY, trustVariables, trustFromAnswer, trustWithin, withModelsFile, localReadsDir, localReadFile, localReadRecord, LOCAL_READS_KEY, REVIEWER_LOGIN, lastJudged,
 } from './review.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -473,7 +473,39 @@ export async function reviewLocal(ctx, dir) {
   const since = c.since && judged?.commit_id === c.since.head ? c.since : null;
   if (c.since && !since) ctx.log?.(`the pack's delta starts at ${c.since.head.slice(0, 7)}, which is not the head last judged, so the whole change is shown`);
   const { review: r, verdict, notes } = await reviewChange(review, { pr, files: c.files, commits: c.commits, reviews, protectedSet, since, trust: trustWithin(c.trust, ctx.log) });
-  return { verdict, body: renderBody(r, verdict, c.head.sha, notes), model: review.model };
+  return { verdict, body: renderBody(r, verdict, c.head.sha, notes), model: review.model, head: c.head.sha };
+}
+
+/**
+ * Put an approving review of `headSha` on record in `dir` (review.mjs approvedLocally reads it
+ * when the pull request's review holds a head for one). The record is written whole under another
+ * name and moved into place. It is given to the directory's group and made readable by that
+ * group, whatever the writer's own group and umask are: the review in CI runs under its own
+ * account, and the directory's group is how the host lets that account read. Where the writer may
+ * not give a file to that group, that is an error. A step that fails removes the file this call
+ * made and nothing else: a name another writer already holds is left as it is. The directory is
+ * the host's to make; one that is not there is an error, as is a sha that is not a full one.
+ * Returns the record's path. `io` replaces the group change and the other name in tests.
+ */
+export function recordLocalApprove(dir, headSha, at = new Date().toISOString(), io = {}) {
+  if (!SHA.test(String(headSha))) throw new Error('the reviewed head is not a full sha');
+  const fs = { chown: chownSync, tmpName: () => `.${headSha}.${randomBytes(6).toString('hex')}.tmp`, ...io };
+  const file = localReadFile(dir, headSha);
+  const tmp = join(dir, fs.tmpName());
+  let made = false;
+  try {
+    const fd = openSync(tmp, 'wx', 0o640);
+    made = true;
+    try { writeFileSync(fd, `${JSON.stringify(localReadRecord(headSha, at))}\n`); } finally { closeSync(fd); }
+    // Nothing to give where the system has no user and group ids.
+    if (typeof process.getuid === 'function') fs.chown(tmp, process.getuid(), statSync(dir).gid);
+    chmodSync(tmp, 0o640);
+    renameSync(tmp, file);
+  } catch (e) {
+    if (made) rmSync(tmp, { force: true });
+    throw e;
+  }
+  return file;
 }
 
 /** --name value pairs; a flag without a value is an error. Pure. */
@@ -758,6 +790,18 @@ async function main() {
       process.exit(2);
     }
     console.log(`Redline local review on ${result.model} (nothing posted): ${result.verdict}\n\n${result.body}`);
+    // An approval goes on record where the host keeps them, so the review in CI can tell that this
+    // commit was reviewed before its push. A record that cannot be written changes nothing here:
+    // the review stands, and stderr says the record is missing.
+    if (result.verdict === 'APPROVE') {
+      try {
+        // The setting as the review in CI reads it: the host's files, else the environment.
+        const reads = localReadsDir(secrets[LOCAL_READS_KEY] ?? env[LOCAL_READS_KEY]);
+        if (reads) console.error(`redline local: the approval of ${result.head.slice(0, 7)} is on record as ${recordLocalApprove(reads, result.head)}`);
+      } catch (e) {
+        console.error(`redline local: the approval of ${result.head.slice(0, 7)} is not on record (${e.code ?? e.message})`);
+      }
+    }
     // Exit once stdout has drained: process.exit would drop what a pipe has not taken yet, the
     // head marker the verdict ends with included, and the saved review could not be read back.
     process.exitCode = result.verdict === 'REQUEST_CHANGES' ? 1 : 0;

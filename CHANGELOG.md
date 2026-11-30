@@ -13,6 +13,25 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- Redline can hold a pull request for a local review. Where a host sets `REDLINE_LOCAL_READS` to
+  a directory, in its env file or its models file, a head pushed after two request-changes rounds
+  is read only when an approving local review of that very commit is on record there. `local.mjs
+  review` writes the record when the review it runs on the host approves. A head with no record
+  gets the round cap's notice at two rounds, with no model call, saying what the cap is with a
+  record and without one. The hold is put on a pull request whose author is the repository's
+  owner, a member or a collaborator: someone who can run the review before a push. A dispatch
+  with `reread` reads a held head. With the setting unset there is no hold. The reason is rounds
+  spent in CI: of 54 reviews here that asked for changes on 19 merged pull requests in five days,
+  30 were on three of them. The same review run before the push costs the read and no round.
+  Two things change whether or not a host sets it. The count of rounds goes on from a cap notice:
+  what the notice states plus the heads read and sent back after it, where it was the larger of
+  the two. A head is read after a notice on a dispatch with `reread`, after the cap was raised,
+  and, with the hold, when it has a local review. Where the first requests have left the history
+  a run reads, such a pull request now counts more rounds than before, and can be stopped by a
+  cap that the old count stayed under.
+  And a verdict found standing at a head and reused is written to the run's `verdict.json` with
+  `standing_since`, the time it was first given, which is where the copy now stands among the
+  pull request's verdicts.
 - The fix lane raises a `FIX_EFFORT` of `low` or `medium` to `high` from a reviewer's third change
   request on a pull request, no longer from the second: the second is answered at the setting, as
   the first is. A setting of `high` or above, and no setting, are sent as before on every round.

@@ -14,6 +14,8 @@ import {
 } from './review.mjs';
 import { deflateRawSync } from 'node:zlib';
 import * as reviewModule from './review.mjs';
+import { HOLD_AFTER_ROUNDS, LOCAL_READS_KEY, LOCAL_READ_MAX_BYTES, localReadsDir, localReadFile, localReadRecord, approvedLocally, holdApplies, standsFrom, stoppedAt } from './review.mjs';
+import { constants as fsConstants, openSync } from 'node:fs';
 import { protectedIn, baseAttributes, capturedFindings, PROTECTED_ATTR, trustBoundary, trustFromAnswer, systemWithTrust, trustWithin, TRUST_PATH } from './review.mjs';
 import { withRetry, OutOfTime, darioAccess, socketFetch, withDarioSocket, callModelWith, modelContext, DEFAULT_MODEL } from './review.mjs';
 import { createServer as createHttpServer } from 'node:http';
@@ -393,7 +395,7 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
-function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null } = {}) {
+function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null } = {}) {
   const calls = { posted: [], model: [], keys: [], sleeps: 0 };
   let headReads = 0;
   const json = (body, status = 200, headers = {}) => ({ ok: status < 300, status, headers: new Headers(headers), json: async () => body, text: async () => JSON.stringify(body) });
@@ -414,7 +416,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     }
     const p = u.pathname;
     if (init.method === 'POST' && p.endsWith('/reviews')) { const b = JSON.parse(init.body); calls.posted.push({ ...b, auth: init.headers.authorization }); return json({ html_url: 'https://x/review/1' }); }
-    if (/\/pulls\/7$/.test(p)) { const sha = heads[Math.min(headReads++, heads.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: 'main', sha: BASE, repo: { full_name: 'askalf/r', default_branch: 'main' } } }); }
+    if (/\/pulls\/7$/.test(p)) { const sha = heads[Math.min(headReads++, heads.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, ...(association === null ? {} : { author_association: association }), head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: 'main', sha: BASE, repo: { full_name: 'askalf/r', default_branch: 'main' } } }); }
     if (p.endsWith('/reviews')) return json(u.searchParams.get('page') === '1' ? reviews : []);
     // trust: null for no entry at the path, a text for a regular file holding it, a number for that
     // status, { file } for that entry as GraphQL gives one, anything else as the whole answer.
@@ -1274,6 +1276,20 @@ console.log('\n  CLI');
   const badCap = run({ ...base, REDLINE_MODELS_OUT: staleModels, REDLINE_ENV_FILE: capEnv, REDLINE_PROMPT_FILE: PROMPT_FIXTURE });
   check('a round cap in the models file that is not a count: exit 2, the error names the key, and neither file of an earlier run is left',
     badCap.status === 2 && badCap.stderr.includes('::error::REDLINE_ROUND_CAP in ') && badCap.stderr.includes('must be a whole number from 0 to 999 (0 is no cap); got eight') && left() === 0);
+  leave();
+  const readsEnv = join(dir, 'reads.env');
+  writeFileSync(readsEnv, 'DARIO_URL=http://127.0.0.1:9\nREDLINE_LOCAL_READS=reads/here\n');
+  const badReads = run({ ...base, REDLINE_MODELS_OUT: staleModels, REDLINE_ENV_FILE: readsEnv, REDLINE_PROMPT_FILE: PROMPT_FIXTURE });
+  check('a records directory in the env file that is not an absolute path: exit 2, the error names the key',
+    badReads.status === 2 && badReads.stderr.includes('::error::REDLINE_LOCAL_READS must be an absolute path') && left() === 0);
+  leave();
+  const readsModels = join(dir, 'reads-models.env');
+  writeFileSync(readsModels, 'REDLINE_LOCAL_READS=reads/here\n');
+  const readsEnv2 = join(dir, 'reads2.env');
+  writeFileSync(readsEnv2, `DARIO_URL=http://127.0.0.1:9\nREDLINE_LOCAL_READS=/an/absolute/path\nREDLINE_MODELS_FILE=${readsModels}\n`);
+  const badReads2 = run({ ...base, REDLINE_MODELS_OUT: staleModels, REDLINE_ENV_FILE: readsEnv2, REDLINE_PROMPT_FILE: PROMPT_FIXTURE });
+  check('...and so does one in the models file, which replaces the env file\'s',
+    badReads2.status === 2 && badReads2.stderr.includes('::error::REDLINE_LOCAL_READS must be an absolute path') && left() === 0);
   leave();
   check('a prompt file that is not there leaves neither file either', run({ ...base, REDLINE_MODELS_OUT: staleModels, REDLINE_PROMPT_FILE: join(dir, 'gone.md') }).status === 2 && left() === 0);
 
@@ -2237,6 +2253,21 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     capNoticeRounds(capRow(sha(5))) === 4 && capNoticeRounds(postedRow(sha(5), 'CHANGES_REQUESTED')) === 0
     && capNoticeQuote(capRow(sha(5)))?.body === 'The loop skips the last item.' && capNoticeQuote(capRow(sha(5)))?.commit_id === '9999999'
     && capNoticeQuote(postedRow(sha(5), 'CHANGES_REQUESTED')) === null);
+  {
+    const holdRow = (head, n) => ({ ...postedRow(head, 'CHANGES_REQUESTED'), body: renderCapBody(n, 2, { commit_id: sha(9), body: 'q' }, head, { full: 8 }) });
+    const ask = (i) => postedRow(sha(i), 'CHANGES_REQUESTED');
+    check('roundsAsked: the count goes on from the newest notice: what it states, plus the heads read and sent back after it',
+      roundsAsked([holdRow(sha(5), 2), ask(6), ask(7)], HEAD) === 4 && roundsAsked([holdRow(sha(5), 2), holdRow(sha(6), 2), ask(7)], HEAD) === 3
+      && roundsAsked([holdRow(sha(5), 2), ask(6), holdRow(sha(7), 3), ask(8)], HEAD) === 4 && roundsAsked([holdRow(sha(5), 2)], HEAD) === 2);
+    check('...a head asked before the notice and again after it is one round, the head being read is none, and another reviewer\'s request is none',
+      roundsAsked([ask(1), ask(2), holdRow(sha(5), 2), ask(2)], HEAD) === 2 && roundsAsked([holdRow(sha(5), 2), postedRow(HEAD, 'CHANGES_REQUESTED')], HEAD) === 2
+      && roundsAsked([holdRow(sha(5), 2), { ...ask(6), user: { login: 'someone' } }], HEAD) === 2);
+    check('...never less than the heads the history shows, and an approval after the notice still clears it',
+      roundsAsked([ask(1), ask(2), ask(3), holdRow(sha(5), 2)], HEAD) === 3 && roundsAsked([holdRow(sha(5), 2), ask(6), postedRow(sha(7), 'APPROVED'), ask(8)], HEAD) === 1);
+    check('...every notice is a checkpoint, not the newest alone: a later notice that states no more than an earlier one does not hide the head read between them',
+      roundsAsked([holdRow(sha(5), 2), ask(6), holdRow(sha(5), 2), ask(7)], HEAD) === 4 && roundsAsked([holdRow(sha(5), 2), ask(6), holdRow(sha(8), 2)], HEAD) === 3
+      && roundsAsked([holdRow(sha(5), 3), ask(6), ask(7), holdRow(sha(8), 2), ask(9)], HEAD) === 6);
+  }
   check('roundsAsked: with only cap notices left in the history, the count they state holds, so the PR stays capped',
     roundsAsked([capRow(sha(5)), capRow(sha(6)), capRow(sha(7))], HEAD) === 4
     && roundsAsked([postedRow(sha(3), 'CHANGES_REQUESTED'), postedRow(sha(4), 'CHANGES_REQUESTED'), capRow(sha(5))], HEAD) === 4
@@ -2288,6 +2319,319 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const { ctx: dry2, calls: dry2Calls } = world({ runs: [run(4), run(3), run(2), run(1)], artifacts: artsOf([1, 2, 3, 4]), zips: zipsOf([1, 2, 3, 4]), turns: [submit(APPROVE)] });
     const d2 = await runReview({ ...dry2, dryRun: true, reviewToken: '' });
     check('and without one', d2.outcome === 'dry-run' && d2.record === undefined && dry2Calls.posted.length === 0);
+  }
+  {
+    // The hold for a local review: two rounds from the runs, a first-party author, and a directory
+    // of records. The cap is the default of four throughout unless a case sets another.
+    const reads = mkdtempSync(join(tmpdir(), 'redline-reads-'));
+    // A system with no flag to refuse a link at open takes no record (checked below). So that the
+    // rest of this block runs there too, the flag is given to it as one that asks for nothing.
+    const io = fsConstants.O_NOFOLLOW === undefined ? { constants: { ...fsConstants, O_NOFOLLOW: 0 } } : {};
+    const { O_NOFOLLOW: _noFlag, ...withoutFlag } = fsConstants;
+    const withIo = (w) => ({ ctx: { ...w.ctx, localReadsIo: io }, calls: w.calls });
+    const two = (over = {}) => withIo(world({ runs: [run(2), run(1)], artifacts: artsOf([1, 2]), zips: zipsOf([1, 2]), turns: [submit(APPROVE)], association: 'OWNER', ...over }));
+    const three = (over = {}) => withIo(world({ runs: [run(3), run(2), run(1)], artifacts: artsOf([1, 2, 3]), zips: zipsOf([1, 2, 3]), turns: [submit(APPROVE)], association: 'OWNER', ...over }));
+    const record = (head, rec = localReadRecord(head, '2026-11-30T00:00:00.000Z')) => writeFileSync(localReadFile(reads, head), `${JSON.stringify(rec)}\n`);
+    const clear = (head) => rmSync(localReadFile(reads, head), { force: true, recursive: true });
+    check('the hold comes after two rounds, and its setting is REDLINE_LOCAL_READS', HOLD_AFTER_ROUNDS === 2 && LOCAL_READS_KEY === 'REDLINE_LOCAL_READS');
+    {
+      const { ctx, calls } = two();
+      const logs = [];
+      const r = await runReview({ ...ctx, localReads: reads, log: (l) => logs.push(l) });
+      check('two rounds, a first-party author and no record: the head is not read, no model call, request changes posted at the head',
+        r.outcome === 'capped' && r.held === true && r.verdict === 'REQUEST_CHANGES' && r.rounds === 2 && r.cap === 2 && calls.model.length === 0
+        && calls.posted.length === 1 && calls.posted[0].commit_id === HEAD && calls.posted[0].event === 'REQUEST_CHANGES' && r.record.posted === true && r.record.body === r.body);
+      const body = calls.posted[0].body;
+      check('the notice opens as a cap notice does, then says what the lower count is and how a head is read past it',
+        body.startsWith('**Verdict: request changes.** This pull request has had 2 rounds of requested changes and the cap is 2, so this head is not read: a person takes it from here. The cap is 2 for a head with no approving local review on record, and 4 for a head that has one: review the next commit before it is pushed (local.mjs read), and a head whose commit that review approved is read here. The last request, at 2222222, follows; what it asked and is still open is the list. A dispatch with reread reads this head after all.\n\nasked at 2222222\n\n')
+        && body.includes(`rule:${ROUND_CAP_RULE}`) && body.endsWith(`<!-- redline:head=${HEAD} -->`));
+      const row = { ...postedRow(HEAD, 'CHANGES_REQUESTED'), body };
+      check('...and is a cap notice to every reader of one: the count it states, and the request it quotes with nothing of the hold in it',
+        isCapNotice(row) && capNoticeRounds(row) === 2 && capNoticeQuote(row).body === 'asked at 2222222' && capNoticeQuote(row).commit_id === '2222222'
+        && /^\*\*Verdict: request changes\.\*\* This pull request has had \d+ rounds of requested changes and the cap is \d+, so this head is not read/.test(body)
+        && /(?:^|\n)rule:round-cap[ \t]*(?:\r?\n|$)/.test(body));
+      check('...and the run\'s last line names the hold where it names the round cap for a capped head', stoppedAt(r) === 'the hold for a local review' && stoppedAt({ outcome: 'capped' }) === 'the round cap' && stoppedAt({ held: 'yes' }) === 'the round cap' && stoppedAt(undefined) === 'the round cap');
+      check('...and the log says it was the hold, the head and the directory', logs.some((l) => l === `local review hold: 2 request-changes rounds on #7 and no approving local review of ${HEAD.slice(0, 7)} on record in ${reads}; it is not read`));
+    }
+    {
+      record(HEAD);
+      const { ctx, calls } = two();
+      const r = await runReview({ ...ctx, localReads: reads });
+      check('with an approving local review of this commit on record the head is read, the earlier requests in the brief',
+        r.outcome === 'posted' && r.held === undefined && calls.model.length === 1 && calls.model[0].messages[0].content.includes('asked at 2222222'));
+      const { ctx: bare, calls: bareCalls } = two();
+      const logs = [];
+      const b = await runReview({ ...bare, localReads: reads, localReadsIo: { constants: withoutFlag }, log: (l) => logs.push(l) });
+      check('...but not on a system that cannot refuse a link at open: no record is taken there, so the head is held, and the log says why',
+        b.held === true && bareCalls.model.length === 0 && logs.some((l) => l === `the local review record ${localReadFile(reads, HEAD)} cannot be opened with a link refused on this system: it is not taken`));
+      clear(HEAD);
+    }
+    {
+      record(sha(5));
+      const { ctx, calls } = two();
+      const r = await runReview({ ...ctx, localReads: reads });
+      check('a record of another commit lets nothing through', r.held === true && calls.model.length === 0);
+      clear(sha(5));
+    }
+    for (const association of ['MEMBER', 'COLLABORATOR']) {
+      const { ctx, calls } = two({ association });
+      const r = await runReview({ ...ctx, localReads: reads });
+      check(`a ${association.toLowerCase()}'s head is held as the owner's is`, r.held === true && calls.model.length === 0);
+    }
+    for (const association of ['CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE', 'MANNEQUIN', 'owner', null]) {
+      const { ctx, calls } = two({ association });
+      const r = await runReview({ ...ctx, localReads: reads });
+      check(`an author GitHub calls ${association ?? 'nothing'} cannot run the review before a push: no hold, the head is read`, r.outcome === 'posted' && calls.model.length === 1);
+    }
+    {
+      const { ctx, calls } = two();
+      await runReview(ctx);
+      const { ctx: blank, calls: blankCalls } = two();
+      await runReview({ ...blank, localReads: '' });
+      check('with no directory set there is no hold', calls.model.length === 1 && blankCalls.model.length === 1);
+      const { ctx: one, calls: oneCalls } = world({ runs: [run(1)], artifacts: artsOf([1]), zips: zipsOf([1]), turns: [submit(APPROVE)], association: 'OWNER' });
+      await runReview({ ...one, localReads: reads });
+      check('one round is under the hold: the head is read with no record', oneCalls.model.length === 1);
+      const { ctx: rr, calls: rrCalls } = two();
+      let opened = 0;
+      const countingIo = { ...io, open: (f, fl) => { opened++; return openSync(f, fl); } };
+      const rrr = await runReview({ ...rr, localReads: reads, localReadsIo: countingIo, reread: true });
+      check('a re-read reads a held head, as it reads one past the cap, and does not open the record', rrr.outcome === 'posted' && rrCalls.model.length === 1 && opened === 0);
+      const { ctx: plain } = two();
+      await runReview({ ...plain, localReads: reads, localReadsIo: countingIo });
+      check('...which a run that is no re-read does open, once', opened === 1);
+      const { ctx: dry, calls: dryCalls } = two();
+      const d = await runReview({ ...dry, localReads: reads, dryRun: true });
+      check('a dry run at the hold posts nothing and records nothing', d.outcome === 'dry-run' && d.held === true && d.verdict === 'REQUEST_CHANGES' && d.record === undefined && dryCalls.posted.length === 0 && dryCalls.model.length === 0 && /cap is 2 for a head with no approving local review/.test(d.body));
+      const { ctx: quiet, calls: quietCalls } = two();
+      const q = await runReview({ ...quiet, localReads: reads, reviewToken: '' });
+      check('with no reviewer token the hold\'s verdict is left for the post, posted: false', q.outcome === 'capped' && q.held === true && quietCalls.posted.length === 0 && q.record.posted === false && q.record.body === q.body);
+    }
+    {
+      const { ctx, calls } = three();
+      const r = await runReview({ ...ctx, localReads: reads });
+      check('three rounds and no record: held, and the notice states three', r.held === true && r.rounds === 3 && r.cap === 2 && calls.model.length === 0 && calls.posted[0].body.startsWith('**Verdict: request changes.** This pull request has had 3 rounds of requested changes and the cap is 2,'));
+      record(HEAD);
+      const { ctx: ok, calls: okCalls } = three();
+      const o = await runReview({ ...ok, localReads: reads });
+      check('three rounds with a record: read, since the round cap of four is not reached', o.outcome === 'posted' && okCalls.model.length === 1);
+      const { ctx: atCap, calls: capCalls } = withIo(world({ runs: [run(4), run(3), run(2), run(1)], artifacts: artsOf([1, 2, 3, 4]), zips: zipsOf([1, 2, 3, 4]), turns: [submit(APPROVE)], association: 'OWNER' }));
+      const c = await runReview({ ...atCap, localReads: reads });
+      check('at the round cap a record changes nothing: the cap\'s own notice, with no word of a local review',
+        c.outcome === 'capped' && stoppedAt(c) === 'the round cap' && c.held === undefined && c.cap === 4 && capCalls.model.length === 0 && capCalls.posted[0].body.includes('the cap is 4, so this head is not read: a person takes it from here. The last request') && !capCalls.posted[0].body.includes('local review'));
+      clear(HEAD);
+      const { ctx: atCap2, calls: cap2Calls } = world({ runs: [run(4), run(3), run(2), run(1)], artifacts: artsOf([1, 2, 3, 4]), zips: zipsOf([1, 2, 3, 4]), turns: [submit(APPROVE)], association: 'OWNER' });
+      const c2 = await runReview({ ...atCap2, localReads: reads });
+      check('...and so does no record: at the cap it is the cap that stops the head', c2.held === undefined && c2.cap === 4 && cap2Calls.model.length === 0 && !cap2Calls.posted[0].body.includes('local review'));
+    }
+    {
+      const { ctx, calls } = two();
+      const r = await runReview({ ...ctx, localReads: reads, roundCap: 2 });
+      check('a round cap of two is the cap, not the hold', r.outcome === 'capped' && r.held === undefined && r.cap === 2 && calls.model.length === 0 && !calls.posted[0].body.includes('local review'));
+      const { ctx: none, calls: noneCalls } = two();
+      const n = await runReview({ ...none, localReads: reads, roundCap: 0 });
+      check('with the round cap off the hold still stands, and its notice says there is no cap for a head with a record',
+        n.held === true && n.cap === 2 && noneCalls.model.length === 0 && noneCalls.posted[0].body.includes('The cap is 2 for a head with no approving local review on record, and there is none for a head that has one: review the next commit'));
+      record(HEAD);
+      const { ctx: open, calls: openCalls } = two();
+      await runReview({ ...open, localReads: reads, roundCap: 0 });
+      check('...and a head with a record is read', openCalls.model.length === 1);
+      clear(HEAD);
+    }
+    {
+      // Two requests (heads 1 and 2), then held pushes that fill the history a run reads: only the
+      // notices are left in it. The count they state holds, so the next head is still held, and
+      // with a record it is read.
+      const heldVr = (h) => vr(h, 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, h, { full: 4 }));
+      const hd = (id) => (id < 10 ? sha(id) : id.toString(16).padStart(40, '0'));
+      const ids = [1, 2, ...Array.from({ length: LIMITS.earlierRuns }, (_, i) => 5 + i)];
+      const many = () => withIo(world({
+        runs: [...ids].reverse().map((id) => run(id, { display_title: title(hd(id)), created_at: new Date(Date.UTC(2026, 10, 8, 1, 0, id)).toISOString() })),
+        artifacts: artsOf(ids),
+        zips: Object.fromEntries(ids.map((id) => [100 + id, makeZip('verdict.json', JSON.stringify(id <= 2 ? vr(hd(id)) : heldVr(hd(id))))])),
+        turns: [submit(APPROVE)], association: 'OWNER',
+      }));
+      const { ctx, calls } = many();
+      const r = await runReview({ ...ctx, localReads: reads });
+      check('a history of nothing but hold notices keeps the count they state: the next head is held, and quotes the request they carried, once',
+        r.held === true && r.rounds === 2 && calls.model.length === 0 && calls.posted[0].body.split('asked at 2222222').length === 2);
+      record(HEAD);
+      const { ctx: ok, calls: okCalls } = many();
+      const o = await runReview({ ...ok, localReads: reads });
+      check('...and with a record the head after them is read', o.outcome === 'posted' && okCalls.model.length === 1);
+      clear(HEAD);
+    }
+    {
+      // approvedLocally, a file at a time. A log line says which file was not taken, never its content.
+      const logs = [];
+      const at = (head = HEAD) => approvedLocally(reads, head, (l) => logs.push(l), io);
+      check('no file is no record, and nothing is logged', at() === false && logs.length === 0);
+      record(HEAD);
+      check('the record local.mjs writes is one', at() === true && logs.length === 0);
+      check('...for that commit only, and only in a directory that is named', at(sha(6)) === false && approvedLocally('', HEAD, null, io) === false && approvedLocally(undefined, HEAD, null, io) === false);
+      check('a head that is not a full sha is no record, whatever the directory holds', approvedLocally(reads, '../' + HEAD, null, io) === false && approvedLocally(reads, HEAD.slice(0, 39), null, io) === false && approvedLocally(reads, HEAD.toUpperCase().replace(/[0-9]/g, 'A'), null, io) === false);
+      logs.length = 0;
+      check('on a system that cannot refuse a link at open the same record is not taken, nor is the file opened',
+        (() => { let opened = 0; const r = approvedLocally(reads, HEAD, (l) => logs.push(l), { constants: withoutFlag, open: (f, fl) => { opened++; return openSync(f, fl); } }); return r === false && opened === 0; })()
+        && logs.length === 1 && logs[0] === `the local review record ${localReadFile(reads, HEAD)} cannot be opened with a link refused on this system: it is not taken`, logs);
+      logs.length = 0;
+      const notOne = (name, rec, why) => {
+        logs.length = 0;
+        writeFileSync(localReadFile(reads, HEAD), typeof rec === 'string' ? rec : JSON.stringify(rec));
+        check(`${name} is no record, and the log says so without its content`, at() === false && logs.length === 1 && logs[0] === `the local review record ${localReadFile(reads, HEAD)} ${why}: it is not taken`, logs);
+      };
+      notOne('a request for changes', { ...localReadRecord(HEAD, 'x'), verdict: 'REQUEST_CHANGES' }, 'is not an approval of this commit');
+      notOne('an approval of another commit under this name', localReadRecord(sha(6), 'x'), 'is not an approval of this commit');
+      notOne('another version', { ...localReadRecord(HEAD, 'x'), version: 2 }, 'is not an approval of this commit');
+      notOne('a version written as text', { ...localReadRecord(HEAD, 'x'), version: '1' }, 'is not an approval of this commit');
+      notOne('null', 'null', 'is not an approval of this commit');
+      notOne('a list', [localReadRecord(HEAD, 'x')], 'is not an approval of this commit');
+      notOne('text that is not JSON', 'APPROVE secret-looking-text', 'is not JSON');
+      notOne('an empty file', '', 'is not JSON');
+      notOne('a file past the size a record may be', `${JSON.stringify(localReadRecord(HEAD, 'x'))}${' '.repeat(LOCAL_READ_MAX_BYTES)}`, `is ${JSON.stringify(localReadRecord(HEAD, 'x')).length + LOCAL_READ_MAX_BYTES} bytes, past the ${LOCAL_READ_MAX_BYTES} a record may be`);
+      const exact = JSON.stringify(localReadRecord(HEAD, 'x'));
+      writeFileSync(localReadFile(reads, HEAD), exact + ' '.repeat(LOCAL_READ_MAX_BYTES - exact.length));
+      logs.length = 0;
+      check('a record of exactly the size a record may be is one', LOCAL_READ_MAX_BYTES === 4096 && at() === true && logs.length === 0);
+      clear(HEAD);
+      mkdirSync(localReadFile(reads, HEAD));
+      logs.length = 0;
+      check('a directory by the record\'s name is no record', at() === false && logs.length === 1 && /^the local review record .* (is not a regular file|cannot be opened \(E[A-Z]+\)): it is not taken$/.test(logs[0]), logs);
+      clear(HEAD);
+      // A link to a real record of this very commit is refused at open, where this account may
+      // make a link and the system has the flag.
+      if (fsConstants.O_NOFOLLOW !== undefined) {
+        record(sha(6), localReadRecord(HEAD, 'x'));
+        let linked = true;
+        try { symlinkSync(localReadFile(reads, sha(6)), localReadFile(reads, HEAD)); } catch { linked = false; }
+        if (linked) {
+          logs.length = 0;
+          check('a link to a record is no record', at() === false && logs.length === 1 && logs[0] === `the local review record ${localReadFile(reads, HEAD)} cannot be opened (ELOOP): it is not taken`, logs);
+        }
+        clear(HEAD); clear(sha(6));
+      }
+      record(HEAD);
+      let flags = null;
+      check('the record is opened for reading only, with a link refused and without blocking',
+        approvedLocally(reads, HEAD, null, { ...io, open: (f, fl) => { flags = fl; return openSync(f, fl); } }) === true
+        && flags === (fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)));
+      const refusing = (code) => () => { const e = new Error('no'); e.code = code; throw e; };
+      logs.length = 0;
+      check('a record that cannot be opened is no record, and the log gives the system\'s code',
+        approvedLocally(reads, HEAD, (l) => logs.push(l), { ...io, open: refusing('EACCES') }) === false
+        && logs.length === 1 && logs[0].endsWith('cannot be opened (EACCES): it is not taken'), logs);
+      clear(HEAD);
+    }
+    {
+      // The count goes on from a notice. Two requests, then held pushes that fill the history a
+      // run reads but for two places, then two heads that had a local review and were read and
+      // sent back: four rounds, though the window shows two requests and notices that state two.
+      const heldVr = (h) => vr(h, 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, h, { full: 6 }));
+      const hd = (id) => (id < 10 ? sha(id) : id.toString(16).padStart(40, '0'));
+      const W = LIMITS.earlierRuns;
+      const notices = Array.from({ length: W - 2 }, (_, i) => 5 + i);
+      const later = [5 + W, 6 + W];
+      const ids = [1, 2, ...notices, ...later];
+      const world4 = () => withIo(world({
+        runs: [...ids].reverse().map((id) => run(id, { display_title: title(hd(id)), created_at: new Date(Date.UTC(2026, 10, 8, 1, 0, id)).toISOString() })),
+        artifacts: artsOf(ids),
+        zips: Object.fromEntries(ids.map((id) => [100 + id, makeZip('verdict.json', JSON.stringify(notices.includes(id) ? heldVr(hd(id)) : vr(hd(id))))])),
+        turns: [submit(APPROVE)], association: 'OWNER',
+      }));
+      record(HEAD);
+      const { ctx, calls } = world4();
+      const r = await runReview({ ...ctx, localReads: reads, roundCap: 4 });
+      check('two requests behind a window of hold notices, then two more heads read and sent back: four rounds, so the round cap of four stops a head that has a record',
+        r.outcome === 'capped' && r.held === undefined && r.rounds === 4 && r.cap === 4 && calls.model.length === 0);
+      const { ctx: six, calls: sixCalls } = world4();
+      const r6 = await runReview({ ...six, localReads: reads, roundCap: 6 });
+      check('...and under a round cap of six it is read, at four rounds', r6.outcome === 'posted' && sixCalls.model.length === 1);
+      clear(HEAD);
+      const { ctx: bare, calls: bareCalls } = world4();
+      const rb = await runReview({ ...bare, localReads: reads, roundCap: 6 });
+      check('...and with no record it is held, and the notice states four rounds', rb.held === true && rb.rounds === 4 && bareCalls.model.length === 0 && bareCalls.posted[0].body.startsWith('**Verdict: request changes.** This pull request has had 4 rounds of requested changes and the cap is 2,'));
+    }
+    {
+      // A notice reused at its head is written again with the time it was first given. The
+      // history: a hold notice at head 5, a head read and sent back after it, and the pull
+      // request back at head 5.
+      const heldVr = (h) => vr(h, 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, h, { full: 4 }));
+      const back = () => withIo(world({
+        heads: [sha(5)], runs: [run(6), run(5)], artifacts: artsOf([5, 6]),
+        zips: { 105: makeZip('verdict.json', JSON.stringify(heldVr(sha(5)))), 106: makeZip('verdict.json', JSON.stringify(vr(sha(6)))) },
+        turns: [submit(APPROVE)], association: 'OWNER',
+      }));
+      const { ctx, calls } = back();
+      const r = await runReview({ ...ctx, headSha: sha(5), localReads: reads });
+      check('a notice standing at the head is reused: request changes, no model call, nothing posted, and this run writes it with the time it has stood since',
+        r.outcome === 'existing' && r.verdict === 'REQUEST_CHANGES' && calls.model.length === 0 && calls.posted.length === 0
+        && r.record?.body === heldVr(sha(5)).body && r.record.event === 'REQUEST_CHANGES' && r.record.posted === false && r.record.standing_since === '2026-11-08T05:00:00Z' && verdictProblem(r.record) === null);
+    }
+    {
+      // The copy keeps its place. The history a run reads: a head read and sent back (A), then a
+      // run at the held head that reused the hold's notice, then another head sent back (B). The
+      // notice was first given before A, and its copy says so, so both heads count after it: two
+      // and two. Dated by its own run it would stand between them and hide A: three.
+      const copy = (h, since) => ({ ...vr(h, 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, h, { full: 6 })), ...(since ? { standing_since: since } : {}) });
+      const hist = (since) => withIo(world({
+        runs: [run(8), run(7, { display_title: title(sha(5)) }), run(6)], artifacts: artsOf([6, 7, 8]),
+        zips: { 106: makeZip('verdict.json', JSON.stringify(vr(sha(6)))), 107: makeZip('verdict.json', JSON.stringify(copy(sha(5), since))), 108: makeZip('verdict.json', JSON.stringify(vr(sha(8)))) },
+        turns: [submit(APPROVE)], association: 'OWNER',
+      }));
+      record(HEAD);
+      const { ctx, calls } = hist('2026-11-08T05:00:00Z');
+      const r = await runReview({ ...ctx, localReads: reads, roundCap: 4 });
+      check('a reused notice that says when it was first given stands before the heads read since: four rounds, so the round cap of four stops the head',
+        r.outcome === 'capped' && r.held === undefined && r.rounds === 4 && calls.model.length === 0);
+      const { ctx: old, calls: oldCalls } = hist(null);
+      const o = await runReview({ ...old, localReads: reads, roundCap: 4 });
+      check('...where the same copy dated by its own run counts three and the head is read (what a copy without the time did)', o.outcome === 'posted' && oldCalls.model.length === 1);
+      clear(HEAD);
+    }
+    {
+      // A window filled by runs at one held head, each reusing the notice: the count it states is
+      // still there for a new head, and each copy is written with the first time.
+      const W = LIMITS.earlierRuns;
+      const ids = Array.from({ length: W }, (_, i) => 10 + i);
+      const h5 = sha(5);
+      const copies = (over = {}) => withIo(world({
+        runs: [...ids].reverse().map((id) => run(id, { display_title: title(h5), created_at: new Date(Date.UTC(2026, 10, 8, 1, 0, id)).toISOString() })),
+        artifacts: artsOf(ids),
+        zips: Object.fromEntries(ids.map((id) => [100 + id, makeZip('verdict.json', JSON.stringify({ ...vr(h5, 'REQUEST_CHANGES', renderCapBody(2, 2, { commit_id: sha(2), body: 'asked at 2222222' }, h5, { full: 4 })), standing_since: '2026-11-08T00:30:00.000Z' }))])),
+        turns: [submit(APPROVE)], association: 'OWNER', ...over,
+      }));
+      const { ctx, calls } = copies();
+      const r = await runReview({ ...ctx, localReads: reads });
+      check('a history of nothing but copies of one notice still holds a new head at the count the notice states', r.held === true && r.rounds === 2 && calls.model.length === 0);
+      const { ctx: again, calls: againCalls } = copies({ heads: [h5] });
+      const a = await runReview({ ...again, headSha: h5, localReads: reads });
+      check('...and one more run at the held head reuses it and writes it with the same first time, not its own',
+        a.outcome === 'existing' && againCalls.model.length === 0 && a.record?.standing_since === '2026-11-08T00:30:00.000Z');
+    }
+    check('standsFrom: the run\'s own time, or the earlier time a reused verdict was first given; a later time or one that is no time is not taken',
+      standsFrom({}, '2026-11-08T05:00:00Z') === '2026-11-08T05:00:00Z' && standsFrom({ standing_since: '2026-11-08T04:00:00Z' }, '2026-11-08T05:00:00Z') === '2026-11-08T04:00:00Z'
+      && standsFrom({ standing_since: '2026-11-08T05:00:00Z' }, '2026-11-08T05:00:00Z') === '2026-11-08T05:00:00Z' && standsFrom({ standing_since: '2026-11-08T06:00:00Z' }, '2026-11-08T05:00:00Z') === '2026-11-08T05:00:00Z'
+      && standsFrom({ standing_since: 'soon' }, '2026-11-08T05:00:00Z') === '2026-11-08T05:00:00Z' && standsFrom({ standing_since: 5 }, '2026-11-08T05:00:00Z') === '2026-11-08T05:00:00Z'
+      && standsFrom({ standing_since: '2026-11-08T04:00:00Z' }, '') === '' && standsFrom(null, 'x') === 'x');
+    {
+      const base = { repo: 'askalf/r', pr: 7, headSha: HEAD, event: 'APPROVE', body: 'ok', posted: false };
+      check('verdictRecord writes standing_since only for a reused verdict, and verdictProblem takes a time there and nothing else',
+        !('standing_since' in verdictRecord(base)) && !('standing_since' in verdictRecord({ ...base, standingSince: '' })) && !('standing_since' in verdictRecord({ ...base, standingSince: 5 }))
+        && verdictRecord({ ...base, standingSince: '2026-11-08T04:00:00Z' }).standing_since === '2026-11-08T04:00:00Z'
+        && verdictProblem(verdictRecord(base)) === null && verdictProblem(verdictRecord({ ...base, standingSince: '2026-11-08T04:00:00Z' })) === null
+        && verdictProblem({ ...verdictRecord(base), standing_since: 'soon' }) === 'standing_since must be a time' && verdictProblem({ ...verdictRecord(base), standing_since: 5 }) === 'standing_since must be a time');
+    }
+    check('localReadsDir: unset or blank is no directory, a path is read trimmed, and one that is not absolute is refused',
+      localReadsDir(undefined) === '' && localReadsDir('') === '' && localReadsDir('  ') === '' && localReadsDir(' /var/lib/reads ') === '/var/lib/reads'
+      && (() => { try { localReadsDir('reads'); return false; } catch (e) { return e.message === 'REDLINE_LOCAL_READS must be an absolute path'; } })());
+    check('localReadFile and localReadRecord: one file a commit, named for it', localReadFile('/d', HEAD).replace(/\\/g, '/') === `/d/${HEAD}.json`
+      && JSON.stringify(localReadRecord(HEAD, 't')) === JSON.stringify({ version: 1, head_sha: HEAD, verdict: 'APPROVE', at: 't' }));
+    const own = { author_association: 'OWNER' };
+    check('holdApplies: a directory, a first-party author, two rounds or more, and under the round cap (or no cap)',
+      holdApplies('/d', own, 2, 4) && holdApplies('/d', own, 3, 4) && holdApplies('/d', own, 9, 0) && !holdApplies('', own, 2, 4) && !holdApplies(undefined, own, 2, 4)
+      && !holdApplies('/d', { author_association: 'CONTRIBUTOR' }, 2, 4) && !holdApplies('/d', {}, 2, 4) && !holdApplies('/d', null, 2, 4)
+      && !holdApplies('/d', own, 1, 4) && !holdApplies('/d', own, 4, 4) && !holdApplies('/d', own, 5, 4) && !holdApplies('/d', own, 2, 2) && !holdApplies('/d', own, 2, 1));
+    rmSync(reads, { recursive: true, force: true });
   }
   {
     // A force-push: the PR's commits list no longer holds the heads the earlier dispatches reviewed;
@@ -2602,6 +2946,14 @@ console.log('\n  model pins: the models file, the newest of a family, the list d
   const capAlone = capFrom({}, 'REDLINE_ROUND_CAP=8\n');
   check('a cap only the models file sets is taken, with no note', capAlone.secrets.REDLINE_ROUND_CAP === '8' && capAlone.notes.length === 0);
   check('the same cap in both files is no note', capFrom({ REDLINE_ROUND_CAP: '8' }, 'REDLINE_ROUND_CAP=8\n').notes.length === 0);
+  // The directory of local review records is the other one.
+  check('the models file left the records directory alone until it sets one', laid.secrets.REDLINE_LOCAL_READS === undefined && capFrom({ REDLINE_LOCAL_READS: '/env/reads' }, 'REDLINE_MODEL=m').secrets.REDLINE_LOCAL_READS === '/env/reads');
+  check('a records directory in the models file replaces the env file\'s, read trimmed', capFrom({ REDLINE_LOCAL_READS: '/env/reads' }, 'REDLINE_LOCAL_READS= /var/lib/reads \n').secrets.REDLINE_LOCAL_READS === '/var/lib/reads'
+    && capFrom({}, 'REDLINE_LOCAL_READS=/var/lib/reads\n').secrets.REDLINE_LOCAL_READS === '/var/lib/reads');
+  check('a blank one there turns the hold off, whatever the env file names', capFrom({ REDLINE_LOCAL_READS: '/env/reads' }, 'REDLINE_LOCAL_READS=\n').secrets.REDLINE_LOCAL_READS === '');
+  const relReads = capFrom({ REDLINE_LOCAL_READS: '/env/reads' }, 'REDLINE_LOCAL_READS=reads/here\n');
+  check('one that is not an absolute path is taken as written and is no error here: each reader of the setting judges it',
+    relReads.error === undefined && relReads.secrets.REDLINE_LOCAL_READS === 'reads/here' && (() => { try { localReadsDir(relReads.secrets.REDLINE_LOCAL_READS); return false; } catch { return true; } })());
   const capOff = capFrom({ REDLINE_ROUND_CAP: '8' }, 'REDLINE_ROUND_CAP=0\n');
   check('a cap of 0 in the models file turns the cap off', capOff.secrets.REDLINE_ROUND_CAP === '0' && roundCapOf(capOff.secrets.REDLINE_ROUND_CAP) === 0);
   check('a cap in the models file that is not a whole number from 0 to 999 is an error naming the file',
