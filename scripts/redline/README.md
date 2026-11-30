@@ -103,13 +103,25 @@ record in the directory (`local.mjs`, below, writes the record when its review o
 approves). A head with no record gets the cap's notice at two rounds, under the same rule
 `round-cap` and with no model call; the notice says that the cap is two for a head with no record
 and what it is for a head that has one. For a head that has a record the round cap stands as
-before, and at the cap the cap's own notice is given whether or not there is a record. Rounds
-are counted as for the cap: the larger of the heads the history shows and the count a notice
-there states. A limit follows: a run reads the newest 40 verdicts, so on a pull request with
-enough held pushes for its first requests to leave that window, heads read after the notices
-add to what the window shows and not to the count the notices state, and the count can come
-out lower than the rounds there were. Every head read then still had an approving local
-review. An author
+before, and at the cap the cap's own notice is given whether or not there is a record.
+
+Rounds are counted as for the cap, by the same code: the larger of the heads the history shows
+and the count a notice there states, from Redline's newest approval on. The hold takes the
+limits of that count with it:
+
+- A run reads the newest 40 verdicts. On a pull request with enough held pushes for its first
+  requests to leave that window, heads read after the notices add to what the window shows and
+  not to the count the notices state, so the count can come out lower than the rounds there
+  were. The notices still state two or more, so a pushed head is still held without a record;
+  what comes out lower is the count the round cap is compared with.
+- A verdict standing at a head is reused when a run reads that head again (the branch moved back
+  to it), and is written into that run's `verdict.json`, where it stands at that run's time.
+  A notice reused after an approval carries its count past the approval, and the next head is
+  held without a record although no round was asked since. An approval reused after requests
+  clears them, and the next head is read without a record.
+- A dispatch with `reread` reads a head whatever is on record.
+
+An author
 from outside the repository cannot run the review on the host, so no hold is put on one. A
 dispatch with `reread` reads a held head, as it reads one past the cap.
 

@@ -23,9 +23,11 @@ names the commit's date and the pull request it came from.
   with `reread` reads a held head. With the setting unset there is no hold. The reason is rounds
   spent in CI: of 54 reviews here that asked for changes on 19 merged pull requests in five days,
   30 were on three of them. The same review run before the push costs the read and no round.
-  Rounds are counted as for the round cap. On a pull request whose first requests have left the
-  40 verdicts a run reads, after enough held pushes, the count can come out lower than the
-  rounds there were; every head read then still had an approving local review.
+  Rounds are counted as for the round cap, by the same code, with its limits: after enough held
+  pushes for a pull request's first requests to leave the 40 verdicts a run reads, the count the
+  round cap is compared with can come out lower than the rounds there were; and a branch moved
+  back to a head with a verdict reuses it at the new run's time, so a reused notice can hold a
+  head past an approval and a reused approval can let one be read without a record.
 - A per-commit caller reconciles on a schedule. The lanes of a head depend on every pull request
   at it, and the events that say one arrived or left are not all delivered: GitHub can hold a
   `pull_request_target` run, pass one over or lose it, and a push heard through a finished CI run
