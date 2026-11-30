@@ -107,8 +107,9 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, lstatSync, 
 import { join, resolve, relative, dirname, basename, sep, posix } from 'node:path';
 import { tmpdir, userInfo } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
-import { parseEnvFile, readPrompt, safePath, runTool as readTool, rejectsForcedToolChoice, metaPhrase, gh, ghAll, callModelWith, buildDiff, OutOfTime, darioAccess, withDarioSocket, PROTECTED_ATTR, protectedFromCheckAttr } from './review.mjs';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { parseEnvFile, readPrompt, safePath, runTool as readTool, rejectsForcedToolChoice, metaPhrase, gh, ghAll, callModelWith, buildDiff, OutOfTime, darioAccess, withDarioSocket, PROTECTED_ATTR, protectedFromCheckAttr, trustBoundary } from './review.mjs';
+import { earlierReview } from './local.mjs';
 export { PROTECTED_ATTR, protectedFromCheckAttr };
 
 export const AUTHOR = { name: 'askalf', email: '263217947+askalf@users.noreply.github.com' };
@@ -184,6 +185,9 @@ export const LIMITS = {
   readLines: 400, readChars: 24_000, readFileBytes: 8_000_000,
   maxTokens: 16_000, modelTimeoutMs: 240_000, textOnlyTurns: 3, testBounces: 1,
   notesChars: 6_000, bodyChars: 8_000, diffChars: 120_000, subjectChars: 72, descriptionChars: 20_000,
+  // The review before the push (FIX_REVIEW_VIA): at most this long for one, none started with less
+  // than reviewMinMs of the run's budget left, and at most this many bytes of its output read.
+  reviewMs: 15 * 60_000, reviewMinMs: 4 * 60_000, reviewOutBytes: 4_000_000, packBytes: 512 * 1024 * 1024,
 };
 
 // ---------- the review ----------
@@ -1378,6 +1382,87 @@ export function runVia(value) {
   return s;
 }
 
+/**
+ * FIX_REVIEW_VIA from the host's env file: the absolute path of a host command that reviews one
+ * change as Redline does before a push, `local.mjs review`'s contract on the host
+ * (/opt/askalf/redline-local.sh): a pack (`local.mjs pack`) on its stdin, the review on its stdout,
+ * and its status 0 for an approval, 1 for a request for changes, anything else for no review.
+ * '' for none. Throws on anything that is no such path; the value is never in the error.
+ */
+export function reviewVia(value) {
+  const s = String(value ?? '').trim();
+  if (!s) return '';
+  if (!/^\/[A-Za-z0-9._/-]+$/.test(s) || s.split('/').some((part) => part === '.' || part === '..')) {
+    throw new Error('FIX_REVIEW_VIA is not an absolute path (letters, digits, ., _, - and /, with no . or .. part)');
+  }
+  return s;
+}
+
+/** How many times the review before the push may send a fix back: FIX_REVIEW_ROUNDS, 0 to 5, else this. */
+export const REVIEW_ROUNDS_DEFAULT = 2;
+
+/** FIX_REVIEW_ROUNDS as a count: a whole number from 0 to 5; anything else is REVIEW_ROUNDS_DEFAULT. Pure. */
+export function reviewRoundsOf(value) {
+  const t = String(value ?? '').trim();
+  return /^[0-5]$/.test(t) ? Number(t) : REVIEW_ROUNDS_DEFAULT;
+}
+
+/**
+ * What the review before the push said, from its status and its output: { approved: true }, { asked:
+ * body } for a request for changes, or { error } for no review. The output must hold one review of
+ * `commit` (earlierReview: the banner line, the verdict, and the head marker it ends with) whose
+ * verdict agrees with the status: a review of another commit, or a status that says otherwise, is
+ * no review. Pure.
+ */
+export function reviewAnswer(status, out, commit) {
+  if (status !== 0 && status !== 1) return { error: `the review command ended ${status === null ? 'without a status' : `with status ${status}`}` };
+  let r;
+  try { r = earlierReview(String(out ?? ''), 'its output'); } catch (e) { return { error: e.message }; }
+  if (r.commit_id !== commit) return { error: `the review is of ${r.commit_id.slice(0, 7)}, not of ${String(commit).slice(0, 7)}` };
+  if ((status === 0) !== (r.state === 'APPROVED')) return { error: `the review says ${r.state} and its status is ${status}` };
+  return status === 0 ? { approved: true } : { asked: r.body };
+}
+
+/**
+ * The note the model gets when the review before the push asks for changes, as a finish_fix that
+ * did not go through. Pure.
+ */
+export function reviewSendBack(body) {
+  return `Redline reviewed this change before it is pushed and asks for changes. Answer each blocking finding below in the code, run the tests again, and call finish_fix. The review:\n\n${capOutput(String(body), 12_000)}`;
+}
+
+/**
+ * Why the merge base of the pull request cannot be used, or the sha. GitHub's compare of the base
+ * and the head names it (merge_base_commit). Throws on a failed read.
+ */
+export async function mergeBaseOf(ctx, repo, baseSha, headSha) {
+  const c = await gh(ctx, `/repos/${repo}/compare/${baseSha}...${headSha}`);
+  const sha = c?.merge_base_commit?.sha;
+  if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new Error('GitHub named no merge base for the pull request');
+  return sha;
+}
+
+/**
+ * The child that packs a commit for the review: local.mjs's buildChange and packChange, run in the
+ * checkout with this run's git environment (no configuration a command of the checkout can write),
+ * from a file of the data GitHub gave (the pull request, its reviews, the trust boundary). Its
+ * stdout is the pack.
+ */
+const PACK_CHILD = `
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+// The data file comes first: a module checks argv[1] to tell whether it is the program run, and
+// local.mjs must not take itself for it.
+const [file, mod] = process.argv.slice(1);
+const m = await import(pathToFileURL(mod).href);
+const o = JSON.parse(readFileSync(file, 'utf8'));
+const change = m.buildChange(process.cwd(), {
+  base: o.base, head: o.head, headRef: o.headRef, repo: o.repo, pr: o.pr, title: o.title, body: o.body, earlier: o.earlier,
+  fetchPr: () => ({ pr: o.prData, reviews: o.reviews }), fetchTrust: () => ({ text: o.trust }),
+});
+process.stdout.write(m.packChange(process.cwd(), change));
+`;
+
 /** Why an env file's run account settings cannot be used together. */
 export const RUN_ACCOUNT_BOTH = 'FIX_RUN_AS and FIX_RUN_VIA both name a way to the run account; the env file must name one';
 
@@ -1619,8 +1704,27 @@ async function answerReview(ctx) {
     }
   }
 
+  // The review before the push: off without FIX_REVIEW_VIA. What it packs with the commit is read
+  // here: the merge base (the gate's diff runs from it), Redline's posted reviews of the pull
+  // request, and the repository's trust boundary (none on a failed read, as the gate has it).
+  let beforePush = null;
+  if (ctx.reviewCommand) {
+    let mergeBase;
+    try { mergeBase = await mergeBaseOf(ctx, repo, pr.base.sha, headSha); } catch (e) { return refuse(`the review before the push cannot be prepared: ${e.message}`); }
+    let trust = '';
+    try { trust = await trustBoundary({ ...ctx, log: ctx.log }); } catch (e) { ctx.log?.(`  review before the push: no trust boundary is given (${e.message})`); }
+    const reviews = await allReviews(ctx, repo, n);
+    beforePush = {
+      command: ctx.reviewCommand, rounds: reviewRoundsOf(ctx.reviewRounds), mergeBase, trust,
+      repo, pr, reviews,
+      // The review being answered, as a verdict kept beside the posted ones: on a private
+      // repository it is posted nowhere, and the review before the push checks its findings.
+      answered: { state: 'CHANGES_REQUESTED', commit_id: headSha, body: String(reviewRow.body ?? '') },
+    };
+  }
+
   return workCheckout(ctx, {
-    start: headSha, started, record, words: FIX_WORDS, effort,
+    start: headSha, started, record, words: FIX_WORDS, effort, review: beforePush,
     // Under .github/ only the pull request's own files, as the compare with the reviewed head has them.
     githubChanges: compared,
     tools: TOOLS, subject: commitSubject, refusedMessage: hasAttributionTrailer, bundle: 'fix.bundle',
@@ -1659,6 +1763,8 @@ async function answerReview(ctx) {
  *                    result with no file changed and the notes say so. required: a change needs
  *                    one, so finish_fix without it is sent back once with `ask`, and fallback(sub)
  *                    stands in when it still does not come
+ *   review           the review before the push (FIX_REVIEW_VIA), or null for none: { command, rounds,
+ *                    mergeBase, trust, repo, pr, reviews, answered }, what answerReview read for it
  *   brief(facts)     the first user turn, from { plan, installNote, githubFiles, attrs, git }: the
  *                    toolchain, the writable .github files, the start commit's .gitattributes
  *                    (headAttributes) and this process's git on the checkout
@@ -2158,6 +2264,50 @@ export async function workCheckout(ctx, job) {
     let bounces = 0;
     let tests = null;
     let askedToDescribe = false;
+    // The review before the push (job.review): how many times it sent the fix back, and the commit
+    // it approved ({ commit, tree }), which is the commit the run then writes, by its id.
+    let reviewBounces = 0;
+    let reviewed = null;
+    // The merge base is fetched into the checkout once, when it is not there already (a checkout
+    // of the head alone). With the read token in git's environment, never on its command line.
+    const haveCommit = (sha) => git(root, genv, ['cat-file', '-e', `${sha}^{commit}`], { allowFail: true }) !== null;
+    const fetchCommit = (sha) => {
+      if (haveCommit(sha)) return;
+      const auth = Buffer.from(`x-access-token:${ctx.readToken}`).toString('base64');
+      git(root, { ...genv, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${auth}` },
+        ['fetch', '-q', '--no-tags', '--depth=1', `https://github.com/${job.review.repo}.git`, sha]);
+      if (!haveCommit(sha)) throw new Error(`the merge base ${sha.slice(0, 7)} could not be fetched`);
+    };
+    // The commit this run would push: the tree on the start commit, as askalf, with the subject
+    // alone, at a time chosen here. The same inputs give the same id, so the commit reviewed is
+    // the commit pushed (the end of the run moves HEAD to it, below).
+    const reviewCommit = (tree, subject) => {
+      const when = new Date(ctx.now()).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      return git(root, { ...genv, GIT_AUTHOR_NAME: AUTHOR.name, GIT_AUTHOR_EMAIL: AUTHOR.email, GIT_COMMITTER_NAME: AUTHOR.name, GIT_COMMITTER_EMAIL: AUTHOR.email, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when },
+        ['-c', 'commit.gpgSign=false', 'commit-tree', tree, '-p', start, '-m', subject]);
+    };
+    // Redline's review of the commit, through FIX_REVIEW_VIA. { approved }, { asked: body } or { error }.
+    const reviewBeforePush = (commit) => {
+      const left = deadline - ctx.now();
+      if (left < LIMITS.reviewMinMs) return { error: `${Math.round(left / 60_000)} minutes of the run were left, too few for a review` };
+      const rv = job.review;
+      fetchCommit(rv.mergeBase);
+      const optsFile = join(gitHome, 'review-pack.json');
+      writeFileSync(optsFile, JSON.stringify({
+        base: rv.mergeBase, head: commit, headRef: String(rv.pr.head?.ref ?? ''), repo: rv.repo, pr: rv.pr.number,
+        title: String(rv.pr.title ?? ''), body: description ?? String(rv.pr.body ?? ''), earlier: [rv.answered],
+        prData: rv.pr, reviews: rv.reviews, trust: rv.trust,
+      }), { mode: 0o600 });
+      const packed = spawnSync(process.execPath, ['--input-type=module', '-e', PACK_CHILD, optsFile, fileURLToPath(new URL('./local.mjs', import.meta.url))],
+        { cwd: root, env: genv, maxBuffer: LIMITS.packBytes, timeout: 120_000 });
+      rmSync(optsFile, { force: true });
+      if (packed.status !== 0) return { error: `the change could not be packed: ${String(packed.stderr ?? packed.error?.message ?? '').trim().split('\n').pop()?.slice(0, 300)}` };
+      const timeout = Math.min(LIMITS.reviewMs, left - 60_000);
+      const r = spawnSync(rv.command[0], rv.command.slice(1), { input: packed.stdout, env: { PATH: genv.PATH ?? process.env.PATH ?? '' }, maxBuffer: LIMITS.reviewOutBytes, timeout });
+      if (r.error && r.error.code === 'ETIMEDOUT') return { error: `the review did not finish in ${Math.round(timeout / 60_000)} minutes` };
+      if (r.error) return { error: `the review command could not run (${r.error.code ?? r.error.message})` };
+      return reviewAnswer(r.status, r.stdout?.toString('utf8') ?? '', commit);
+    };
     // Edits the commit will not carry (staged().skipped: a protected file, .github/ where nothing
     // there is written, a .gitattributes, an install's own change, a file over the size limit) are
     // never in the gate's checkout, which holds the candidate tree alone. Once a gate has run they
@@ -2204,6 +2354,30 @@ export async function workCheckout(ctx, job) {
               + `${putBack.length ? `\n\nThese edits are not in the commit, so the gate ran without them, and they are now put back here as the start commit has them: ${putBack.join(', ')}.` : ''}\n\nFix it and run the tests again, then call finish_fix.` };
           }
         }
+      }
+      // The review before the push, once the tests pass (or there are none): the commit this run
+      // would push, as Redline would read it. A request for changes goes back to the model like a
+      // failing test, up to job.review.rounds times; past that, or with no review at all, nothing
+      // is pushed. A verify run (job.replay) and a dry run push nothing and are not reviewed.
+      if (job.review && !job.replay && !ctx.dryRun && staged().keep.length && (!tests || tests.exit === 0)) {
+        const { tree } = candidate();
+        const commit = reviewCommit(tree, checked.sub.subject);
+        let answer;
+        try { answer = reviewBeforePush(commit); } catch (e) { answer = { error: e.message }; }
+        if (answer.error) {
+          ctx.log?.(`  review before the push: none (${answer.error})`);
+          return { sub: { ...checked.sub, outcome: 'refused', reason: `Redline's review before the push could not be had, so nothing is pushed: ${answer.error}.` } };
+        }
+        if (answer.asked !== undefined) {
+          ctx.log?.(`  review before the push: changes asked at ${commit.slice(0, 7)} (${reviewBounces + 1} of ${job.review.rounds + 1})`);
+          if (reviewBounces < job.review.rounds) {
+            reviewBounces++;
+            return { error: reviewSendBack(answer.asked) };
+          }
+          return { sub: { ...checked.sub, outcome: 'refused', reason: `Redline's review before the push still asks for changes after ${job.review.rounds + 1} review${job.review.rounds ? 's' : ''}, so nothing is pushed. Its last review:\n\n${capOutput(answer.asked, 4_000)}` } };
+        }
+        ctx.log?.(`  review before the push: approved ${commit.slice(0, 7)}`);
+        reviewed = { commit, tree };
       }
       return { sub: checked.sub };
     };
@@ -2300,19 +2474,27 @@ export async function workCheckout(ctx, job) {
       return { record: job.record({ ...common, outcome: 'fixed', subject: sub.subject, description: described, notes: notes('fixed') }), description, replay };
     }
 
-    // One commit as askalf, hooks off, then the message is checked and the bundle written.
-    // An empty hooks directory where the run account cannot reach: its HOME is writable to it, and
-    // --no-verify does not skip post-commit.
-    const hooks = join(gitHome, 'no-hooks');
-    mkdirSync(hooks, { recursive: true });
-    git(root, genv, ['-c', `user.name=${AUTHOR.name}`, '-c', `user.email=${AUTHOR.email}`, '-c', `core.hooksPath=${hooks}`,
-      'commit', '--quiet', '--no-verify', '-m', sub.subject]);
+    if (reviewed) {
+      // The commit the review before the push approved, by its id: HEAD moves to it, and what is
+      // staged must be its tree, so what is pushed is what was reviewed.
+      if (tree !== reviewed.tree) throw new Error('the change is not the commit the review before the push approved');
+      git(root, genv, ['reset', '-q', '--soft', reviewed.commit]);
+    } else {
+      // One commit as askalf, hooks off, then the message is checked and the bundle written.
+      // An empty hooks directory where the run account cannot reach: its HOME is writable to it, and
+      // --no-verify does not skip post-commit.
+      const hooks = join(gitHome, 'no-hooks');
+      mkdirSync(hooks, { recursive: true });
+      git(root, genv, ['-c', `user.name=${AUTHOR.name}`, '-c', `user.email=${AUTHOR.email}`, '-c', `core.hooksPath=${hooks}`,
+        'commit', '--quiet', '--no-verify', '-m', sub.subject]);
+    }
     // The message is the subject alone, and the lane's own check on a commit's message
     // (job.refusedMessage) passes it.
     const message = (git(root, genv, ['log', '-1', '--format=%B']) ?? '').replace(/\n+$/, '');
     if (message !== sub.subject) throw new Error('the commit message is not the subject alone');
     if (job.refusedMessage(message)) throw new Error('the commit message carries an attribution');
     const newHead = git(root, genv, ['rev-parse', 'HEAD']);
+    if (reviewed && newHead !== reviewed.commit) throw new Error('HEAD is not the commit the review before the push approved');
     // The commit holds the kept paths and nothing protected, checked on the commit itself. Under
     // .github/ it holds only the PR's own files, and removes none: a fix answers a finding in a
     // workflow, it does not take the workflow away. Where nothing there is written, it holds none.
@@ -2429,6 +2611,12 @@ async function main() {
     fetch: host.fetchTo(['https://api.github.com']),
     ...host.ctx,
   };
+  // The review before the push, the fix lane's alone: the host command, and how often it may send
+  // a fix back. A FIX_REVIEW_VIA that is no absolute path ends the run before anything is read.
+  let via;
+  try { via = reviewVia(secrets.FIX_REVIEW_VIA); } catch (e) { console.error(`::error::${e.message}`); process.exit(2); }
+  ctx.reviewCommand = via ? [via] : null;
+  ctx.reviewRounds = secrets.FIX_REVIEW_ROUNDS;
   await runToExit(ctx, { name: 'fix', run: runFix, record: (fields) => fixRecord({ ...ctx, ...fields }), save: saveFix, exit: exitCode });
 }
 
