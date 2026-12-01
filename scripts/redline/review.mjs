@@ -830,7 +830,9 @@ export const localReadFile = (dir, headSha) => join(dir, `${headSha}.json`);
 
 /**
  * The record local.mjs writes when its review of `headSha` approves: the commit, the repository
- * the review read it as (owner/name) and the model it was read on.
+ * the review read it as (owner/name) and the model it was read on. It does not bind the commit's
+ * tree to its sha: the pack says which commit it is, and the review reads the tree the pack
+ * carries.
  */
 export const localReadRecord = (headSha, at, repo, model) => ({ version: 2, head_sha: headSha, repo, model, verdict: 'APPROVE', at });
 
@@ -838,7 +840,7 @@ export const localReadRecord = (headSha, at, repo, model) => ({ version: 2, head
  * Whether an approving local review of this commit is on record in `dir`: a regular file named
  * for the full sha, at most LOCAL_READ_MAX_BYTES, holding localReadRecord's JSON for this sha, of
  * `bind.repo` (the pull request's own repository, compared without case, as GitHub names one) and
- * read on one of `bind.models` (the host's current pins). A record of another repository, read on
+ * read on one of `bind.models` (the host's routine and deep pins now). A record of another repository, read on
  * a model this host does not pin, or of the version before (which names neither) is not taken. A
  * file that is there and is not that is no record, and `log` says which it was without its
  * content; no file at all is no record and says nothing.
@@ -2162,7 +2164,7 @@ export async function runReview(ctx) {
   // reads the head whatever is on record, as it does past the cap, and does not open the record:
   // the override does not wait on the store it overrides.
   const held = !ctx.reread && holdApplies(ctx.localReads, pr, rounds, fullCap)
-    && !approvedLocally(ctx.localReads, headSha, ctx.log, ctx.localReadsIo, { repo, models: [ctx.model, ctx.deepModel, ctx.pinModel, ctx.fallbackModel] });
+    && !approvedLocally(ctx.localReads, headSha, ctx.log, ctx.localReadsIo, { repo, models: [ctx.model, ctx.deepModel] });
   const cap = held ? HOLD_AFTER_ROUNDS : fullCap;
   if (cap > 0 && !ctx.reread && rounds >= cap) {
     const last = lastRequest(reviews, headSha);

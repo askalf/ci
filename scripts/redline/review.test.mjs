@@ -2417,6 +2417,14 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       check('a record read on the host\'s deep pin lifts the hold, as one read on the routine pin does', r.outcome === 'posted' && calls.model.length === 1);
       clear(HEAD);
     }
+    for (const [pin, over] of [['fallback', { fallbackModel: 'fb' }], ['pin-only', { pinModel: 'fb' }]]) {
+      // The routine and deep pins alone: a record read on the fallback or the pin-only model holds the head.
+      record(HEAD, localReadRecord(HEAD, '2026-11-30T00:00:00.000Z', 'askalf/r', 'fb'));
+      const { ctx, calls } = two();
+      const r = await runReview({ ...ctx, ...over, localReads: reads });
+      check(`a record read on the host's ${pin} model does not lift the hold`, r.outcome === 'capped' && r.held === true && calls.model.length === 0);
+      clear(HEAD);
+    }
     {
       record(HEAD);
       const { ctx, calls } = two();

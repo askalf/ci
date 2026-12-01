@@ -819,6 +819,14 @@ console.log('\n  an approval goes on record where the host keeps them');
   check('...and naming the pack\'s own, matched without case, the review runs and its record names the repository and the model',
     same.status === 0 && rec?.version === 2 && rec.head_sha === head && rec.repo === 'askalf/r' && rec.model === 'routine' && approvedLocally(reads, head, null, READS_IO, EXPECT) === true);
   rmSync(localReadFile(reads, head), { force: true });
+  // A pack that names no repository, with the host held to one: refused, and nothing on record.
+  const packed = readFileSync(join(dir, 'change.json'), 'utf8');
+  const { repo: _gone, ...noRepo } = JSON.parse(packed);
+  writeFileSync(join(dir, 'change.json'), JSON.stringify(noRepo));
+  const unnamed = await review(`${host}REDLINE_LOCAL_READS=${reads}\n`, 'APPROVE', { REDLINE_LOCAL_REPO: 'askalf/r' });
+  writeFileSync(join(dir, 'change.json'), packed);
+  check('...and a pack that names no repository is refused too: exit 2, no review, nothing on record',
+    unnamed.status === 2 && !unnamed.out.includes('(nothing posted)') && readdirSync(reads).length === 0 && unnamed.err.includes('change.json has no repo'));
   const malformed = await review(`${host}REDLINE_LOCAL_READS=${reads}\n`, 'APPROVE', { REDLINE_LOCAL_REPO: 'not a repository' });
   check('...and a REDLINE_LOCAL_REPO that is no owner/name ends the review before anything is read',
     malformed.status === 2 && malformed.err.includes('redline local: REDLINE_LOCAL_REPO is not an owner/name') && readdirSync(reads).length === 0);

@@ -114,13 +114,20 @@ After two request-changes rounds, a head of a pull request whose author GitHub c
 member or a collaborator is read only when an approving local review of that very commit is on
 record in the directory (`local.mjs`, below, writes the record when its review on the host
 approves). A record names the commit, the repository the review read it as and the model it was
-read on; one is taken only for the pull request's own repository (compared without case) and a
-model the host pins now (its routine, deep, pin-only or fallback model). A record of another
-repository, of a model the host no longer pins, or of the version before, which named neither,
-holds the head as no record does, and the run's log says why. Where the review runs for someone
-else (a review door on the runner host), the host sets `REDLINE_LOCAL_REPO` to the one repository it may
-review for, and `local.mjs review` refuses a pack that names any other, exit 2, before a model is
-called. A head with no record gets the cap's notice at two rounds, under the same rule
+read on; one is taken only for the pull request's own repository, its base (compared without case),
+and the host's routine or deep model now. A record of another repository, of any other model (the
+fallback and the pin-only one among them, or a model the host no longer pins), or of the version
+before, which named neither, holds the head as no record does, and the run's log says why. Where
+the review runs for someone else (a review door on the runner host), the host sets
+`REDLINE_LOCAL_REPO` to the one repository it may review for, and `local.mjs review` refuses a pack
+that names any other, or none, exit 2, before a model is called and with nothing on record.
+
+What a record binds and what it does not. It binds a sha to a repository and a model; it does not
+bind the sha to the tree the review read: the pack says which commit it is, and the review reads
+the tree the pack carries. A review run by hand on the host (`local.mjs`'s `read` over ssh, with
+`REDLINE_LOCAL_REPO` unset) is the host's own and trusted as such: its record names whatever
+repository its pack names. Either way a record buys only a read of that head past the hold, under
+the full round cap, never an approval. A head with no record gets the cap's notice at two rounds, under the same rule
 `round-cap` and with no model call; the notice says that the cap is two for a head with no record
 and what it is for a head that has one. For a head that has a record the round cap stands as
 before, and at the cap the cap's own notice is given whether or not there is a record.
