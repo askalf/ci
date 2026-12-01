@@ -2372,8 +2372,10 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const withIo = (w) => ({ ctx: { ...w.ctx, localReadsIo: io }, calls: w.calls });
     const two = (over = {}) => withIo(world({ runs: [run(2), run(1)], artifacts: artsOf([1, 2]), zips: zipsOf([1, 2]), turns: [submit(APPROVE)], association: 'OWNER', ...over }));
     const three = (over = {}) => withIo(world({ runs: [run(3), run(2), run(1)], artifacts: artsOf([1, 2, 3]), zips: zipsOf([1, 2, 3]), turns: [submit(APPROVE)], association: 'OWNER', ...over }));
-    const record = (head, rec = localReadRecord(head, '2026-11-30T00:00:00.000Z')) => writeFileSync(localReadFile(reads, head), `${JSON.stringify(rec)}\n`);
+    const record = (head, rec = localReadRecord(head, '2026-11-30T00:00:00.000Z', 'askalf/r', 'm')) => writeFileSync(localReadFile(reads, head), `${JSON.stringify(rec)}\n`);
     const clear = (head) => rmSync(localReadFile(reads, head), { force: true, recursive: true });
+    // The test's repository and pins, as the review in CI passes its own.
+    const BIND = { repo: 'askalf/r', models: ['m', 'deep'] };
     check('the hold comes after two rounds, and its setting is REDLINE_LOCAL_READS', HOLD_AFTER_ROUNDS === 2 && LOCAL_READS_KEY === 'REDLINE_LOCAL_READS');
     {
       const { ctx, calls } = two();
@@ -2393,6 +2395,35 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
         && /(?:^|\n)rule:round-cap[ \t]*(?:\r?\n|$)/.test(body));
       check('...and the run\'s last line names the hold where it names the round cap for a capped head', stoppedAt(r) === 'the hold for a local review' && stoppedAt({ outcome: 'capped' }) === 'the round cap' && stoppedAt({ held: 'yes' }) === 'the round cap' && stoppedAt(undefined) === 'the round cap');
       check('...and the log says it was the hold, the head and the directory', logs.some((l) => l === `local review hold: 2 request-changes rounds on #7 and no approving local review of ${HEAD.slice(0, 7)} on record in ${reads}; it is not read`));
+    }
+    for (const [name, rec, why] of [
+      ['of another repository', localReadRecord(HEAD, '2026-11-30T00:00:00.000Z', 'askalf/other', 'm'), 'is not of askalf/r'],
+      ['read on a model the host does not pin', localReadRecord(HEAD, '2026-11-30T00:00:00.000Z', 'askalf/r', 'other-model'), 'was read on a model this host does not pin'],
+      ['of the version before', { version: 1, head_sha: HEAD, verdict: 'APPROVE', at: '2026-11-30T00:00:00.000Z' }, 'is not an approval of this commit'],
+    ]) {
+      record(HEAD, rec);
+      const { ctx, calls } = two();
+      const logs = [];
+      const r = await runReview({ ...ctx, localReads: reads, log: (l) => logs.push(l) });
+      check(`a record ${name} does not lift the hold: the head is held, with no model call, and the log says why the record was not taken`,
+        r.outcome === 'capped' && r.held === true && calls.model.length === 0 && logs.some((l) => l === `the local review record ${localReadFile(reads, HEAD)} ${why}: it is not taken`));
+      clear(HEAD);
+    }
+    {
+      // The gate passes its own repository and every model its host pins: a record read on the deep pin lifts the hold.
+      record(HEAD, localReadRecord(HEAD, '2026-11-30T00:00:00.000Z', 'askalf/r', 'deep-pin'));
+      const { ctx, calls } = two();
+      const r = await runReview({ ...ctx, deepModel: 'deep-pin', localReads: reads });
+      check('a record read on the host\'s deep pin lifts the hold, as one read on the routine pin does', r.outcome === 'posted' && calls.model.length === 1);
+      clear(HEAD);
+    }
+    for (const [pin, over] of [['fallback', { fallbackModel: 'fb' }], ['pin-only', { pinModel: 'fb' }]]) {
+      // The routine and deep pins alone: a record read on the fallback or the pin-only model holds the head.
+      record(HEAD, localReadRecord(HEAD, '2026-11-30T00:00:00.000Z', 'askalf/r', 'fb'));
+      const { ctx, calls } = two();
+      const r = await runReview({ ...ctx, ...over, localReads: reads });
+      check(`a record read on the host's ${pin} model does not lift the hold`, r.outcome === 'capped' && r.held === true && calls.model.length === 0);
+      clear(HEAD);
     }
     {
       record(HEAD);
@@ -2505,7 +2536,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     {
       // approvedLocally, a file at a time. A log line says which file was not taken, never its content.
       const logs = [];
-      const at = (head = HEAD) => approvedLocally(reads, head, (l) => logs.push(l), io);
+      const at = (head = HEAD) => approvedLocally(reads, head, (l) => logs.push(l), io, BIND);
       check('no file is no record, and nothing is logged', at() === false && logs.length === 0);
       record(HEAD);
       check('the record local.mjs writes is one', at() === true && logs.length === 0);
@@ -2521,16 +2552,27 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
         writeFileSync(localReadFile(reads, HEAD), typeof rec === 'string' ? rec : JSON.stringify(rec));
         check(`${name} is no record, and the log says so without its content`, at() === false && logs.length === 1 && logs[0] === `the local review record ${localReadFile(reads, HEAD)} ${why}: it is not taken`);
       };
-      notOne('a request for changes', { ...localReadRecord(HEAD, 'x'), verdict: 'REQUEST_CHANGES' }, 'is not an approval of this commit');
-      notOne('an approval of another commit under this name', localReadRecord(sha(6), 'x'), 'is not an approval of this commit');
-      notOne('another version', { ...localReadRecord(HEAD, 'x'), version: 2 }, 'is not an approval of this commit');
-      notOne('a version written as text', { ...localReadRecord(HEAD, 'x'), version: '1' }, 'is not an approval of this commit');
+      notOne('a request for changes', { ...localReadRecord(HEAD, 'x', 'askalf/r', 'm'), verdict: 'REQUEST_CHANGES' }, 'is not an approval of this commit');
+      notOne('an approval of another commit under this name', localReadRecord(sha(6), 'x', 'askalf/r', 'm'), 'is not an approval of this commit');
+      notOne('the version before, which names no repository or model', { version: 1, head_sha: HEAD, verdict: 'APPROVE', at: 'x' }, 'is not an approval of this commit');
+      notOne('a version written as text', { ...localReadRecord(HEAD, 'x', 'askalf/r', 'm'), version: '2' }, 'is not an approval of this commit');
+      notOne('a record of another repository', localReadRecord(HEAD, 'x', 'askalf/other', 'm'), 'is not of askalf/r');
+      notOne('a record with no repository', { ...localReadRecord(HEAD, 'x', 'askalf/r', 'm'), repo: undefined }, 'is not of askalf/r');
+      notOne('a record read on a model this host does not pin', localReadRecord(HEAD, 'x', 'askalf/r', 'other-model'), 'was read on a model this host does not pin');
+      notOne('a record with no model', { ...localReadRecord(HEAD, 'x', 'askalf/r', 'm'), model: '' }, 'was read on a model this host does not pin');
+      logs.length = 0;
+      writeFileSync(localReadFile(reads, HEAD), JSON.stringify(localReadRecord(HEAD, 'x', 'AskAlf/R', 'deep')));
+      check('the repository is matched without case, and any model the host pins is one', at() === true && logs.length === 0);
+      logs.length = 0;
+      check('...and with no repository to match or no pins, no record is taken',
+        approvedLocally(reads, HEAD, (l) => logs.push(l), io, { models: ['m', 'deep'] }) === false && approvedLocally(reads, HEAD, null, io, { repo: 'askalf/r', models: [] }) === false
+          && approvedLocally(reads, HEAD, null, io) === false && logs[0] === `the local review record ${localReadFile(reads, HEAD)} is not of this repository: it is not taken`);
       notOne('null', 'null', 'is not an approval of this commit');
-      notOne('a list', [localReadRecord(HEAD, 'x')], 'is not an approval of this commit');
+      notOne('a list', [localReadRecord(HEAD, 'x', 'askalf/r', 'm')], 'is not an approval of this commit');
       notOne('text that is not JSON', 'APPROVE secret-looking-text', 'is not JSON');
       notOne('an empty file', '', 'is not JSON');
-      notOne('a file past the size a record may be', `${JSON.stringify(localReadRecord(HEAD, 'x'))}${' '.repeat(LOCAL_READ_MAX_BYTES)}`, `is ${JSON.stringify(localReadRecord(HEAD, 'x')).length + LOCAL_READ_MAX_BYTES} bytes, past the ${LOCAL_READ_MAX_BYTES} a record may be`);
-      const exact = JSON.stringify(localReadRecord(HEAD, 'x'));
+      notOne('a file past the size a record may be', `${JSON.stringify(localReadRecord(HEAD, 'x', 'askalf/r', 'm'))}${' '.repeat(LOCAL_READ_MAX_BYTES)}`, `is ${JSON.stringify(localReadRecord(HEAD, 'x', 'askalf/r', 'm')).length + LOCAL_READ_MAX_BYTES} bytes, past the ${LOCAL_READ_MAX_BYTES} a record may be`);
+      const exact = JSON.stringify(localReadRecord(HEAD, 'x', 'askalf/r', 'm'));
       writeFileSync(localReadFile(reads, HEAD), exact + ' '.repeat(LOCAL_READ_MAX_BYTES - exact.length));
       logs.length = 0;
       check('a record of exactly the size a record may be is one', LOCAL_READ_MAX_BYTES === 4096 && at() === true && logs.length === 0);
@@ -2542,7 +2584,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       // A link to a real record of this very commit is refused at open, where this account may
       // make a link and the system has the flag.
       if (fsConstants.O_NOFOLLOW !== undefined) {
-        record(sha(6), localReadRecord(HEAD, 'x'));
+        record(sha(6), localReadRecord(HEAD, 'x', 'askalf/r', 'm'));
         let linked = true;
         try { symlinkSync(localReadFile(reads, sha(6)), localReadFile(reads, HEAD)); } catch { linked = false; }
         if (linked) {
@@ -2554,7 +2596,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       record(HEAD);
       let flags = null;
       check('the record is opened for reading only, with a link refused and without blocking',
-        approvedLocally(reads, HEAD, null, { ...io, open: (f, fl) => { flags = fl; return openSync(f, fl); } }) === true
+        approvedLocally(reads, HEAD, null, { ...io, open: (f, fl) => { flags = fl; return openSync(f, fl); } }, BIND) === true
         && flags === (fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)));
       const refusing = (code) => () => { const e = new Error('no'); e.code = code; throw e; };
       logs.length = 0;
@@ -2680,7 +2722,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       localReadsDir(undefined) === '' && localReadsDir('') === '' && localReadsDir('  ') === '' && localReadsDir(' /var/lib/reads ') === '/var/lib/reads'
       && (() => { try { localReadsDir('reads'); return false; } catch (e) { return e.message === 'REDLINE_LOCAL_READS must be an absolute path'; } })());
     check('localReadFile and localReadRecord: one file a commit, named for it', localReadFile('/d', HEAD).replace(/\\/g, '/') === `/d/${HEAD}.json`
-      && JSON.stringify(localReadRecord(HEAD, 't')) === JSON.stringify({ version: 1, head_sha: HEAD, verdict: 'APPROVE', at: 't' }));
+      && JSON.stringify(localReadRecord(HEAD, 't', 'askalf/r', 'm')) === JSON.stringify({ version: 2, head_sha: HEAD, repo: 'askalf/r', model: 'm', verdict: 'APPROVE', at: 't' }));
     const own = { author_association: 'OWNER' };
     check('holdApplies: a directory, a first-party author, two rounds or more, and under the round cap (or no cap)',
       holdApplies('/d', own, 2, 4) && holdApplies('/d', own, 3, 4) && holdApplies('/d', own, 9, 0) && !holdApplies('', own, 2, 4) && !holdApplies(undefined, own, 2, 4)
