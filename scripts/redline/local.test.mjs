@@ -438,7 +438,7 @@ const unpacked = mkdtempSync(join(tmpdir(), 'redline-local-in-'));
   g3('checkout', '-q', '-b', 'drop'); g3('rm', '-q', 'only.txt'); g3('commit', '-q', '-m', 'chore: drop the last file');
   const x = spawnSync('tar', ['-x', '-f', '-'], { cwd: out3, input: packChange(r3, buildChange(r3, { base: 'main', repo: 'askalf/empty' })) });
   check('a head with no files still unpacks a tree/', x.status === 0 && existsSync(join(out3, 'tree')) && readdirSync(join(out3, 'tree')).length === 0);
-  const submit = [{ type: 'tool_use', id: 's1', name: 'redline_submit', input: { verdict: 'APPROVE', summary: 'Removes the last file.', findings: [] } }];
+  const submit = [{ type: 'tool_use', id: 's1', name: 'redline_submit', input: { verdict: 'APPROVE', summary: 'Removes the last file; nothing else in the change reads it.', findings: [] } }];
   const fetch = async () => ({ ok: true, status: 200, headers: new Headers(), json: async () => ({ content: submit }), text: async () => '' });
   let t = 0;
   const ctx = { darioUrl: 'http://dario/', darioKey: 'k', model: 'routine', deepModel: 'deep', pinModel: '', fallbackModel: '', system: 'sys', context: '',
@@ -604,7 +604,7 @@ console.log('\n  earlier verdicts read on a host with another reviewer login');
   const child = `
     import { reviewLocal } from ${JSON.stringify(new URL('./local.mjs', import.meta.url).href)};
     const sent = [];
-    const submit = [{ type: 'tool_use', id: 's1', name: 'redline_submit', input: { verdict: 'APPROVE', summary: 'Fine.', findings: [] } }];
+    const submit = [{ type: 'tool_use', id: 's1', name: 'redline_submit', input: { verdict: 'APPROVE', summary: 'Fine: the change reads the token once and keeps it out of logs.', findings: [] } }];
     const fetch = async (url, init = {}) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200, headers: new Headers(), json: async () => ({ content: submit }), text: async () => '' }; };
     let t = 0;
     const ctx = { darioUrl: 'http://dario/', darioKey: 'k', model: 'routine', deepModel: 'deep', pinModel: '', fallbackModel: '', system: 'sys', context: '',
@@ -756,7 +756,7 @@ console.log('\n  an approval goes on record where the host keeps them');
     req.resume();
     req.on('end', () => {
       res.setHeader('content-type', 'application/json');
-      const input = answer === 'APPROVE' ? { verdict: 'APPROVE', summary: 'Fine.', findings: [] }
+      const input = answer === 'APPROVE' ? { verdict: 'APPROVE', summary: 'Fine: the change reads the token once and keeps it out of logs.', findings: [] }
         : { verdict: 'REQUEST_CHANGES', summary: 'One issue.', findings: [{ severity: 'blocking', file: 'src/keep.js', line: 2, quote: '+const b = process.env.TOKEN;', problem: 'Keeps the token in a module constant.' }] };
       res.end(JSON.stringify({ content: [{ type: 'tool_use', id: 's1', name: 'redline_submit', input }] }));
     });

@@ -89,7 +89,7 @@
           },
           "summary": {
             "type": "string",
-            "description": "One short paragraph: the verdict in a sentence and what you checked."
+            "description": "One short paragraph of plain text: the verdict in a sentence and what you checked (an approval: what the change does and why it holds, at least 8 words)."
           },
           "rule": {
             "type": "string",

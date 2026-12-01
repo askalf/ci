@@ -13,6 +13,11 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- An approval from Redline says what it checked: a submission that approves with a summary under 8
+  words goes back to the reviewer as an error, as does a summary, a finding's problem or `unread`
+  that carries the markup of a tool call (`<parameter ...>`, `<invoke ...>`). A forced last turn of
+  a review had approved with the summary "placeholder", and another review's summary ended in the
+  call's own markup.
 - A request for changes from Redline names what blocks: a blocking finding, or, in the new
   `unread` field of its submission, what part of the change it could not read well enough to
   approve (the body says it under "Could not read well enough to approve"). A submission that asks

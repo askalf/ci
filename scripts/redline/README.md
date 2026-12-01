@@ -103,6 +103,12 @@ changes with neither goes back to the reviewer as an error, to name what blocks 
 request for changes is a round, which the round cap and the hold count, and one that names nothing
 would spend a round on nothing.
 
+An approval says what it checked. Its summary has at least 8 words, what the change does and why
+it holds; a shorter one goes back to the reviewer as an error. Review text is plain prose: markup of
+a tool call itself (`<parameter ...>`, `<invoke ...>`, `function_calls`) in a summary, a finding's
+problem or `unread` goes back too, while a suggestion, which is code, may hold any markup, and HTML a
+change uses (`<details>`, `<summary>`) is not that markup.
+
 Where the host sets `REDLINE_LOCAL_READS` to a directory, there is also a hold for a local review.
 After two request-changes rounds, a head of a pull request whose author GitHub calls the owner, a
 member or a collaborator is read only when an approving local review of that very commit is on
