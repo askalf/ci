@@ -290,6 +290,7 @@ console.log('\n  submission, verdict and body');
   check('an approval says what it checked: a placeholder, or fewer than 8 words, goes back',
     checkSubmission({ verdict: 'APPROVE', summary: 'placeholder', findings: [] }).error === APPROVAL_SUMMARY
       && checkSubmission({ verdict: 'APPROVE', summary: 'One two three four five six seven.', findings: [] }).error === APPROVAL_SUMMARY
+      && checkSubmission({ verdict: 'APPROVE', summary: '  One two three four five six seven.  ', findings: [] }).error === APPROVAL_SUMMARY
       && checkSubmission({ verdict: 'APPROVE', summary: '  One two three four five six seven eight.  ', findings: [] }).review?.verdict === 'APPROVE'
       && APPROVAL_MIN_WORDS === 8 && /at least 8 words/.test(APPROVAL_SUMMARY) && /call redline_submit again/.test(APPROVAL_SUMMARY));
   check('a request for changes with a blocking finding needs no long summary, and an eased one keeps the summary it was written with',
