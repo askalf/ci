@@ -587,6 +587,22 @@ export const NAMES_NOTHING = 'You asked for changes and named no blocking findin
   + 'an approval, say exactly what in unread. A review that finds nothing open approves, with anything else as minor findings. '
   + 'Call redline_submit again.';
 
+/** The fewest words an approval's summary may have: what the change does and why it holds, in a sentence or two. */
+export const APPROVAL_MIN_WORDS = 8;
+/**
+ * The answer to an approval whose summary is shorter than that. An approval lets a pull request
+ * merge, so it says what it checked; a forced last turn once approved with the summary
+ * "placeholder".
+ */
+export const APPROVAL_SUMMARY = `An approval says what the change does and why it holds, in a sentence or two (at least ${APPROVAL_MIN_WORDS} words); `
+  + 'a placeholder or a word is no summary. Write it and call redline_submit again.';
+/**
+ * Markup of a tool call itself (`<parameter name=...>`, `<invoke ...>`, function_calls, with or
+ * without a namespace). Review text that carries it is the call's own syntax leaking into a field,
+ * not prose. HTML a change uses (`<details>`, `<summary>`) is not this.
+ */
+export const TOOL_MARKUP = /<\/?(?:[a-z][\w-]*:)?(?:parameter|invoke|function_calls)\b/i;
+
 /**
  * Validate redline_submit input; returns { review, descriptionOnly } or { error }. descriptionOnly
  * is true when the review asked for changes, every finding it asked with was eased, and at least
@@ -614,6 +630,12 @@ export function checkSubmission(input) {
       return { error: `${where} says "${hit}". The review is public and describes only the change: quote the text or code, say what is wrong with it (the claim the code does not support, the filler sentence, the narrated history), and never mention attribution, generation, the reviewer, its rules or lanes. Rewrite and call redline_submit again.` };
     }
   }
+  // A suggestion is code and may hold any markup; the rest is plain prose.
+  for (const [where, text] of prose.filter(([w]) => !w.endsWith(' suggestion'))) {
+    const hit = TOOL_MARKUP.exec(String(text));
+    if (hit) return { error: `${where} carries markup from a tool call (${hit[0]}). Write it as plain text, each finding in its own entry of findings, and call redline_submit again.` };
+  }
+  if (input.verdict === 'APPROVE' && input.summary.trim().split(/\s+/).length < APPROVAL_MIN_WORDS) return { error: APPROVAL_SUMMARY };
   // A request for changes names what blocks: a blocking finding, or, for a change it could not read
   // well enough to approve, what it could not read (unread). One that names neither goes back.
   const blocked = findings.some((f) => f.severity === 'blocking');
@@ -1175,7 +1197,7 @@ export const TOOLS = [
   { name: 'redline_submit', description: 'Submit the review. Call exactly once, last.',
     input_schema: { type: 'object', required: ['verdict', 'summary', 'findings'], properties: {
       verdict: { type: 'string', enum: ['APPROVE', 'REQUEST_CHANGES'] },
-      summary: { type: 'string', description: 'One short paragraph: the verdict in a sentence and what you checked.' },
+      summary: { type: 'string', description: 'One short paragraph of plain text: the verdict in a sentence and what you checked (an approval: what the change does and why it holds, at least 8 words).' },
       rule: { type: 'string', description: 'For REQUEST_CHANGES: the most severe blocking finding\'s rule slug, or none.' },
       unread: { type: 'string', description: 'Only for REQUEST_CHANGES with no blocking finding: exactly what you could not read well enough to stand behind an approval, and why. A request for changes names a blocking finding or this.' },
       findings: { type: 'array', items: { type: 'object', required: ['severity', 'file', 'quote', 'problem'], properties: {

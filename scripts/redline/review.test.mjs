@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   parseEnvFile, readPrompt, safePath, buildDiff, planDiff, unshownFiles, checkoutCorpus, quoteIsGrounded, corpusOf, checkSubmission, finalVerdict, NAMES_NOTHING,
+  APPROVAL_SUMMARY, APPROVAL_MIN_WORDS, TOOL_MARKUP,
   renderBody, verdictAtHead, isDeterministicApproval, runTool, runReview, buildBrief, repositoryLine, contextSection, changedFilesSection, earlierReviewsSection, REVIEWER_LOGIN, LIMITS, metaPhrase,
   verdictRecord, verdictProblem, saveVerdict, VERDICT_VERSION,
   DESCRIPTION_ONLY_NOTE, lastJudged, reviewRunsOf, verdictAsReview, mergeVerdicts, roundsAsked, isCapNotice, capNoticeRounds, capNoticeQuote, lastRequest, renderCapBody, roundCapOf, DEFAULT_ROUND_CAP, ROUND_CAP_RULE, VERDICT_ARTIFACT, stripComments, DISPATCH_ACTOR, deltaSince, COMPARE_FILES_MAX,
@@ -30,6 +31,8 @@ function check(name, cond) {
 async function throws(fn) { try { await fn(); return null; } catch (e) { return e; } }
 
 const HEAD = '47536435fb5c9540d8cb36fd26d81e101955b364';
+/** An approval's summary as one is written: what the change does and why it holds. */
+const CHECKED = 'The change reads the token once and keeps it out of the logs.';
 const BASE = '1111111111111111111111111111111111111111';
 const OTHER = '34b7875f46525f7899a4e6601fbca4be75443903';
 
@@ -238,9 +241,9 @@ console.log('\n  submission, verdict and body');
   check('a finding needs a quote', /quote/.test(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ severity: 'blocking', file: 'a', problem: 'p' }] }).error));
   check('an odd rule slug becomes none', checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ severity: 'blocking', file: 'a', quote: 'q', problem: 'p' }], rule: 'Bad Rule!' }).review.rule === 'none');
   const blocking = { severity: 'blocking', file: 'src/b.js', line: 1, quote: 'export const token = process.env.X;', problem: 'Leaks X.', suggestion: 'const x = `a`;' };
-  const approveButBlocking = checkSubmission({ verdict: 'APPROVE', summary: 'Looks fine.', findings: [blocking], rule: 'secret-exposure' }).review;
+  const approveButBlocking = checkSubmission({ verdict: 'APPROVE', summary: 'Looks fine: the export reads the token from the environment once.', findings: [blocking], rule: 'secret-exposure' }).review;
   check('a blocking finding forces REQUEST_CHANGES', finalVerdict(approveButBlocking) === 'REQUEST_CHANGES');
-  check('minor findings do not', finalVerdict(checkSubmission({ verdict: 'APPROVE', summary: 's', findings: [{ ...blocking, severity: 'minor' }] }).review) === 'APPROVE');
+  check('minor findings do not', finalVerdict(checkSubmission({ verdict: 'APPROVE', summary: CHECKED, findings: [{ ...blocking, severity: 'minor' }] }).review) === 'APPROVE');
   const wording = { ...blocking, rule: 'reads-as-generated', problem: 'The comment narrates the patch.' };
   const onlyWording = checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [wording], rule: 'reads-as-generated' }).review;
   check('a wording finding marked blocking is reported as minor, and a review held only by it approves',
@@ -259,7 +262,7 @@ console.log('\n  submission, verdict and body');
     && checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [wording], rule: 'reads-as-generated' }).descriptionOnly === false
     // A finding that still blocks keeps the request for changes: nothing was lost.
     && checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [onBody, blocking] }).descriptionOnly === false
-    && checkSubmission({ verdict: 'APPROVE', summary: 's', findings: [{ ...onBody, severity: 'minor' }] }).descriptionOnly === false
+    && checkSubmission({ verdict: 'APPROVE', summary: CHECKED, findings: [{ ...onBody, severity: 'minor' }] }).descriptionOnly === false
     // A request for changes that names no blocking finding at all, only what it could not read, still asks, and is not this case.
     && checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...onBody, severity: 'minor' }], unread: 'src/a.js: the diff stops at line 400.' }).descriptionOnly === false);
   check('attribution or a secret in the description still blocks',
@@ -280,9 +283,28 @@ console.log('\n  submission, verdict and body');
     checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [], unread: 3 }).error === 'unread must be a string'
       && /^unread says "/.test(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [], unread: 'The README reads as generated.' }).error ?? ''));
   check('an approval and a request with a blocking finding need no unread, and carry none',
-    checkSubmission({ verdict: 'APPROVE', summary: 's', findings: [] }).review.verdict === 'APPROVE' && !('unread' in checkSubmission({ verdict: 'APPROVE', summary: 's', findings: [] }).review)
+    checkSubmission({ verdict: 'APPROVE', summary: CHECKED, findings: [] }).review.verdict === 'APPROVE' && !('unread' in checkSubmission({ verdict: 'APPROVE', summary: CHECKED, findings: [] }).review)
       && checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [blocking] }).review.verdict === 'REQUEST_CHANGES');
   check('an approval says nothing of unread in its body', !renderBody({ ...unreadable.review, verdict: 'APPROVE' }, 'APPROVE', HEAD).includes('Could not read well enough to approve'));
+  // A forced last turn approved with the summary "placeholder"; another read's summary ended in the tool call's own markup.
+  check('an approval says what it checked: a placeholder, or fewer than 8 words, goes back',
+    checkSubmission({ verdict: 'APPROVE', summary: 'placeholder', findings: [] }).error === APPROVAL_SUMMARY
+      && checkSubmission({ verdict: 'APPROVE', summary: 'One two three four five six seven.', findings: [] }).error === APPROVAL_SUMMARY
+      && checkSubmission({ verdict: 'APPROVE', summary: '  One two three four five six seven eight.  ', findings: [] }).review?.verdict === 'APPROVE'
+      && APPROVAL_MIN_WORDS === 8 && /at least 8 words/.test(APPROVAL_SUMMARY) && /call redline_submit again/.test(APPROVAL_SUMMARY));
+  check('a request for changes with a blocking finding needs no long summary, and an eased one keeps the summary it was written with',
+    checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 'One issue.', findings: [blocking] }).review?.verdict === 'REQUEST_CHANGES'
+      && checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [wording], rule: 'reads-as-generated' }).review?.verdict === 'APPROVE');
+  check('markup from a tool call is no summary, whatever the verdict',
+    /^summary carries markup from a tool call \(<parameter\)/.test(checkSubmission({ verdict: 'APPROVE', summary: `${CHECKED}</summary>\n<parameter name="findings">[]`, findings: [] }).error ?? '')
+      && /^summary carries markup from a tool call \(<invoke\)/.test(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 'One issue. <invoke name="redline_submit">', findings: [blocking] }).error ?? '')
+      && /^summary carries markup/.test(checkSubmission({ verdict: 'APPROVE', summary: `${CHECKED} </function_calls>`, findings: [] }).error ?? ''));
+  check('...nor in a finding\'s problem or unread, while a suggestion, which is code, may hold any',
+    /^finding 1 problem carries markup/.test(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...blocking, problem: 'Leaks X.</parameter>' }] }).error ?? '')
+      && /^unread carries markup/.test(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [], unread: 'src/a.js <parameter name="x">' }).error ?? '')
+      && checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...blocking, suggestion: '<parameter name="timeout">30</parameter>' }] }).review?.verdict === 'REQUEST_CHANGES');
+  check('HTML a change uses is not tool markup', !TOOL_MARKUP.test('The README\'s <details><summary>Logs</summary> block is never closed.')
+    && checkSubmission({ verdict: 'APPROVE', summary: 'The README now closes its <details> block after the <summary> line.', findings: [] }).review?.verdict === 'APPROVE');
   check('attribution still blocks',
     finalVerdict(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...blocking, rule: 'ai-attribution' }] }).review) === 'REQUEST_CHANGES');
   const body = renderBody(approveButBlocking, 'REQUEST_CHANGES', HEAD, ['a note']);
@@ -294,7 +316,7 @@ console.log('\n  submission, verdict and body');
   const fencedBody = renderBody(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [fenced] }).review, 'REQUEST_CHANGES', HEAD);
   check('a suggestion containing a 3-backtick fence gets a 4-backtick fence', fencedBody.includes('````\nRun:\n```\nnpm test\n```\n````'));
   check('a suggestion with no backticks keeps a 3-backtick fence', renderBody(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...blocking, suggestion: 'const x = 1;' }] }).review, 'REQUEST_CHANGES', HEAD).includes('```\nconst x = 1;\n```\n'));
-  check('an approval carries no rule line', !renderBody(checkSubmission({ verdict: 'APPROVE', summary: 's', findings: [] }).review, 'APPROVE', HEAD).includes('rule:'));
+  check('an approval carries no rule line', !renderBody(checkSubmission({ verdict: 'APPROVE', summary: CHECKED, findings: [] }).review, 'APPROVE', HEAD).includes('rule:'));
   check('the fixed text uses no em dash', !renderBody(approveButBlocking, 'REQUEST_CHANGES', HEAD, ['n']).replace(/Leaks X\.|Looks fine\./g, '').includes(String.fromCharCode(0x2014)));
 }
 
@@ -477,7 +499,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
 }
 const use = (name, input, id = name) => [{ type: 'tool_use', id, name, input }];
 const submit = (input) => use('redline_submit', input, `s${Math.random()}`);
-const APPROVE = { verdict: 'APPROVE', summary: 'No blocking issues; read src/b.js.', findings: [] };
+const APPROVE = { verdict: 'APPROVE', summary: 'No blocking issues; read src/b.js and the test that calls it.', findings: [] };
 const GOOD = { severity: 'blocking', file: 'src/b.js', line: 1, quote: '+export const token = process.env.X;', problem: 'Exports a secret from the environment.' };
 
 console.log('\n  runReview');
@@ -717,8 +739,8 @@ console.log('\n  captured data (redline-protected)');
   check('capturedFindings: a finding with no rule stands', capturedFindings({ ...prose, findings: [GOOD] }, B).length === 0);
   check('capturedFindings: with unlabeled, a finding with no rule is asked about', capturedFindings({ ...prose, findings: [GOOD] }, B, { unlabeled: true }).length === 1);
   check('capturedFindings: nothing protected, nothing dropped', capturedFindings(prose, new Set()).length === 0);
-  check('checkSubmission: a malformed per-finding rule is refused', /rule must be a slug/.test(checkSubmission({ verdict: 'APPROVE', summary: 'ok', findings: [{ ...GOOD, rule: 'Not A Slug' }] }).error));
-  check('checkSubmission: a per-finding rule is kept', checkSubmission({ verdict: 'APPROVE', summary: 'ok', findings: [wording] }).review.findings[0].rule === 'reads-as-generated');
+  check('checkSubmission: a malformed per-finding rule is refused', /rule must be a slug/.test(checkSubmission({ verdict: 'APPROVE', summary: CHECKED, findings: [{ ...GOOD, rule: 'Not A Slug' }] }).error));
+  check('checkSubmission: a per-finding rule is kept', checkSubmission({ verdict: 'APPROVE', summary: CHECKED, findings: [wording] }).review.findings[0].rule === 'reads-as-generated');
   const brief = buildBrief({ number: 7, title: 't', body: '', user: { login: 'a' }, head: { ref: 'h', sha: HEAD }, base: { ref: 'main', repo: { full_name: 'askalf/r' } } }, [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0 }], [], 'diff', ['src/b.js']);
   check('the brief names the captured files and says a defect or a secret in them still counts', brief.includes(`Captured data, marked ${PROTECTED_ATTR}`) && brief.includes('must carry its rule): src/b.js'));
 }
@@ -1826,7 +1848,7 @@ console.log('\n  pin bump');
   // The second lens's approval of a pin-only change, with no model call.
   {
     const { pinMoves, pinApproval, renderPinApprovalBody, isDeterministicApproval, verdictProblem } = reviewModule;
-    const readTurns = [submit({ ...APPROVE, summary: 'Moves the pin; read .github/workflows/redline.yml.' })];
+    const readTurns = [submit({ ...APPROVE, summary: 'Moves the pin forward; read .github/workflows/redline.yml and the commit it names.' })];
     const FWD = `${A}...${B}`;
     const good = { [B]: 'ahead', [FWD]: 'ahead' };
     const wf = (patch, path = '.github/workflows/ci.yml') => ({ filename: path, status: 'modified', patch });
@@ -1904,7 +1926,7 @@ console.log('\n  pin bump');
       ['a pin swapped for another action\'s', `@@ -1 +1 @@\n${use('-', ACT1, A)}\n${use('+', ACT2, B)}`],
       ['a pin deleted next to a real bump', `@@ -1,2 +1 @@\n${use('-', ACT1, A)}\n${use('-', ACT2, A)}\n${use('+', ACT1, B)}`],
     ]) {
-      const { ctx, calls } = world({ files: [wf(patch)], pins: good, turns: [submit({ ...APPROVE, summary: 'Changes which action runs; read .github/workflows/ci.yml.' })] });
+      const { ctx, calls } = world({ files: [wf(patch)], pins: good, turns: [submit({ ...APPROVE, summary: 'Changes which action runs; read .github/workflows/ci.yml and both commits it names.' })] });
       ctx.pinApproval = true;
       const lines = [];
       ctx.log = (l) => lines.push(l);
@@ -1933,7 +1955,7 @@ console.log('\n  pin bump');
   }
 
   {
-    const { ctx, calls } = world({ files: [bump()], turns: [submit({ ...APPROVE, summary: 'Moves the pin; read .github/workflows/redline.yml.' })] });
+    const { ctx, calls } = world({ files: [bump()], turns: [submit({ ...APPROVE, summary: 'Moves the pin forward; read .github/workflows/redline.yml and the commit it names.' })] });
     ctx.model = 'gpt-6-astra'; ctx.pinModel = 'claude-opus-5-5';
     const lines = [];
     ctx.log = (l) => lines.push(l);
@@ -2010,7 +2032,7 @@ console.log('\n  pin bump');
     check('a routine PR stays on REDLINE_MODEL with a deep model set', calls.model.length > 0 && calls.model.every((b) => b.model === 'gpt-5.6-terra'));
   }
   {
-    const { ctx, calls } = world({ files: [file('.github/workflows/release.yml')], turns: [submit({ ...APPROVE, summary: 'Changes the release workflow; read .github/workflows/release.yml.' })] });
+    const { ctx, calls } = world({ files: [file('.github/workflows/release.yml')], turns: [submit({ ...APPROVE, summary: 'Changes the release workflow; read .github/workflows/release.yml and the steps it runs.' })] });
     ctx.model = 'gpt-5.6-terra'; ctx.deepModel = 'gpt-6-astra';
     const lines = [];
     ctx.log = (l) => lines.push(l);
