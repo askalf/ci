@@ -11,7 +11,7 @@ import {
   APPROVAL_SUMMARY, APPROVAL_MIN_WORDS, TOOL_MARKUP,
   renderBody, verdictAtHead, isDeterministicApproval, runTool, runReview, buildBrief, repositoryLine, contextSection, changedFilesSection, earlierReviewsSection, REVIEWER_LOGIN, LIMITS, metaPhrase,
   verdictRecord, verdictProblem, saveVerdict, VERDICT_VERSION,
-  DESCRIPTION_ONLY_NOTE, lastJudged, reviewRunsOf, verdictAsReview, mergeVerdicts, roundsAsked, isCapNotice, capNoticeRounds, capNoticeQuote, lastRequest, renderCapBody, roundCapOf, DEFAULT_ROUND_CAP, ROUND_CAP_RULE, VERDICT_ARTIFACT, stripComments, DISPATCH_ACTOR, deltaSince, COMPARE_FILES_MAX,
+  DESCRIPTION_ONLY_NOTE, lastJudged, reviewRunsOf, verdictAsReview, mergeVerdicts, roundsAsked, isCapNotice, isWrittenCapNotice, capNoticeRounds, capNoticeQuote, lastRequest, renderCapBody, roundCapOf, DEFAULT_ROUND_CAP, ROUND_CAP_RULE, VERDICT_ARTIFACT, stripComments, DISPATCH_ACTOR, deltaSince, COMPARE_FILES_MAX,
 } from './review.mjs';
 import { deflateRawSync } from 'node:zlib';
 import * as reviewModule from './review.mjs';
@@ -2296,6 +2296,11 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     && roundsAsked([1, 2, 3, 4].map((i) => postedRow(sha(i), 'CHANGES_REQUESTED')).concat([capRow(sha(5)), postedRow(sha(5), 'APPROVED')]), HEAD) === 0);
   check('roundsAsked: a deterministic approval is not Redline\'s, so it clears nothing',
     roundsAsked([1, 2, 3, 4].map((i) => postedRow(sha(i), 'CHANGES_REQUESTED')).concat([{ ...postedRow(sha(5), 'APPROVED'), body: '**Deterministic approval — no LLM reviewed this diff.**' }]), HEAD) === 4);
+  check('isWrittenCapNotice: a notice as renderCapBody writes it is one; a read with the rule line in a finding, or opening with the cap\'s sentence and no rule line, is not',
+    isWrittenCapNotice(capRow(sha(5)))
+    && !isWrittenCapNotice({ ...postedRow(sha(5), 'CHANGES_REQUESTED'), body: '**Verdict: request changes.** The loop skips the last item.\n\nIt says\nrule:round-cap\nin a comment.\n\nrule:blocking-finding' })
+    && !isWrittenCapNotice({ ...postedRow(sha(5), 'CHANGES_REQUESTED'), body: '**Verdict: request changes.** This pull request has had 3 rounds of requested changes and the cap is 8, so this head is not read.' })
+    && !isWrittenCapNotice({ ...capRow(sha(5)), state: 'APPROVED' }) && !isWrittenCapNotice(postedRow(sha(5), 'APPROVED')));
   check('capNoticeRounds reads the count a cap states; capNoticeQuote the request it quoted and the head it named',
     capNoticeRounds(capRow(sha(5))) === 4 && capNoticeRounds(postedRow(sha(5), 'CHANGES_REQUESTED')) === 0
     && capNoticeQuote(capRow(sha(5)))?.body === 'The loop skips the last item.' && capNoticeQuote(capRow(sha(5)))?.commit_id === '9999999'

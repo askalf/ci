@@ -38,7 +38,9 @@
 //   2. The run's commit is on the default branch.
 //   3. As above, with redline.yml read at the run's commit.
 //   4. As above.
-//   5. sprayberry-redline has no review at the head yet; for a re-read, none since the run was created.
+//   5. sprayberry-redline has no review at the head yet; for a re-read, no read since the run was
+//      created. A round-cap notice reads nothing, so it is not one (readsSinceRun): the PR's own run
+//      can post its notice at that head after the dispatch, and the notice is what the re-read is for.
 //   There is no CI-change rule: the PR's own workflow files never ran in a dispatched run.
 // Rule 5 is read again just before the post, then the PR: a PR whose state, head or base changed
 // while this job read is a skip, since the facts it judged are no longer the PR's. The post itself
@@ -66,7 +68,7 @@
 
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { gh, verdictProblem, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT } from './review.mjs';
+import { gh, verdictProblem, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT, isWrittenCapNotice } from './review.mjs';
 export { DISPATCH_ACTOR, VERDICT_ARTIFACT };
 import { CI_REPO } from './pin.mjs';
 import { zipEntry, MAX_ARTIFACT_BYTES } from './zip.mjs';
@@ -139,10 +141,24 @@ const refuse = (reason) => ({ action: 'refuse', reason });
 const retry = (reason) => ({ action: 'retry', reason });
 const short = (sha) => String(sha ?? '').slice(0, 7);
 
-/** Rule 5. `reviewsSinceRun` counts only for a re-read, which replaces the verdict at the head. */
+/**
+ * Rule 5. `reviewsSinceRun` (readsSinceRun) counts only for a re-read, which replaces the verdict at
+ * the head.
+ */
 export function ruleNotYetReviewed({ prHead, reviewsAtHead, reviewsSinceRun = 0, reread = false }) {
   const n = reread ? reviewsSinceRun : reviewsAtHead;
   return n > 0 ? skip(`${REVIEWER_LOGIN} already reviewed ${short(prHead)}${reread ? ' since this re-read was dispatched' : ''}`) : null;
+}
+
+/**
+ * Of the reviewer's reviews at the head, the ones that answer a re-read: each one submitted at or
+ * after the run was created (a time that cannot be read counts it), except a round-cap notice as
+ * review.mjs writes it (isWrittenCapNotice). A notice reads nothing: it is what a re-read is
+ * dispatched past, and the PR's own run at the same head can post one after the dispatch. Pure.
+ */
+export function readsSinceRun(reviews, createdAt) {
+  const created = Date.parse(String(createdAt ?? ''));
+  return reviews.filter((r) => !isWrittenCapNotice(r) && !(Date.parse(String(r?.submitted_at ?? '')) < created)).length;
 }
 
 /** Rule 1, pull_request. */
@@ -554,11 +570,10 @@ async function decideAndPost(ctx, run, number, mode, defaultBranch, reread) {
   const reviewsNow = async () => {
     const mine = await reviewerReviews(ctx, number, facts.prHead);
     if (mine === null) return retry('could not read the reviews');
-    const created = Date.parse(run.createdAt);
     return ruleNotYetReviewed({
       prHead: facts.prHead, reread,
       reviewsAtHead: mine.length,
-      reviewsSinceRun: mine.filter((r) => !(Date.parse(String(r?.submitted_at ?? '')) < created)).length,
+      reviewsSinceRun: readsSinceRun(mine, run.createdAt),
     });
   };
 

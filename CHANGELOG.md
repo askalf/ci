@@ -11,6 +11,14 @@ commit sha (a tag can move, a sha cannot); the tag and its release say which cha
 is, and give tools that track releases something to follow. Until then, a caller's pin comment
 names the commit's date and the pull request it came from.
 
+## December 2026
+
+- A dispatched re-read is no longer dropped when the pull request's own run posts its round-cap
+  notice at the same head after the dispatch. The post took any review by the reviewer since the
+  dispatch as the re-read's answer, the notice included, though a notice reads nothing. It now
+  counts only reads: a review that both has the `rule:round-cap` line and opens with the notice's
+  sentence is not one.
+
 ## November 2026
 
 - A record of an approving local review now names the repository the review read the commit as and
