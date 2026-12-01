@@ -13,6 +13,12 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- `fleet/verify` and `fleet/review` name GitHub's hold on an outside contributor's workflow runs. While
+  a head's required checks are pending, the run also reads its check suites; when GitHub Actions holds
+  one for a maintainer's approval and none of the required checks has reported, the lanes say the runs
+  wait on that approval, where they said they waited on CI and on Redline, neither of which can start
+  until it is given. A suite held for a review event after the pull request's own runs were approved
+  does not count once their checks have reported.
 - A dispatched re-read is no longer dropped when the pull request's own run posts its round-cap
   notice at the same head after the dispatch. The post took any review by the reviewer since the
   dispatch as the re-read's answer, the notice included, though a notice reads nothing. It now
