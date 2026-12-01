@@ -567,6 +567,25 @@ commit on `[self-hosted, <repo>-exec]`, with:
 - `brief`: the task, 1 to 6,000 characters;
 - `dry_run`: as in the fix lane, the diff in place of a commit.
 
+The calling job grants `contents: read` and `actions: read`. A called workflow's jobs get no
+permission the calling job withholds, and GitHub does not start a run whose called jobs ask for
+more: the run ends `startup_failure` with no job run. The verify job (below) asks for
+`actions: read` to fetch the build job's candidate from the run, so a caller that grants
+`contents: read` alone gets no build at all:
+
+```yaml
+jobs:
+  build:
+    permissions:
+      contents: read
+      actions: read
+    uses: askalf/ci/.github/workflows/redline-build-run.yml@<sha>
+    with:
+      redline-ref: <sha>
+      runner-label: <label>
+      # env-file, ticket, base, title, brief and dry_run as the dispatch gives them
+```
+
 The job checks the shape of `ticket` and `base` before anything is fetched, checks out the base
 fifteen commits deep, and runs `build.mjs`. That is `fix.mjs`'s work in the checkout
 (`workCheckout`) from another start: the same run account and host setup, the same install, the
