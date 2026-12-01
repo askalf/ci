@@ -95,6 +95,10 @@
             "type": "string",
             "description": "For REQUEST_CHANGES: the most severe blocking finding's rule slug, or none."
           },
+          "unread": {
+            "type": "string",
+            "description": "Only for REQUEST_CHANGES with no blocking finding: exactly what you could not read well enough to stand behind an approval, and why. A request for changes names a blocking finding or this."
+          },
           "findings": {
             "type": "array",
             "items": {
