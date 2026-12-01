@@ -791,6 +791,16 @@ export function capNoticeRounds(r) {
   return m ? Number(m[1]) : 0;
 }
 /**
+ * A cap notice as renderCapBody writes it: the `rule:round-cap` line (isCapNotice), and the sentence
+ * every notice's first paragraph opens with (CAP_HEADER). A read can hold the rule line on its own
+ * in its free text (a finding's problem, the unread note); it opens with its verdict and the model's
+ * summary, so it opens as a notice only when that summary repeats the cap's sentence. post.mjs asks
+ * for both before it takes a review for a notice (readsSinceRun). Pure.
+ */
+export function isWrittenCapNotice(r) {
+  return isCapNotice(r) && CAP_HEADER.test(stripComments(r.body).trim());
+}
+/**
  * The request a cap notice quoted, as a review row ({ commit_id: the 7-character head it names,
  * body: the quoted text }), or null when it quoted none. Pure.
  */

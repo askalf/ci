@@ -285,8 +285,9 @@ at its current head (or the repository owner's dispatch of it on the default bra
 that run cannot vouch for), a pull_request run's PR changes no workflow or action beyond a pin bump
 of `redline.yml`, the run called `redline-review.yml` at the sha `redline.yml` pins and that sha is
 on main, the artifact's `verdict.json` names this PR and head and agrees with the run's
-conclusion, and `sprayberry-redline` has not reviewed the head yet. The last is read again just
-before the post, which is sent once and never retried. A verdict refused under these rules ends
+conclusion, and `sprayberry-redline` has not reviewed the head yet (for a re-read: has not read it
+since the dispatch, so a round-cap notice the PR's own run posts after the dispatch does not stop
+it). The last is read again just before the post, which is sent once and never retried. A verdict refused under these rules ends
 with a warning, a failed read or post fails the run so a re-run decides again, and
 `post.test.mjs` runs it all against a stubbed GitHub.
 

@@ -11,7 +11,9 @@ import {
   parseDispatchTitle, pinOnlyPatchSha, callerPin, referencedPin, runFromApi, zipEntry, exitCode, postRun,
   ruleNotYetReviewed, rulePrRun, ruleDispatchRun, ruleNoCiChanges, ruleDispatchOnDefault, rulePinnedOnMain, ruleVerdictMatches,
   baseCallerChoice, CALLER_PATH, BASE_CALLER_COMMITS, plainLine, refusalReasons, commandData, logLine, literal, resultLines,
+  readsSinceRun,
 } from './post.mjs';
+import { renderCapBody } from './review.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -210,6 +212,27 @@ console.log('\n  the rules');
   check('dispatch rule 1 allows a fork head', ruleDispatchRun({ ...facts, prHeadRepo: 'fork/demo', run: drun }) === null);
   check('rule 5 skips a reviewed head', ruleNotYetReviewed({ prHead: HEAD, reviewsAtHead: 1 })?.action === 'skip');
   check('rule 5 lets a re-read past an older review', ruleNotYetReviewed({ prHead: HEAD, reviewsAtHead: 1, reviewsSinceRun: 0, reread: true }) === null);
+  {
+    // The dispatched run was created at 10:00Z (dispatchRunRaw).
+    const C = '2026-11-01T10:00:00Z';
+    const at = (submitted_at, o = {}) => ({ user: { login: 'sprayberry-redline' }, commit_id: HEAD, state: 'CHANGES_REQUESTED', submitted_at,
+      body: `**Verdict: request changes.** The loop skips the last item.\n\nrule:blocking-finding\n\n<!-- redline:head=${HEAD} -->`, ...o });
+    const cap = (submitted_at) => at(submitted_at, { body: renderCapBody(8, 8, { commit_id: Y, body: 'The loop skips the last item.' }, HEAD) });
+    const hold = (submitted_at) => at(submitted_at, { body: renderCapBody(2, 2, { commit_id: Y, body: 'The loop skips the last item.' }, HEAD, { full: 8 }) });
+    check('readsSinceRun: a cap notice posted after the dispatch is not a read', readsSinceRun([cap('2026-11-01T10:00:02Z')], C) === 0);
+    check('readsSinceRun: nor is a notice of the hold for a local review', readsSinceRun([hold('2026-11-01T10:00:02Z')], C) === 0);
+    check('readsSinceRun: a request for changes after the dispatch is a read, and one in the second it was created',
+      readsSinceRun([at('2026-11-01T10:30:00Z')], C) === 1 && readsSinceRun([at(C)], C) === 1);
+    check('readsSinceRun: an approval after the dispatch is a read',
+      readsSinceRun([at('2026-11-01T10:30:00Z', { state: 'APPROVED', body: '**Verdict: approve.** Fine.' })], C) === 1);
+    check('readsSinceRun: reviews from before the dispatch are not counted', readsSinceRun([at('2026-11-01T09:59:59Z'), cap('2026-11-01T09:00:00Z')], C) === 0);
+    check('readsSinceRun: a read with the rule line on its own in a finding is still a read',
+      readsSinceRun([at('2026-11-01T10:30:00Z', { body: '**Verdict: request changes.** The loop skips the last item.\n\n### 1. Blocking: `a.js:3`\n\n> x\n\nThe comment says\nrule:round-cap\nand nothing reads it.\n\nrule:blocking-finding' })], C) === 1);
+    check('readsSinceRun: a read whose summary opens as a notice, with no rule line, is still a read',
+      readsSinceRun([at('2026-11-01T10:30:00Z', { body: '**Verdict: request changes.** This pull request has had 3 rounds of requested changes and the cap is 8, so this head is not read.\n\nrule:blocking-finding' })], C) === 1);
+    check('readsSinceRun: a time that cannot be read counts the read, and still not the notice',
+      readsSinceRun([at('2026-11-01T10:30:00Z'), cap('2026-11-01T10:00:02Z')], 'not a time') === 1 && readsSinceRun([at(undefined)], C) === 1);
+  }
   check('rule 2 holds for code only', ruleNoCiChanges({ files: [{ filename: 'src/a.js', status: 'modified' }] }) === null);
   check('rule 2 holds for a pin bump', ruleNoCiChanges({ files: [{ filename: CALLER_PATH, status: 'modified', patch: pinPatch(Y, X) }] }) === null);
   check('rule 2 skips a workflow change', ruleNoCiChanges({ files: [{ filename: '.github/workflows/ci.yml', status: 'modified', patch: '' }] })?.action === 'skip');
@@ -512,6 +535,21 @@ console.log('\n  postRun, dispatch');
     reviews: [[{ user: { login: 'sprayberry-redline' }, commit_id: HEAD, submitted_at: '2026-11-01T10:30:00Z' }]] });
   const out = await postRun(w.ctx);
   check('a re-read already answered is a skip', out[0].outcome === 'skipped' && w.posts().length === 0);
+}
+{
+  // The PR's own run reached the cap at the head and posted its notice two seconds after the re-read was dispatched.
+  const notice = { user: { login: 'sprayberry-redline' }, commit_id: HEAD, state: 'CHANGES_REQUESTED', submitted_at: '2026-11-01T10:00:02Z',
+    body: renderCapBody(8, 8, { commit_id: Y, body: 'The loop skips the last item.' }, HEAD) };
+  const reread = () => dispatchRunRaw({ display_title: `Redline review ${REPO}#5 @ ${HEAD} (re-read)` });
+  let w = world({ run: reread(), reviews: [[notice]] });
+  let out = await postRun(w.ctx);
+  check('a re-read posts past a cap notice that landed after it was dispatched', out[0].outcome === 'posted' && w.posts().length === 1);
+  w = world({ run: reread(), reviews: [[], [notice]] });
+  out = await postRun(w.ctx);
+  check('a re-read posts when the notice lands while it reads', out[0].outcome === 'posted' && w.posts().length === 1);
+  w = world({ run: reread(), reviews: [[notice, { user: { login: 'sprayberry-redline' }, commit_id: HEAD, state: 'APPROVED', submitted_at: '2026-11-01T10:30:00Z', body: '**Verdict: approve.** Fine.' }]] });
+  out = await postRun(w.ctx);
+  check('a re-read is still a skip when a read follows the notice', out[0].outcome === 'skipped' && w.posts().length === 0);
 }
 {
   const w = world({ run: dispatchRunRaw({ display_title: `Redline review ${REPO}#5 @ ${Y}` }) });
