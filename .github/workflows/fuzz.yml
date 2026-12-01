@@ -39,7 +39,7 @@ jobs:
     # A pull request fuzzes 60 s per target; the weekly run gets 300 s each.
     timeout-minutes: ${{ github.event_name == 'pull_request' && 15 || 40 }}
     steps:
-      - uses: askalf/ci/actions/checkout-with-retry@a5b2a0c1789fac329f9dd16e1cb81e89e9ba50cb # main 2026-12-01, askalf/ci#278
+      - uses: askalf/ci/actions/checkout-with-retry@cbbfa2841bf500c72ce69dd15a07bb2420d17d28 # main 2026-12-01, askalf/ci#280
         with:
           persist-credentials: false
       # Which paths the pull request touches, against its base commit. The diff is between the two
