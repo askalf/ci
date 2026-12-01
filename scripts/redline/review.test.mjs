@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  parseEnvFile, readPrompt, safePath, buildDiff, planDiff, unshownFiles, checkoutCorpus, quoteIsGrounded, corpusOf, checkSubmission, finalVerdict,
+  parseEnvFile, readPrompt, safePath, buildDiff, planDiff, unshownFiles, checkoutCorpus, quoteIsGrounded, corpusOf, checkSubmission, finalVerdict, NAMES_NOTHING,
   renderBody, verdictAtHead, isDeterministicApproval, runTool, runReview, buildBrief, repositoryLine, contextSection, changedFilesSection, earlierReviewsSection, REVIEWER_LOGIN, LIMITS, metaPhrase,
   verdictRecord, verdictProblem, saveVerdict, VERDICT_VERSION,
   DESCRIPTION_ONLY_NOTE, lastJudged, reviewRunsOf, verdictAsReview, mergeVerdicts, roundsAsked, isCapNotice, capNoticeRounds, capNoticeQuote, lastRequest, renderCapBody, roundCapOf, DEFAULT_ROUND_CAP, ROUND_CAP_RULE, VERDICT_ARTIFACT, stripComments, DISPATCH_ACTOR, deltaSince, COMPARE_FILES_MAX,
@@ -236,7 +236,7 @@ console.log('\n  submission, verdict and body');
   check('verdict must be one of the two', /verdict/.test(checkSubmission({ verdict: 'COMMENT', summary: 's', findings: [] }).error));
   check('summary is required', /summary/.test(checkSubmission({ verdict: 'APPROVE', summary: ' ', findings: [] }).error));
   check('a finding needs a quote', /quote/.test(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ severity: 'blocking', file: 'a', problem: 'p' }] }).error));
-  check('an odd rule slug becomes none', checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [], rule: 'Bad Rule!' }).review.rule === 'none');
+  check('an odd rule slug becomes none', checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ severity: 'blocking', file: 'a', quote: 'q', problem: 'p' }], rule: 'Bad Rule!' }).review.rule === 'none');
   const blocking = { severity: 'blocking', file: 'src/b.js', line: 1, quote: 'export const token = process.env.X;', problem: 'Leaks X.', suggestion: 'const x = `a`;' };
   const approveButBlocking = checkSubmission({ verdict: 'APPROVE', summary: 'Looks fine.', findings: [blocking], rule: 'secret-exposure' }).review;
   check('a blocking finding forces REQUEST_CHANGES', finalVerdict(approveButBlocking) === 'REQUEST_CHANGES');
@@ -260,15 +260,29 @@ console.log('\n  submission, verdict and body');
     // A finding that still blocks keeps the request for changes: nothing was lost.
     && checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [onBody, blocking] }).descriptionOnly === false
     && checkSubmission({ verdict: 'APPROVE', summary: 's', findings: [{ ...onBody, severity: 'minor' }] }).descriptionOnly === false
-    // A request for changes that names no blocking finding at all still asks, and is not this case.
-    && checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...onBody, severity: 'minor' }] }).descriptionOnly === false);
+    // A request for changes that names no blocking finding at all, only what it could not read, still asks, and is not this case.
+    && checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...onBody, severity: 'minor' }], unread: 'src/a.js: the diff stops at line 400.' }).descriptionOnly === false);
   check('attribution or a secret in the description still blocks',
     ['ai-attribution', 'secret-exposure', undefined].every((rule) => finalVerdict(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...onBody, rule }] }).review) === 'REQUEST_CHANGES'));
   const withSecret = checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [wording, { ...blocking, rule: 'secret-exposure' }], rule: 'secret-exposure' }).review;
   check('beside another blocking finding the review still requests changes',
     withSecret.findings[0].severity === 'minor' && withSecret.findings[1].severity === 'blocking' && finalVerdict(withSecret) === 'REQUEST_CHANGES' && withSecret.rule === 'secret-exposure');
-  check('a review that asks with no blocking finding at all still asks',
-    checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 'Could not read src/a.js.', findings: [] }).review.verdict === 'REQUEST_CHANGES');
+  // A closing review that asked for changes, said nothing was open and named no finding spent a round on nothing.
+  const namesNothing = checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 'This is a closing review. The earlier findings are fixed and nothing open remains.', findings: [], rule: 'none' });
+  check('a request for changes that names no blocking finding and nothing it could not read goes back', namesNothing.error === NAMES_NOTHING && /call redline_submit again/i.test(namesNothing.error));
+  check('...and so does one whose findings are all minor', checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...blocking, severity: 'minor' }] }).error === NAMES_NOTHING);
+  check('...and one whose unread is blank', checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [], unread: '  ' }).error === NAMES_NOTHING);
+  const unreadable = checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 'Could not read src/a.js.', findings: [], unread: ' src/a.js: the diff stops at line 400. ' });
+  check('a review that asks with no blocking finding, saying what it could not read, still asks',
+    unreadable.review?.verdict === 'REQUEST_CHANGES' && unreadable.review.unread === 'src/a.js: the diff stops at line 400.' && finalVerdict(unreadable.review) === 'REQUEST_CHANGES');
+  check('...and its body says what', renderBody(unreadable.review, 'REQUEST_CHANGES', HEAD).includes('\n\nCould not read well enough to approve: src/a.js: the diff stops at line 400.\n\nrule:none'));
+  check('unread must be text, and is held to the same public voice as the rest',
+    checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [], unread: 3 }).error === 'unread must be a string'
+      && /^unread says "/.test(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [], unread: 'The README reads as generated.' }).error ?? ''));
+  check('an approval and a request with a blocking finding need no unread, and carry none',
+    checkSubmission({ verdict: 'APPROVE', summary: 's', findings: [] }).review.verdict === 'APPROVE' && !('unread' in checkSubmission({ verdict: 'APPROVE', summary: 's', findings: [] }).review)
+      && checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [blocking] }).review.verdict === 'REQUEST_CHANGES');
+  check('an approval says nothing of unread in its body', !renderBody({ ...unreadable.review, verdict: 'APPROVE' }, 'APPROVE', HEAD).includes('Could not read well enough to approve'));
   check('attribution still blocks',
     finalVerdict(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...blocking, rule: 'ai-attribution' }] }).review) === 'REQUEST_CHANGES');
   const body = renderBody(approveButBlocking, 'REQUEST_CHANGES', HEAD, ['a note']);
@@ -1156,6 +1170,16 @@ const forcedChoice = (b) => b.tool_choice?.type === 'tool' || b.tool_choice?.typ
   const r = await runReview(ctx);
   check('a rejected submission is logged with its reason', lines.some((l) => l.includes('submission rejected: verdict must be')));
   check('a malformed submission is returned as an error and retried', r.verdict === 'APPROVE' && JSON.stringify(calls.model[1].messages.at(-1)).includes('is_error'));
+}
+{
+  // A closing review that asks for changes and names nothing goes back once, and the approval it then gives stands.
+  const { ctx, calls } = world({ turns: [submit({ verdict: 'REQUEST_CHANGES', summary: 'This is a closing review. Nothing open remains.', findings: [], rule: 'none' }), submit(APPROVE)] });
+  const lines = [];
+  ctx.log = (l) => lines.push(l);
+  const r = await runReview(ctx);
+  const answered = JSON.stringify(calls.model[1]?.messages.at(-1) ?? null);
+  check('a request for changes that names nothing is answered with what a request names, and the review then approves',
+    r.verdict === 'APPROVE' && lines.some((l) => l.includes('submission rejected: You asked for changes and named no blocking finding')) && answered.includes('is_error') && answered.includes('named no blocking finding'));
 }
 
 {

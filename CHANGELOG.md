@@ -13,6 +13,12 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- A request for changes from Redline names what blocks: a blocking finding, or, in the new
+  `unread` field of its submission, what part of the change it could not read well enough to
+  approve (the body says it under "Could not read well enough to approve"). A submission that asks
+  for changes with neither goes back to the reviewer as an error, to name what blocks or approve.
+  A closing review had asked for changes, said nothing it had checked was open and named no
+  finding, which cost the pull request a round for nothing.
 - Redline can hold a pull request for a local review. Where a host sets `REDLINE_LOCAL_READS` to
   a directory, in its env file or its models file, a head pushed after two request-changes rounds
   is read only when an approving local review of that very commit is on record there. `local.mjs

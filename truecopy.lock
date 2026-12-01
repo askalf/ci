@@ -4,8 +4,8 @@
     "redline": {
       "source": "scripts/redline/tools.json",
       "kind": "mcp",
-      "hash": "c5c4a1937044a584fe8caac65a09235658c1b1fde7bc7a96020cc5f7fc0ea98a",
-      "scannedAt": "2026-11-08T18:07:07.290Z",
+      "hash": "f347794c1f7901cbcb5110e213564d3b1987dd2e8cfa7bb025bb75b862b39330",
+      "scannedAt": "2026-12-01T03:21:32.301Z",
       "verdict": "clean",
       "findings": 0,
       "detection": {
@@ -17,7 +17,7 @@
         "redline_list": "8a8997e9490d207b20997e677bbcd0b08f10c9d05701cfe7df588d5d68f3050c",
         "redline_read": "4fc9d66077ad60b6c37d6770c5fe7b37506833745b1d5963906d553785a33db6",
         "redline_search": "cf7d81fe6046aa7736c04dca05a61027f8e5c68c3ae24cc41d5565456b744611",
-        "redline_submit": "a4aa20911d47592caff0697419c20448be6622293f6bf60823f478b6e6413cb1",
+        "redline_submit": "5a1175acedb87e4c3b49040a8208cb329afbfb6a085a55c90b4e3c5625019e39",
         "(manifest)": "1b07cce04824c7641dc023f8490abf1069607791019f84a4bb05c8c4ba800fd7"
       }
     },
