@@ -1177,7 +1177,7 @@ const forcedChoice = (b) => b.tool_choice?.type === 'tool' || b.tool_choice?.typ
   const lines = [];
   ctx.log = (l) => lines.push(l);
   const r = await runReview(ctx);
-  const answered = JSON.stringify(calls.model[1].messages.at(-1));
+  const answered = JSON.stringify(calls.model[1]?.messages.at(-1) ?? null);
   check('a request for changes that names nothing is answered with what a request names, and the review then approves',
     r.verdict === 'APPROVE' && lines.some((l) => l.includes('submission rejected: You asked for changes and named no blocking finding')) && answered.includes('is_error') && answered.includes('named no blocking finding'));
 }
