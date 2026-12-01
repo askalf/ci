@@ -24,7 +24,9 @@
 //           env file (REDLINE_ENV_FILE) and prompt (REDLINE_PROMPT_FILE), the same model pins
 //           (hostSettings), the same model routing, the same grounding. It posts nothing and
 //           writes no verdict.json. Exit 0 on APPROVE, 1 on REQUEST_CHANGES, 2 when no review
-//           finished.
+//           finished. With REDLINE_LOCAL_REPO (owner/name) in its environment, a pack of any
+//           other repository is refused, exit 2, before a model is called: the host that runs
+//           the review for someone else (a review door on the runner host) says whose it may be.
 //
 //   read    is pack, the review and the capture in one command. With --reads <dir> (it has to
 //           be given) and pack's other flags it packs, runs the command after `--` (its words
@@ -451,6 +453,7 @@ export async function reviewLocal(ctx, dir) {
   const checked = checkChange(JSON.parse(readFileSync(join(dir, 'change.json'), 'utf8')));
   if (checked.error) throw new Error(checked.error);
   const c = checked.change;
+  if (ctx.expectRepo && c.repo.toLowerCase() !== ctx.expectRepo.toLowerCase()) throw new Error(`the pack is not of ${ctx.expectRepo}, the one repository this review is for`);
   const repoRef = { full_name: c.repo, ...(VISIBILITIES.has(c.visibility) ? { visibility: c.visibility } : {}) };
   // Where the branch is, only as the pack recorded it: a pack without headRepo says nothing of it.
   const headRef = typeof c.headRepo === 'string' ? { full_name: c.headRepo } : null;
@@ -476,7 +479,7 @@ export async function reviewLocal(ctx, dir) {
   const since = c.since && judged?.commit_id === c.since.head ? c.since : null;
   if (c.since && !since) ctx.log?.(`the pack's delta starts at ${c.since.head.slice(0, 7)}, which is not the head last judged, so the whole change is shown`);
   const { review: r, verdict, notes } = await reviewChange(review, { pr, files: c.files, commits: c.commits, reviews, protectedSet, since, trust: trustWithin(c.trust, ctx.log) });
-  return { verdict, body: renderBody(r, verdict, c.head.sha, notes), model: review.model, head: c.head.sha };
+  return { verdict, body: renderBody(r, verdict, c.head.sha, notes), model: review.model, head: c.head.sha, repo: c.repo };
 }
 
 /**
@@ -491,12 +494,17 @@ export async function reviewLocal(ctx, dir) {
  * the removal after a failed step are by name, so they move or remove whatever is under the
  * temporary name by then; a name another writer held before this call made its file is left
  * alone (the exclusive create fails first).
- * The directory is the host's to make; one that is not there is an error, as is a sha that is not
- * a full one. Returns the record's path. `io` replaces the group change and the other name in
+ * The record names the commit, the repository the review read it as and the model it was read
+ * on (`head`, `repo`, `model`); the review in CI takes it only for that repository and a model its
+ * host pins. The directory is the host's to make; one that is not there is an error, as is a sha
+ * that is not a full one, a repository that is no owner/name or no model. Returns the record's path. `io` replaces the group change and the other name in
  * tests.
  */
-export function recordLocalApprove(dir, headSha, at = new Date().toISOString(), io = {}) {
+export function recordLocalApprove(dir, { head: headSha, repo, model } = {}, at = new Date().toISOString(), io = {}) {
   if (!SHA.test(String(headSha))) throw new Error('the reviewed head is not a full sha');
+  if (typeof repo !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || typeof model !== 'string' || !model) {
+    throw new Error('a record names the repository (owner/name) and the model the review was read on');
+  }
   const fs = { fchown: fchownSync, tmpName: () => `.${headSha}.${randomBytes(6).toString('hex')}.tmp`, ...io };
   const file = localReadFile(dir, headSha);
   const tmp = join(dir, fs.tmpName());
@@ -505,7 +513,7 @@ export function recordLocalApprove(dir, headSha, at = new Date().toISOString(), 
     const fd = openSync(tmp, 'wx', 0o640);
     made = true;
     try {
-      writeFileSync(fd, `${JSON.stringify(localReadRecord(headSha, at))}\n`);
+      writeFileSync(fd, `${JSON.stringify(localReadRecord(headSha, at, repo, model))}\n`);
       // Nothing to give where the system has no user and group ids.
       if (typeof process.getuid === 'function') fs.fchown(fd, process.getuid(), statSync(dir).gid);
       fchmodSync(fd, 0o640);
@@ -794,7 +802,9 @@ async function main() {
     } catch (e) { console.error(`redline local: ${e.message}`); process.exit(2); }
     const dario = darioAccess(secrets);
     if (dario.error) { console.error(`redline local: ${dario.error}`); process.exit(2); }
-    const ctx = { ...modelContext(secrets, dario), system, context: '', log: (line) => console.log(line) };
+    const expectRepo = String(env.REDLINE_LOCAL_REPO ?? '').trim();
+    if (expectRepo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(expectRepo)) { console.error('redline local: REDLINE_LOCAL_REPO is not an owner/name'); process.exit(2); }
+    const ctx = { ...modelContext(secrets, dario), system, context: '', log: (line) => console.log(line), expectRepo };
     console.log(`models: routine ${ctx.model || '-'}, deep ${ctx.deepModel || '-'}${secrets.REDLINE_MODELS_FILE ? ` (pins from ${secrets.REDLINE_MODELS_FILE})` : ''}`);
     let result;
     try { result = await reviewLocal(ctx, dir); } catch (e) {
@@ -809,7 +819,7 @@ async function main() {
       try {
         // The setting as the review in CI reads it: the host's files, else the environment.
         const reads = localReadsDir(secrets[LOCAL_READS_KEY] ?? env[LOCAL_READS_KEY]);
-        if (reads) console.error(`redline local: the approval of ${result.head.slice(0, 7)} is on record as ${recordLocalApprove(reads, result.head)}`);
+        if (reads) console.error(`redline local: the approval of ${result.head.slice(0, 7)} is on record as ${recordLocalApprove(reads, { head: result.head, repo: result.repo, model: result.model })}`);
       } catch (e) {
         console.error(`redline local: the approval of ${result.head.slice(0, 7)} is not on record (${e.code ?? e.message})`);
       }

@@ -13,6 +13,13 @@ names the commit's date and the pull request it came from.
 
 ## November 2026
 
+- A record of an approving local review now names the repository the review read the commit as and
+  the model it was read on (version 2), and the hold takes one only for the pull request's own
+  repository and a model its host pins now; a record of the version before is not taken. A host
+  that runs the review for someone else sets `REDLINE_LOCAL_REPO`, and `local.mjs review` then
+  refuses a pack that names any other repository before a model is called. The record was a
+  commit's sha alone, so a pack that named a commit of another repository, or a review on any
+  model, put a record for it.
 - An approval from Redline says what it checked: a submission that approves with a summary under 8
   words goes back to the reviewer as an error, as does a summary, a finding's problem or `unread`
   that carries the markup of a tool call (`<parameter ...>`, `<invoke ...>`). A forced last turn of
