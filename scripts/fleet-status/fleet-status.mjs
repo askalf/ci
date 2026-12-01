@@ -128,6 +128,29 @@ export function requiredCiState(required, checks, statuses = []) {
   return pending ? 'pending' : 'passed';
 }
 
+/**
+ * Whether the head's required CI waits on a maintainer's approval to run: GitHub Actions has a
+ * check suite at the head completed as action_required (the hold GitHub puts on the workflow runs
+ * of an outside contributor's pull request until a maintainer approves them, on each new head),
+ * and none of the required checks has any report, counted as requiredCiState counts them. A
+ * maintainer approves a head's held runs together, so one report means they were approved and
+ * ran, or that the check comes from outside GitHub Actions; a suite held for another event, a
+ * review's run say, stays action_required after the pull request's own runs were approved, and is
+ * no hold then. Pure.
+ * @param {Array<string|{name:string, app?:number|null}>} required
+ * @param {Array<{name:string, app?:number|null}>} checks
+ * @param {Array<{name:string}>} statuses
+ * @param {Array<{app:string, status:string, conclusion:string|null}>} suites
+ */
+export function heldForApproval(required, checks, statuses, suites) {
+  if (!suites.some((s) => s.app === 'github-actions' && s.status === 'completed' && s.conclusion === 'action_required')) return false;
+  const wanted = required.map((r) => (typeof r === 'string' ? { name: r, app: null } : { name: r.name, app: r.app ?? null }))
+    .filter((r) => !OWN_CONTEXTS.has(r.name));
+  return wanted.length > 0 && wanted.every(({ name, app }) => (app === null
+    ? !checks.some((c) => c.name === name) && !statuses.some((s) => s.name === name)
+    : !checks.some((c) => c.name === name && (c.app ?? null) === app)));
+}
+
 /** Redline's latest verdict review, or null. On code, its deterministic approval does not count. */
 export function redlineVerdict(facts, code) {
   let v = null;
@@ -234,7 +257,8 @@ const fit = (s) => (s.length <= 140 ? s : `${s.slice(0, 137)}...`);
  * The two statuses for a PR, from what GitHub says about it.
  * @param {{head:string, headRef:string, author:string, fork?:boolean, files:string[], labels:string[],
  *          reviews:Array<{login:string,state:string,commitId:string,body:string}>,
- *          comments:Array<{login:string,body:string}>, requiredCi?:'none'|'pending'|'failed'|'passed'}} facts
+ *          comments:Array<{login:string,body:string}>, requiredCi?:'none'|'pending'|'failed'|'passed',
+ *          approvalHeld?:boolean}} facts
  * @returns {Array<{context:string, state:'pending'|'success'|'failure', description:string}>}
  */
 export function laneStatuses(facts) {
@@ -242,6 +266,9 @@ export function laneStatuses(facts) {
   const code = needsVerify(facts);
   const ci = facts.requiredCi ?? 'none';
   const fork = facts.fork === true;
+  // Pending required CI held for a maintainer's approval (heldForApproval): neither CI nor Redline
+  // can start, and the lanes name the hold instead of the work it holds up.
+  const held = ci === 'pending' && facts.approvalHeld === true;
   // No seat verifies a fork: only required CI passing at its head can, never the label and comment.
   const verified = code && (ci === 'passed' || (ci === 'none' && !fork && verifiedAtHead(facts)));
   const out = [];
@@ -253,7 +280,7 @@ export function laneStatuses(facts) {
       : ci === 'failed'
         ? { context: CONTEXTS.verify, state: 'failure', description: `A required check failed at ${h}` }
         : ci === 'pending'
-          ? { context: CONTEXTS.verify, state: 'pending', description: `Waiting on required CI at ${h}` }
+          ? { context: CONTEXTS.verify, state: 'pending', description: held ? `Workflow runs at ${h} wait on a maintainer's approval to run` : `Waiting on required CI at ${h}` }
           : fork
             ? { context: CONTEXTS.verify, state: 'pending', description: FORK_UNVERIFIED }
             : { context: CONTEXTS.verify, state: 'pending', description: `Waiting on the Breaker to verify ${h}` });
@@ -269,7 +296,9 @@ export function laneStatuses(facts) {
       : { context: CONTEXTS.review, state: 'failure', description: `Redline requested changes at ${h}` });
   } else {
     const was = rv ? ` (its last verdict was on ${short(rv.commitId)})` : '';
-    out.push({ context: CONTEXTS.review, state: 'pending', description: `Waiting on Redline at ${h}${was}` });
+    out.push({ context: CONTEXTS.review, state: 'pending', description: held
+      ? `Redline starts once a maintainer approves the workflow runs at ${h}${was}`
+      : `Waiting on Redline at ${h}${was}` });
   }
 
 
@@ -451,6 +480,7 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
       required = [...ruled, ...classic].filter((r) => { const k = `${r.name}\n${r.app}`; return !seen.has(k) && seen.add(k); });
     } catch { required = null; }
     let requiredCi = required === null ? 'pending' : 'none';
+    let approvalHeld = false;
     if (required?.length) {
       if (statusesRead.status === 'rejected' || runsRead.status === 'rejected') requiredCi = 'pending';
       else {
@@ -458,6 +488,19 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         const checks = [...runsRead.value].sort((a, b) => a.id - b.id)
           .map((c) => ({ name: c.name, state: c.status === 'completed' ? (c.conclusion ?? '') : c.status, app: c.app?.id ?? null }));
         requiredCi = requiredCiState(required, checks, statuses);
+        // Only a head with pending required CI is asked whether GitHub holds its runs for approval
+        // (heldForApproval), one more request. A failed read leaves the lanes as they would be
+        // without it, pending; a read the reserve stopped stops the run, as the reads above do.
+        if (requiredCi === 'pending') {
+          try {
+            const suites = await collectPages(async (n) =>
+              (await (await gh(`/repos/${repo}/commits/${p.head.sha}/check-suites?per_page=100&page=${n}`, token)).json()).check_suites ?? []);
+            approvalHeld = heldForApproval(required, checks, statuses,
+              suites.map((s) => ({ app: String(s.app?.slug ?? ''), status: String(s.status ?? ''), conclusion: s.conclusion ?? null })));
+          } catch (e) {
+            if (e instanceof BudgetStop) throw e;
+          }
+        }
       }
     }
     return {
@@ -474,6 +517,7 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         reviews: reviews.map((r) => ({ login: r.user?.login ?? '', state: r.state, commitId: r.commit_id ?? '', body: r.body ?? '' })),
         comments: comments.map((c) => ({ login: c.user?.login ?? '', body: c.body ?? '' })),
         requiredCi,
+        approvalHeld,
       },
     };
   }
