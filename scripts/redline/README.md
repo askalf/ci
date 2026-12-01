@@ -96,6 +96,13 @@ the last request and leaves the PR to a person, under the rule `round-cap`. A di
 artifact, is reused, and the run writes it to its own `verdict.json` so every finished run carries
 the verdict of its head.
 
+A request for changes names what blocks. The review is taken as one only with a blocking finding,
+or, when part of the change could not be read well enough to approve it, with `unread` saying
+exactly what; the body then says it under "Could not read well enough to approve". A request for
+changes with neither goes back to the reviewer as an error, to name what blocks or approve: every
+request for changes is a round, which the round cap and the hold count, and one that names nothing
+would spend a round on nothing.
+
 Where the host sets `REDLINE_LOCAL_READS` to a directory, there is also a hold for a local review.
 After two request-changes rounds, a head of a pull request whose author GitHub calls the owner, a
 member or a collaborator is read only when an approving local review of that very commit is on

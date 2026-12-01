@@ -578,6 +578,16 @@ export function capturedFindings(review, protectedSet, { unlabeled = false } = {
 }
 
 /**
+ * The answer to a request for changes that names nothing that blocks: no blocking finding and no
+ * `unread`. Every request for changes is a round, so one that names nothing would spend a round on
+ * nothing; the reviewer names what blocks, or approves.
+ */
+export const NAMES_NOTHING = 'You asked for changes and named no blocking finding. A request for changes names what blocks: '
+  + 'give each blocking finding (file, quote, problem), or, if you could not read part of the change well enough to stand behind '
+  + 'an approval, say exactly what in unread. A review that finds nothing open approves, with anything else as minor findings. '
+  + 'Call redline_submit again.';
+
+/**
  * Validate redline_submit input; returns { review, descriptionOnly } or { error }. descriptionOnly
  * is true when the review asked for changes, every finding it asked with was eased, and at least
  * one of them is a claim in the description: the review loop asks the reviewer about that once.
@@ -592,24 +602,30 @@ export function checkSubmission(input) {
     for (const k of ['file', 'quote', 'problem']) if (typeof f[k] !== 'string' || !f[k].trim()) return { error: `finding ${i + 1}: ${k} is required` };
     if (f.rule !== undefined && !(typeof f.rule === 'string' && /^[a-z0-9-]{1,40}$/.test(f.rule))) return { error: `finding ${i + 1}: rule must be a slug such as reads-as-generated or none` };
   }
+  if (input.unread !== undefined && typeof input.unread !== 'string') return { error: 'unread must be a string' };
+  const unread = typeof input.unread === 'string' ? input.unread.trim() : '';
   // Prose only: the quote is copied from the diff and the rule slug is a machine field.
   const prose = [['summary', input.summary]];
   findings.forEach((f, i) => { prose.push([`finding ${i + 1} problem`, f.problem]); if (f.suggestion) prose.push([`finding ${i + 1} suggestion`, f.suggestion]); });
+  if (unread) prose.push(['unread', unread]);
   for (const [where, text] of prose) {
     const hit = metaPhrase(text);
     if (hit) {
       return { error: `${where} says "${hit}". The review is public and describes only the change: quote the text or code, say what is wrong with it (the claim the code does not support, the filler sentence, the narrated history), and never mention attribution, generation, the reviewer, its rules or lanes. Rewrite and call redline_submit again.` };
     }
   }
+  // A request for changes names what blocks: a blocking finding, or, for a change it could not read
+  // well enough to approve, what it could not read (unread). One that names neither goes back.
+  const blocked = findings.some((f) => f.severity === 'blocking');
+  if (input.verdict === 'REQUEST_CHANGES' && !blocked && !unread) return { error: NAMES_NOTHING };
   // A wording finding is reported and never blocks, whatever severity the model gave it. A review
   // that asked for changes only for wording approves; one that asked with no blocking finding at
-  // all (a change it could not read) still asks.
-  const blocked = findings.some((f) => f.severity === 'blocking');
+  // all, saying what it could not read, still asks.
   const graded = findings.map((f) => ((ADVISORY_RULES.has(f.rule) || isDescriptionFinding(f)) && f.severity === 'blocking' ? { ...f, severity: 'minor' } : f));
   const eased = input.verdict === 'REQUEST_CHANGES' && blocked && !graded.some((f) => f.severity === 'blocking');
   const rule = !eased && typeof input.rule === 'string' && /^[a-z0-9-]{1,40}$/.test(input.rule) ? input.rule : 'none';
   const descriptionOnly = eased && findings.some((f) => f.severity === 'blocking' && isDescriptionFinding(f));
-  return { review: { verdict: eased ? 'APPROVE' : input.verdict, summary: input.summary.trim(), findings: graded, rule }, descriptionOnly };
+  return { review: { verdict: eased ? 'APPROVE' : input.verdict, summary: input.summary.trim(), findings: graded, rule, ...(unread ? { unread } : {}) }, descriptionOnly };
 }
 
 /** Findings the corpus does not back. */
@@ -634,6 +650,7 @@ export function renderBody(review, verdict, headSha, notes = []) {
     if (f.suggestion && String(f.suggestion).trim()) { const fc = fence(f.suggestion); s += `\n\nSuggested fix:\n\n${fc}\n${String(f.suggestion).trim()}\n${fc}`; }
     parts.push(s);
   });
+  if (verdict === 'REQUEST_CHANGES' && review.unread) parts.push(`Could not read well enough to approve: ${review.unread}`);
   if (minor.length) parts.push(`Minor:\n${minor.map((f) => `- \`${f.line ? `${f.file}:${f.line}` : f.file}\`: ${norm(f.problem)}`).join('\n')}`);
   for (const n of notes) parts.push(`_${n}_`);
   if (verdict === 'REQUEST_CHANGES') parts.push(`rule:${review.rule}`);
@@ -1160,6 +1177,7 @@ export const TOOLS = [
       verdict: { type: 'string', enum: ['APPROVE', 'REQUEST_CHANGES'] },
       summary: { type: 'string', description: 'One short paragraph: the verdict in a sentence and what you checked.' },
       rule: { type: 'string', description: 'For REQUEST_CHANGES: the most severe blocking finding\'s rule slug, or none.' },
+      unread: { type: 'string', description: 'Only for REQUEST_CHANGES with no blocking finding: exactly what you could not read well enough to stand behind an approval, and why. A request for changes names a blocking finding or this.' },
       findings: { type: 'array', items: { type: 'object', required: ['severity', 'file', 'quote', 'problem'], properties: {
         severity: { type: 'string', enum: ['blocking', 'minor'] },
         file: { type: 'string' }, line: { type: 'integer' },
