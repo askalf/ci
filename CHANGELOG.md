@@ -13,6 +13,10 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- The text the fix brief carries from a review keeps the line ends it was posted with. Fields are
+  still read from a copy with LF line ends, but the whole-body finding and the review as posted come
+  from the body as it came, its closing head marker taken off with an LF or a CRLF blank line before
+  it; before, a CRLF example reached the fixer with LF line ends.
 - The fix brief carries every part of the review it answers. Before, a paragraph outside the parsed
   fields (an italicised line, prose after a suggested fix, a line under the minor list) was dropped,
   and so was what a request with no blocking finding could not read. A review is now read into fields

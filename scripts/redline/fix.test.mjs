@@ -168,6 +168,12 @@ const BODY = [
     && spaced.findings[0].problem.includes('- `src/c.js:4`: unused  import') && spaced.findings[0].problem.includes('_1 finding(s) dropped'), JSON.stringify(spaced.findings.map((f) => f.problem.slice(0, 60))));
   const zero = parseReviewBody(BODY.replace('### 2. Blocking: `README.md`', '### 2. Blocking: `README.md:0`'), { verdict: 'REQUEST_CHANGES' });
   check('...and so is one whose place has a line renderBody never writes', zero.fields === false && zero.findings[0].problem.includes('`README.md:0`'), JSON.stringify(zero.findings.map((f) => f.problem.slice(0, 60))));
+  check('a body that is only spaces has no findings', parseReviewBody('   \n').findings.length === 0);
+  const crlfEnd = 'Use exactly this:\r\n\r\n```\r\nx = 1\r\n```\r\n';
+  check('a CRLF request with no marker is its text exactly, line ends included', parseReviewBody(crlfEnd).findings[0]?.problem === crlfEnd, JSON.stringify(parseReviewBody(crlfEnd).findings));
+  check('...and with one, only the marker and its CRLF blank line come off', parseReviewBody(`Keep:\r\n\r\n    a  \r\n\r\n<!-- redline:head=${HEAD} -->\r\n`).findings[0]?.problem === 'Keep:\r\n\r\n    a  ');
+  const crlfBrief = buildBrief({ pr: { number: 7, title: 't', body: '', head: { ref: 'f' }, base: { ref: 'main', repo: { full_name: 'askalf/r' } } }, files: [], headSha: HEAD, review: parseReviewBody(BODY.replace(/\n/g, '\r\n'), { verdict: 'REQUEST_CHANGES' }), items: [], plan: { pm: 'npm', scripts: [] }, installNote: 'ok', diff: '' });
+  check('a CRLF Redline body is read into fields and reaches the brief as posted', crlfBrief.includes('The review as posted.') && crlfBrief.includes('> export const token = process.env.X;\r\n> const y = 2;'));
   const known = parseReviewBody(BODY);
   check('Redline\'s own note, rule line and head marker are in no item', !known.findings.some((f) => /dropped|rule:|redline:head/.test([f.problem, f.quote, f.suggestion].join('\n'))));
   const approve = parseReviewBody(renderBody({ summary: 'Fine.', rule: 'none', unread: 'ignored', findings: [{ severity: 'minor', file: 'a.js', line: null, problem: 'x' }] }, 'APPROVE', HEAD, [DESCRIPTION_ONLY_NOTE]));
