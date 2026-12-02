@@ -12,9 +12,12 @@ import {
   APPROVAL_SUMMARY, APPROVAL_MIN_WORDS, TOOL_MARKUP, UNREAD_ONLY, summaryWords,
   renderBody, verdictAtHead, isDeterministicApproval, runTool, runReview, buildBrief, repositoryLine, contextSection, changedFilesSection, earlierReviewsSection, REVIEWER_LOGIN, LIMITS, metaPhrase,
   verdictRecord, verdictProblem, saveVerdict, VERDICT_VERSION,
-  DESCRIPTION_ONLY_NOTE, lastJudged, reviewRunsOf, verdictAsReview, mergeVerdicts, roundsAsked, isCapNotice, isWrittenCapNotice, capNoticeRounds, capNoticeQuote, lastRequest, renderCapBody, roundCapOf, DEFAULT_ROUND_CAP, ROUND_CAP_RULE, VERDICT_ARTIFACT, stripComments, DISPATCH_ACTOR, deltaSince, COMPARE_FILES_MAX,
+  DESCRIPTION_ONLY_NOTE, isRedlineNote, lastJudged, reviewRunsOf, verdictAsReview, mergeVerdicts, roundsAsked, isCapNotice, isWrittenCapNotice, capNoticeRounds, capNoticeQuote, lastRequest, renderCapBody, roundCapOf, DEFAULT_ROUND_CAP, ROUND_CAP_RULE, VERDICT_ARTIFACT, stripComments, DISPATCH_ACTOR, deltaSince, COMPARE_FILES_MAX,
 } from './review.mjs';
 import { deflateRawSync } from 'node:zlib';
+
+/** The italicised notes of a posted body, as renderBody writes them. */
+const notesIn = (body) => [...String(body).matchAll(/\n\n_([^\n]+)_(?=\n\n)/g)].map((m) => m[1]);
 import * as reviewModule from './review.mjs';
 import { HOLD_AFTER_ROUNDS, LOCAL_READS_KEY, LOCAL_READ_MAX_BYTES, localReadsDir, localReadFile, legacyLocalReadFile, localReadRecord, approvedLocally, holdApplies, stoppedAt, standsFrom } from './review.mjs';
 import { constants as fsConstants, openSync } from 'node:fs';
@@ -619,6 +622,7 @@ console.log('\n  earlier reviews on the PR');
   check('a line quoted only by an earlier review does not ground a finding at the head',
     oldCalls.model[0].messages[0].content.includes(gone) && oldCalls.model.length === 2 && JSON.stringify(oldCalls.model[1].messages.at(-1)).includes('not in the diff')
       && oldCalls.posted[0].body.includes('could be grounded') && !oldCalls.posted[0].body.includes(gone));
+    check('...and every note in that body is one the fix lane knows as a note', notesIn(oldCalls.posted[0].body).length > 0 && notesIn(oldCalls.posted[0].body).every(isRedlineNote));
 }
 {
   const { ctx, calls } = world({ reviews: [{ user: { login: REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: HEAD, html_url: 'old' }], turns: [submit(APPROVE)] });
@@ -667,6 +671,7 @@ console.log('\n  earlier reviews on the PR');
   const r = await runReview(ctx);
   check('still ungrounded after the repair: dropped, and the review fails closed with a note',
     r.verdict === 'REQUEST_CHANGES' && calls.posted[0].body.includes('could be grounded') && !calls.posted[0].body.includes('eval(userInput)'));
+    check('...and every note in that body is one the fix lane knows as a note', notesIn(calls.posted[0].body).length > 0 && notesIn(calls.posted[0].body).every(isRedlineNote));
 }
 {
   const { ctx, calls } = world({ turns: [submit({ ...APPROVE, findings: [GOOD] })] });
@@ -706,6 +711,7 @@ console.log('\n  earlier reviews on the PR');
     check('a claim first submitted on the last turn is not sent back: the review approves there, with the line',
       r.verdict === 'APPROVE' && calls.model.length === LIMITS.turns && calls.posted.length === 1 && calls.posted[0].event === 'APPROVE'
         && calls.posted[0].body.includes(DESCRIPTION_ONLY_NOTE));
+    check('...and every note in that body is one the fix lane knows as a note', notesIn(calls.posted[0].body).length > 0 && notesIn(calls.posted[0].body).every(isRedlineNote));
   }
   {
     // A claim in the description and, beside it, a wording finding on a source file: both are eased.
@@ -901,6 +907,7 @@ console.log('\n  the trust boundary');
     const r = await runReview(ctx);
     check('still a wording finding after the repair: dropped, and the review fails closed with a note',
       r.verdict === 'REQUEST_CHANGES' && calls.posted[0].body.includes('every blocking finding was about the wording of captured data') && !calls.posted[0].body.includes('process.env.X'));
+    check('...and every note in that body is one the fix lane knows as a note', notesIn(calls.posted[0].body).length > 0 && notesIn(calls.posted[0].body).every(isRedlineNote));
   }
   {
     const { ctx, calls } = world({ attributes: ATTRS, turns: [submit({ verdict: 'REQUEST_CHANGES', summary: 'Command injection in src/b.js.', findings: [injection], rule: 'none' })] });
