@@ -116,6 +116,11 @@ const BODY = [
     round.findings.length === 1 && round.findings[0].problem === `Could not read well enough to approve: ${reason}`, JSON.stringify(round.findings));
   const old = parseReviewBody(['**Verdict: request changes.** x', 'Could not read well enough to approve: src/old.js is binary.', 'rule:none', `<!-- redline:head=${HEAD} -->`].join('\n\n'));
   check('a body from before the reason was quoted is still read', old.findings.length === 1 && old.findings[0].problem === 'Could not read well enough to approve: src/old.js is binary.', JSON.stringify(old.findings));
+  const hand = parseReviewBody(`Please restore the deleted migration.\n\nCould not read well enough to approve: the binary fixture.\n\n<!-- redline:head=${HEAD} -->`);
+  check('a handwritten request with a paragraph that reads like the field keeps its whole text, both paragraphs',
+    hand.findings.length === 1 && /Please restore the deleted migration\./.test(hand.findings[0].problem) && /the binary fixture/.test(hand.findings[0].problem), JSON.stringify(hand.findings));
+  const handQuoted = parseReviewBody(`Please restore the deleted migration.\n\nCould not read well enough to approve:\n> the binary fixture.\n\n<!-- redline:head=${HEAD} -->`);
+  check('...and so does one that quotes it', handQuoted.findings.length === 1 && /Please restore the deleted migration\./.test(handQuoted.findings[0].problem), JSON.stringify(handQuoted.findings));
   const plain = parseReviewBody(`Please handle the empty page.\n\n<!-- redline:head=${HEAD} -->`);
   check('a body without the shape is one blocking finding with the text, marker dropped', plain.findings.length === 1 && plain.findings[0].severity === 'blocking' && plain.findings[0].problem === 'Please handle the empty page.' && plain.findings[0].file === null);
   check('an empty body has no findings', parseReviewBody('').findings.length === 0 && parseReviewBody(null).findings.length === 0);

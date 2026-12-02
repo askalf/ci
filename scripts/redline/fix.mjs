@@ -233,10 +233,13 @@ export function parseReviewBody(body) {
   // a reason over several lines comes whole, and the words inside a finding's suggestion are not it.
   // renderBody quotes every line of it under its label; a body from before that has it on the label's
   // own line, read to the next section.
-  const quoted = heads.some((h) => h[2] === 'Blocking') ? null
+  // Only in a body Redline wrote (it opens with its verdict line): a handwritten request keeps its
+  // whole text, a paragraph that happens to read like the field included.
+  const redlineBody = /^\*\*Verdict: [^*\n]+\*\*/.test(text.trim());
+  const quoted = !redlineBody || heads.some((h) => h[2] === 'Blocking') ? null
     : /\n\nCould not read well enough to approve:\n((?:>[^\n]*(?:\n|$))+)/.exec(text);
   const unreadAt = quoted ? [quoted[0], quoted[1].split('\n').filter((l) => l.startsWith('>')).map((l) => l.replace(/^> ?/, '')).join('\n')]
-    : heads.some((h) => h[2] === 'Blocking') ? null
+    : !redlineBody || heads.some((h) => h[2] === 'Blocking') ? null
     : /\n\nCould not read well enough to approve: ([\s\S]*?)(?=\n\n(?:Minor:[ \t]*\n|_[^_\n]+_[ \t]*(?:\n|$)|rule:[a-z0-9-]+[ \t]*(?:\n|$)|<!-- redline:head=)|\s*$)/.exec(text);
   if (unreadAt && unreadAt[1].trim()) findings.push({ n: findings.length + 1, severity: 'blocking', file: null, line: null, quote: '', problem: `Could not read well enough to approve: ${unreadAt[1].trim()}`, suggestion: '' });
   const minorAt = /^Minor:\s*$/m.exec(text);

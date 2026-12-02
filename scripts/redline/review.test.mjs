@@ -2758,7 +2758,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     check('localReadsDir: unset or blank is no directory, a path is read trimmed, and one that is not absolute is refused',
       localReadsDir(undefined) === '' && localReadsDir('') === '' && localReadsDir('  ') === '' && localReadsDir(' /var/lib/reads ') === '/var/lib/reads'
       && (() => { try { localReadsDir('reads'); return false; } catch (e) { return e.message === 'REDLINE_LOCAL_READS must be an absolute path'; } })());
-    check('localReadFile: one file a commit, repository (lowercased) and model, every other byte as %XX; the earlier name is the sha alone',
+    check('localReadFile: one file a commit, named for the sha-256 of the repository (lowercased) and the model; the earlier name is the sha alone',
       localReadFile('/d', HEAD, 'AskAlf/R', 'gpt-6.2-sol').replace(/\\/g, '/') === `/d/${HEAD}+${createHash('sha256').update('askalf/r\ngpt-6.2-sol').digest('hex')}.json`
       && localReadFile('/d', HEAD, 'askalf/r', 'M') !== localReadFile('/d', HEAD, 'askalf/r', 'm')
       && localReadFile('/d', HEAD, `${'o'.repeat(39)}/${'n'.repeat(100)}`, 'p'.repeat(70)).split(/[\\/]/).at(-1).length === 110
