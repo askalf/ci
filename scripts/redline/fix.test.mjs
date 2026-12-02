@@ -18,7 +18,7 @@ import {
   HISTORY, FIX_POSTER, appliedFixComments, fixVerdicts, historyFinding, allReviews, repoFixHistory, formatHistory,
   LESSONS, lessonsAccess, lessonQuery, fetchLessons,
   runIdentity, alteredInTransit, alteredLines, fixRead, fixSearch, UNFINISHED_PREFIX, unfinished, CONNECTION_CUT_CHARS, occurrences, shownText, shownView, writeWhole, WRITE_IO, WriteFailed, openRegular,
-  reviewVia, reviewRoundsOf, REVIEW_ROUNDS_DEFAULT, reviewAnswer, reviewSendBack, mergeBaseOf, packError,
+  reviewVia, reviewRoundsOf, REVIEW_ROUNDS_DEFAULT, reviewAnswer, reviewSendBack, mergeBaseOf, packError, mergeBaseAndAhead, reviewWindow,
 } from './fix.mjs';
 import { bumpCaller, fixCallerYaml, REVIEW_WORKFLOW, FIX_WORKFLOW, PUBLIC_TEXT_WORKFLOW, POST_WORKFLOW, CALLERS } from './pin.mjs';
 
@@ -752,7 +752,7 @@ const PR_FILES = [{ filename: 'src/b.js', status: 'modified', additions: 1, dele
 // The compare of the base with the reviewed head: by default the PR's files list, each with the
 // blob the reviewed tree holds at that path (none when it holds none), as GitHub would report it.
 const blobAt = (repo, p) => { const r = spawnSync('git', ['rev-parse', '-q', '--verify', `${repo.head}:${p}`], { cwd: repo.dir, encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : undefined; };
-function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewCommit, body = BODY, comments = [{ path: 'src/b.js', line: 1, body: 'Read it from the config instead.' }], dryRun = false, model = 'm', reviewUrl = REVIEW_URL, files = PR_FILES, compared = null, author = 'askalf', effort = '', priorReviews = [], reviewPages = null, mergeBase = null } = {}) {
+function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewCommit, body = BODY, comments = [{ path: 'src/b.js', line: 1, body: 'Read it from the config instead.' }], dryRun = false, model = 'm', reviewUrl = REVIEW_URL, files = PR_FILES, compared = null, author = 'askalf', effort = '', priorReviews = [], reviewPages = null, mergeBase = null, aheadBy = null } = {}) {
   const calls = { model: [], gh: [] };
   const head = prHead ?? repo.head;
   const compare = compared ?? files.map((f) => ({ ...f, sha: blobAt(repo, f.filename) }));
@@ -780,7 +780,7 @@ function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewC
     }
     if (p.endsWith('/files')) return json(u.searchParams.get('page') === '1' ? files : []);
     // Served for any head: a checkout that is not at the reviewed head is refused after this read.
-    if (/\/compare\/base0\.\.\.[0-9a-f]{40}$/.test(p)) return json({ files: compare, ...(mergeBase ? { merge_base_commit: { sha: mergeBase } } : {}) });
+    if (/\/compare\/base0\.\.\.[0-9a-f]{40}$/.test(p)) return json({ files: compare, ...(mergeBase ? { merge_base_commit: { sha: mergeBase } } : {}), ...(aheadBy !== null ? { ahead_by: aheadBy } : {}) });
     return json({ message: `unexpected ${p}` }, 404);
   };
   const out = join(repo.dir, '..', `redline-fix-out-${Math.random().toString(36).slice(2)}`);
@@ -2721,6 +2721,48 @@ process.exit(v === 'APPROVE' ? 0 : 1);
       r.outcome === 'fixed' && got === want && readFileSync(log, 'utf8').split('\n').filter(Boolean).length === 1, `${r.outcome} ${got} of ${want} ${r.notes ?? ''}`);
     rmSync(shallow, { recursive: true, force: true });
   }
+  {
+    // A topic from the root that merges a main fifty commits on: after a short deepen the root is
+    // reached through the topic while main's path back to it is still cut, so the root would be
+    // listed though it is not the pull request's. GitHub's ahead_by is the count the range must hold.
+    const dir = mkdtempSync(join(tmpdir(), 'redline-fix-review-root-'));
+    const g = (args) => sh(dir, ['-c', 'user.name=t', '-c', 'user.email=t@x', ...args]);
+    g(['init', '-q']); g(['config', 'core.autocrlf', 'false']);
+    mkdirSync(join(dir, 'src'));
+    writeFileSync(join(dir, 'src', 'b.js'), 'const y = 2;\n'); writeFileSync(join(dir, 'test.mjs'), 'process.exit(0);\n');
+    g(['add', '-A']); g(['commit', '-q', '-m', 'root']);
+    const root0 = sh(dir, ['rev-parse', 'HEAD']);
+    g(['checkout', '-q', '-b', 'main']);
+    for (let i = 0; i < 50; i++) { writeFileSync(join(dir, `m${i}.txt`), `${i}\n`); g(['add', '-A']); g(['commit', '-q', '-m', `main ${i}`]); }
+    const mainTip = sh(dir, ['rev-parse', 'HEAD']);
+    g(['checkout', '-q', '-b', 'topic', root0]);
+    writeFileSync(join(dir, 'src', 'b.js'), 'export const token = process.env.X;\nconst y = 2;\n'); g(['commit', '-q', '-am', 'feat: add token']);
+    g(['merge', '-q', '--no-ff', '-m', 'merge main', mainTip]);
+    const head = sh(dir, ['rev-parse', 'HEAD']);
+    const want = sh(dir, ['rev-list', head, `^${mainTip}`]).split('\n').filter(Boolean).sort();
+    const shallow = mkdtempSync(join(tmpdir(), 'redline-fix-shallow-root-'));
+    const url = pathToFileURL(dir).href;
+    sh(shallow, ['clone', '-q', '--depth=1', '--no-single-branch', url, '.']);
+    sh(shallow, ['checkout', '-q', head]);
+    const log = join(stubDir, 'log-shallow-root');
+    const list = join(stubDir, 'answers-shallow-root');
+    writeFileSync(log, ''); writeFileSync(list, 'approve');
+    const w = world({ dir: shallow, head }, { mergeBase: mainTip, aheadBy: want.length, turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
+    w.ctx.reviewCommand = [process.execPath, stub, log, list];
+    w.ctx.remoteUrl = url;
+    const { record: r } = await runFix(w.ctx);
+    const got = sh(shallow, ['rev-list', head, `^${mainTip}`]).split('\n').filter(Boolean).sort();
+    check('a cut in the merge base\'s history that would let the root in: deepened until the range is exactly the pull request\'s commits',
+      r.outcome === 'fixed' && JSON.stringify(got) === JSON.stringify(want), `${r.outcome} ${got.length} vs ${want.length} ${r.notes ?? ''}`);
+    rmSync(shallow, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+  check('reviewWindow: below the minimum the review is refused; above it the timeout is what is left less a minute, at most the review\'s cap',
+    /too few for a review/.test(reviewWindow(LIMITS.reviewMinMs - 1).error ?? '') && reviewWindow(LIMITS.reviewMinMs).timeout === LIMITS.reviewMinMs - 60_000
+    && reviewWindow(LIMITS.reviewMs * 3).timeout === LIMITS.reviewMs);
+  check('mergeBaseAndAhead: GitHub\'s ahead_by beside the merge base, null when it gives none',
+    (await mergeBaseAndAhead({ readToken: 'r', fetch: async () => ({ ok: true, status: 200, json: async () => ({ merge_base_commit: { sha: 'c'.repeat(40) }, ahead_by: 3 }), text: async () => '' }), sleep: async () => {}, now: () => 0 }, 'askalf/r', 'base0', 'd'.repeat(40))).aheadBy === 3
+    && (await mergeBaseAndAhead({ readToken: 'r', fetch: async () => ({ ok: true, status: 200, json: async () => ({ merge_base_commit: { sha: 'c'.repeat(40) } }), text: async () => '' }), sleep: async () => {}, now: () => 0 }, 'askalf/r', 'base0', 'd'.repeat(40))).aheadBy === null);
   check('packError: the error line of an uncaught throw, not node\'s version line after it',
     packError({ status: 1, stderr: 'file:///x/local.mjs:65\n    throw new Error(`git ...`);\n          ^\n\nError: git merge-base failed: \n    at git (file:///x/local.mjs:65:11)\n\nNode.js v22.23.3\n' }) === 'Error: git merge-base failed:'
     && packError({ status: 1, stderr: 'only this\n' }) === 'only this'

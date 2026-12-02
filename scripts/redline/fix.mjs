@@ -1436,10 +1436,27 @@ export function reviewSendBack(body) {
  * and the head names it (merge_base_commit). Throws on a failed read.
  */
 export async function mergeBaseOf(ctx, repo, baseSha, headSha) {
+  return (await mergeBaseAndAhead(ctx, repo, baseSha, headSha)).sha;
+}
+/**
+ * The merge base GitHub names for the pull request, and how many commits the head is ahead of it
+ * (ahead_by; null when GitHub gives none), which is how many commits the review's range holds.
+ */
+export async function mergeBaseAndAhead(ctx, repo, baseSha, headSha) {
   const c = await gh(ctx, `/repos/${repo}/compare/${baseSha}...${headSha}`);
   const sha = c?.merge_base_commit?.sha;
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new Error('GitHub named no merge base for the pull request');
-  return sha;
+  return { sha, aheadBy: Number.isInteger(c?.ahead_by) && c.ahead_by >= 0 ? c.ahead_by : null };
+}
+
+/**
+ * The reviewer's window from the time left in the run, read when it is about to start: an error
+ * below the review's minimum, else its timeout (at most LIMITS.reviewMs, a minute short of the end).
+ * Pure.
+ */
+export function reviewWindow(left) {
+  if (left < LIMITS.reviewMinMs) return { error: `${Math.round(left / 60_000)} minutes of the run were left when the review would start, too few for a review` };
+  return { timeout: Math.min(LIMITS.reviewMs, left - 60_000) };
 }
 
 /**
@@ -1723,12 +1740,13 @@ async function answerReview(ctx) {
   let beforePush = null;
   if (ctx.reviewCommand) {
     let mergeBase;
-    try { mergeBase = await mergeBaseOf(ctx, repo, pr.base.sha, headSha); } catch (e) { return refuse(`the review before the push cannot be prepared: ${e.message}`); }
+    let aheadBy = null;
+    try { ({ sha: mergeBase, aheadBy } = await mergeBaseAndAhead(ctx, repo, pr.base.sha, headSha)); } catch (e) { return refuse(`the review before the push cannot be prepared: ${e.message}`); }
     let trust = '';
     try { trust = await trustBoundary({ ...ctx, log: ctx.log }); } catch (e) { ctx.log?.(`  review before the push: no trust boundary is given (${e.message})`); }
     const reviews = await allReviews(ctx, repo, n);
     beforePush = {
-      command: ctx.reviewCommand, rounds: reviewRoundsOf(ctx.reviewRounds), mergeBase, trust,
+      command: ctx.reviewCommand, rounds: reviewRoundsOf(ctx.reviewRounds), mergeBase, aheadBy, trust,
       repo, pr, reviews,
       // The review being answered, as a verdict kept beside the posted ones: on a private
       // repository it is posted nowhere, and the review before the push checks its findings.
@@ -2310,9 +2328,14 @@ export async function workCheckout(ctx, job) {
     // commit and no shallow boundary (a commit whose parents were not fetched) lies in it.
     const isAncestor = (a, b) => git(root, genv, ['merge-base', '--is-ancestor', a, b], { allowFail: true }) !== null;
     const shallow = () => git(root, genv, ['rev-parse', '--is-shallow-repository']) === 'true';
+    // A cut in the merge base's own history can also leave in commits that are not the pull
+    // request's (an older commit the head reaches that the merge base reaches too, through what was
+    // not fetched): the range then holds more commits than GitHub counts (ahead_by), and is deepened.
     const rangeWhole = (mb) => {
       if (!isAncestor(mb, start)) return false;
       if (!shallow()) return true;
+      const ahead = job.review.aheadBy;
+      if (ahead !== null && Number(git(root, genv, ['rev-list', '--count', start, `^${mb}`])) !== ahead) return false;
       const cut = new Set(readFileSync(git(root, genv, ['rev-parse', '--git-path', 'shallow']).replace(/^(?![\\/]|[A-Za-z]:)/, `${root}/`), 'utf8').split('\n').filter(Boolean));
       return !git(root, genv, ['rev-list', start, `^${mb}`]).split('\n').some((c) => cut.has(c));
     };
@@ -2361,7 +2384,10 @@ export async function workCheckout(ctx, job) {
         { cwd: root, env: genv, maxBuffer: LIMITS.packBytes, timeout: 120_000 });
       rmSync(optsFile, { force: true });
       if (packed.status !== 0) return { error: `the change could not be packed: ${packError(packed)}` };
-      const timeout = Math.min(LIMITS.reviewMs, deadline - ctx.now() - 60_000);
+      // The time left read when the reviewer is about to start, after the fetches and the pack.
+      const win = reviewWindow(deadline - ctx.now());
+      if (win.error) return { error: win.error };
+      const timeout = win.timeout;
       const r = spawnSync(rv.command[0], rv.command.slice(1), { input: packed.stdout, env: { PATH: genv.PATH ?? process.env.PATH ?? '' }, maxBuffer: LIMITS.reviewOutBytes, timeout });
       if (r.error && r.error.code === 'ETIMEDOUT') return { error: `the review did not finish in ${Math.round(timeout / 60_000)} minutes` };
       if (r.error) return { error: `the review command could not run (${r.error.code ?? r.error.message})` };
