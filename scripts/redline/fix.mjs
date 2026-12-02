@@ -211,6 +211,12 @@ function splitPlace(place) {
  */
 export function parseReviewBody(body) {
   const text = String(body ?? '').replace(/\r\n/g, '\n');
+  // A body Redline wrote opens with one of its two verdict lines. Anything else is a request a person
+  // wrote: its whole text is the one item, before any section in it could stand in for the rest.
+  if (!/^\*\*Verdict: (?:approve|request changes)\.\*\*/.test(text.trim())) {
+    const plain = text.replace(/<!-- redline:head=[0-9a-f]+ -->/g, '').trim();
+    return { summary: '', findings: plain ? [{ n: 1, severity: 'blocking', file: null, line: null, quote: '', problem: plain, suggestion: '' }] : [], rule: /^rule:([a-z0-9-]+)\s*$/m.exec(text)?.[1] ?? null };
+  }
   const findings = [];
   const heads = [...text.matchAll(/^### (\d+)\. (Blocking|Minor): `([^`\n]+)`\s*$/gm)];
   for (let i = 0; i < heads.length; i++) {
@@ -233,13 +239,11 @@ export function parseReviewBody(body) {
   // a reason over several lines comes whole, and the words inside a finding's suggestion are not it.
   // renderBody quotes every line of it under its label; a body from before that has it on the label's
   // own line, read to the next section.
-  // Only in a body Redline wrote (it opens with its verdict line): a handwritten request keeps its
-  // whole text, a paragraph that happens to read like the field included.
-  const redlineBody = /^\*\*Verdict: [^*\n]+\*\*/.test(text.trim());
-  const quoted = !redlineBody || heads.some((h) => h[2] === 'Blocking') ? null
+  // A body Redline wrote (the check above), with no blocking finding: the reason it could not read.
+  const quoted = heads.some((h) => h[2] === 'Blocking') ? null
     : /\n\nCould not read well enough to approve:\n((?:>[^\n]*(?:\n|$))+)/.exec(text);
   const unreadAt = quoted ? [quoted[0], quoted[1].split('\n').filter((l) => l.startsWith('>')).map((l) => l.replace(/^> ?/, '')).join('\n')]
-    : !redlineBody || heads.some((h) => h[2] === 'Blocking') ? null
+    : heads.some((h) => h[2] === 'Blocking') ? null
     : /\n\nCould not read well enough to approve: ([\s\S]*?)(?=\n\n(?:Minor:[ \t]*\n|_[^_\n]+_[ \t]*(?:\n|$)|rule:[a-z0-9-]+[ \t]*(?:\n|$)|<!-- redline:head=)|\s*$)/.exec(text);
   if (unreadAt && unreadAt[1].trim()) findings.push({ n: findings.length + 1, severity: 'blocking', file: null, line: null, quote: '', problem: `Could not read well enough to approve: ${unreadAt[1].trim()}`, suggestion: '' });
   const minorAt = /^Minor:\s*$/m.exec(text);

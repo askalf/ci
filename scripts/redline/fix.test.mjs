@@ -119,6 +119,11 @@ const BODY = [
   const hand = parseReviewBody(`Please restore the deleted migration.\n\nCould not read well enough to approve: the binary fixture.\n\n<!-- redline:head=${HEAD} -->`);
   check('a handwritten request with a paragraph that reads like the field keeps its whole text, both paragraphs',
     hand.findings.length === 1 && /Please restore the deleted migration\./.test(hand.findings[0].problem) && /the binary fixture/.test(hand.findings[0].problem), JSON.stringify(hand.findings));
+  const handMinor = parseReviewBody(`Please restore the deleted migration.\n\nMinor:\n- \`src/a.js:3\`: The name is unclear.\n\n<!-- redline:head=${HEAD} -->`);
+  check('a handwritten request with a minor list is one item, its whole text', handMinor.findings.length === 1 && handMinor.findings[0].severity === 'blocking'
+    && /Please restore the deleted migration\./.test(handMinor.findings[0].problem) && /The name is unclear\./.test(handMinor.findings[0].problem), JSON.stringify(handMinor.findings));
+  const madeUp = parseReviewBody(`**Verdict: hold** Please restore the deleted migration.\n\nMinor:\n- \`src/a.js:3\`: x\n\n<!-- redline:head=${HEAD} -->`);
+  check('...and so is one that opens with a verdict Redline never writes', madeUp.findings.length === 1 && /Please restore/.test(madeUp.findings[0].problem), JSON.stringify(madeUp.findings));
   const handQuoted = parseReviewBody(`Please restore the deleted migration.\n\nCould not read well enough to approve:\n> the binary fixture.\n\n<!-- redline:head=${HEAD} -->`);
   check('...and so does one that quotes it', handQuoted.findings.length === 1 && /Please restore the deleted migration\./.test(handQuoted.findings[0].problem), JSON.stringify(handQuoted.findings));
   const plain = parseReviewBody(`Please handle the empty page.\n\n<!-- redline:head=${HEAD} -->`);
