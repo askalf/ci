@@ -161,8 +161,8 @@ An author
 from outside the repository cannot run the review on the host, so no hold is put on one. A
 dispatch with `reread` reads a held head, as it reads one past the cap.
 
-A record is a file named `<full sha>+<owner%2Fname>+<model>.json` (the repository lowercased, and
-any character but `A-Za-z0-9._-` written as `%XX`), one per commit, repository and model, that holds
+A record is a file named `<full sha>+<binding>.json`, the binding the sha-256 (hex) of the
+repository lowercased, a newline and the model, one per commit, repository and model, that holds
 `{"version":2,"head_sha":"<sha>","repo":"<owner/name>","model":"<model id>","verdict":"APPROVE","at":"<time>"}`
 in at most 4,096 bytes. A record of that version under the earlier name, `<full sha>.json`, is still
 read; none is written there. It is
@@ -399,8 +399,8 @@ when the change routes there.
 
 When the host's settings name a directory in `REDLINE_LOCAL_READS` (the models file's, else the
 env file's, else the environment's, as the review in CI reads it), `review` puts an approval on
-record there: `<directory>/<full sha>.json` for the
-commit it reviewed, written whole under another name and moved into place. The record is given
+record there: `<directory>/<full sha>+<binding>.json` (above) for the
+commit it reviewed, the repository its pack names and the model it was read on, written whole under another name and moved into place. The record is given
 to the directory's group and made readable by it (mode 0640), whatever the writer's own group
 and umask are. The group and the mode are changed on the file the command opened and not by its
 name, so they cannot reach something another writer of the directory puts under that name or

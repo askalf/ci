@@ -3,6 +3,7 @@
 
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync, rmSync, existsSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -2299,6 +2300,13 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     roundsAsked([postedRow(sha(1), 'CHANGES_REQUESTED'), postedRow(sha(1), 'CHANGES_REQUESTED'), postedRow(HEAD, 'CHANGES_REQUESTED'), { ...postedRow(sha(3), 'CHANGES_REQUESTED'), user: { login: 'someone' } }, postedRow(sha(4), 'CHANGES_REQUESTED')], HEAD) === 2);
   // A cap notice as renderCapBody writes it, at a head no model read.
   const capRow = (head, quoted = 'The loop skips the last item.') => ({ ...postedRow(head, 'CHANGES_REQUESTED'), body: renderCapBody(4, 4, { commit_id: sha(9), body: quoted }, head) });
+  check('a cap footer needs its head marker: a body that ends on the rule line alone is no notice',
+    !isCapNotice({ ...postedRow(sha(5), 'CHANGES_REQUESTED'), body: '**Verdict: request changes.** x\n\nThe last line names\n\nrule:round-cap' }));
+  check('a submitted review cannot take the cap\'s slug for its footer',
+    checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ severity: 'blocking', file: 'a.js', quote: 'x', problem: 'Wrong.' }], rule: ROUND_CAP_RULE }).review?.rule === 'none');
+  const crlf = { ...capRow(sha(5)), body: capRow(sha(5)).body.replace(/\n/g, '\r\n') };
+  check('a notice read back with CRLF breaks is the same notice, with its count and its quote',
+    isCapNotice(crlf) && isWrittenCapNotice(crlf) && capNoticeRounds(crlf) === 4 && capNoticeQuote(crlf)?.body === 'The loop skips the last item.');
   check('isCapNotice: the cap\'s own request is one; a model request, an approval, or a quote of the rule mid-line is not',
     isCapNotice(capRow(sha(5))) && !isCapNotice(postedRow(sha(5), 'CHANGES_REQUESTED'))
     && !isCapNotice({ ...capRow(sha(5)), state: 'APPROVED' }) && !isCapNotice({ ...postedRow(sha(5), 'CHANGES_REQUESTED'), body: 'see rule:round-cap in the README' }));
@@ -2751,8 +2759,9 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       localReadsDir(undefined) === '' && localReadsDir('') === '' && localReadsDir('  ') === '' && localReadsDir(' /var/lib/reads ') === '/var/lib/reads'
       && (() => { try { localReadsDir('reads'); return false; } catch (e) { return e.message === 'REDLINE_LOCAL_READS must be an absolute path'; } })());
     check('localReadFile: one file a commit, repository (lowercased) and model, every other byte as %XX; the earlier name is the sha alone',
-      localReadFile('/d', HEAD, 'AskAlf/R', 'gpt-6.2-sol').replace(/\\/g, '/') === `/d/${HEAD}+askalf%2Fr+gpt-6.2-sol.json`
-      && localReadFile('/d', HEAD, 'askalf/r', 'm+x/y').replace(/\\/g, '/') === `/d/${HEAD}+askalf%2Fr+m%2Bx%2Fy.json`
+      localReadFile('/d', HEAD, 'AskAlf/R', 'gpt-6.2-sol').replace(/\\/g, '/') === `/d/${HEAD}+${createHash('sha256').update('askalf/r\ngpt-6.2-sol').digest('hex')}.json`
+      && localReadFile('/d', HEAD, 'askalf/r', 'M') !== localReadFile('/d', HEAD, 'askalf/r', 'm')
+      && localReadFile('/d', HEAD, `${'o'.repeat(39)}/${'n'.repeat(100)}`, 'p'.repeat(70)).split(/[\\/]/).at(-1).length === 110
       && legacyLocalReadFile('/d', HEAD).replace(/\\/g, '/') === `/d/${HEAD}.json`);
     check('localReadRecord: the record names the commit, repository and model', true
       && JSON.stringify(localReadRecord(HEAD, 't', 'askalf/r', 'm')) === JSON.stringify({ version: 2, head_sha: HEAD, repo: 'askalf/r', model: 'm', verdict: 'APPROVE', at: 't' }));

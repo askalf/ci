@@ -125,7 +125,7 @@ import { join, resolve, relative, isAbsolute, sep, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { request as httpRequest } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { ACTIONS, CALLERS, CI_REPO } from './pin.mjs';
 import { zipEntry } from './zip.mjs';
 
@@ -649,7 +649,8 @@ export function checkSubmission(input) {
   // all, saying what it could not read, still asks.
   const graded = findings.map((f) => ((ADVISORY_RULES.has(f.rule) || isDescriptionFinding(f)) && f.severity === 'blocking' ? { ...f, severity: 'minor' } : f));
   const eased = input.verdict === 'REQUEST_CHANGES' && blocked && !graded.some((f) => f.severity === 'blocking');
-  const rule = !eased && typeof input.rule === 'string' && /^[a-z0-9-]{1,40}$/.test(input.rule) ? input.rule : 'none';
+  // round-cap is renderCapBody's footer alone: a submitted review never carries it.
+  const rule = !eased && typeof input.rule === 'string' && /^[a-z0-9-]{1,40}$/.test(input.rule) && input.rule !== ROUND_CAP_RULE ? input.rule : 'none';
   const descriptionOnly = eased && findings.some((f) => f.severity === 'blocking' && isDescriptionFinding(f));
   return { review: { verdict: eased ? 'APPROVE' : input.verdict, summary: input.summary.trim(), findings: graded, rule, ...(unread ? { unread } : {}) }, descriptionOnly };
 }
@@ -788,12 +789,12 @@ export function isCapNotice(r) {
  * then the head marker. Read on the raw body, at its end only, so neither a quoted review (which can
  * hold an unmatched comment opener) nor a rule line inside a finding decides it. Pure.
  */
-const FOOTER = /(?:^|\n)rule:([a-z0-9-]{1,40})[ \t]*(?:\r?\n\s*<!-- redline:head=[0-9a-f]{7,40} -->)?\s*$/;
+const FOOTER = /(?:^|\n)rule:([a-z0-9-]{1,40})[ \t]*\r?\n\s*<!-- redline:head=[0-9a-f]{7,40} -->\s*$/;
 function footerRule(body) {
   return FOOTER.exec(String(body ?? ''))?.[1] ?? null;
 }
 /** A cap notice's raw body without its footer (the rule line and the head marker). */
-const withoutFooter = (body) => String(body ?? '').replace(FOOTER, '').trim();
+const withoutFooter = (body) => String(body ?? '').replace(/\r\n/g, '\n').replace(FOOTER, '').trim();
 /** Redline's own verdict on a head it read: its login, not a deterministic approval, not a cap. */
 const isRead = (r) => isReviewer(r) && !isCapNotice(r);
 
@@ -850,15 +851,16 @@ export function localReadsDir(value) {
   return dir;
 }
 
-/** A part of a record's name: [A-Za-z0-9._-] kept, any other byte as %XX, so `+` only separates parts. */
-const recordNamePart = (s) => [...Buffer.from(String(s), 'utf8')]
-  .map((b) => (/[A-Za-z0-9._-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, '0')}`)).join('');
 /**
  * Where the record of an approving local review of `headSha`, read as `repo` on `model`, is kept in
- * `dir`: `<sha>+<owner%2Fname, lowercased>+<model>.json`. One file per commit, repository and model,
- * so an approval of the same commit for another repository or on another model never replaces it.
+ * `dir`: `<sha>+<binding>.json`, the binding the sha-256 (hex) of the repository lowercased, a
+ * newline, and the model exactly. One file per commit, repository and model, so an approval of the
+ * same commit for another repository or on another model never replaces it; a fixed 110 bytes
+ * whatever the names, and lowercase hex, so neither a long name nor a volume that ignores case
+ * changes it. The record's own JSON still names both, and is checked.
  */
-export const localReadFile = (dir, headSha, repo, model) => join(dir, `${headSha}+${recordNamePart(String(repo).toLowerCase())}+${recordNamePart(model)}.json`);
+export const localReadFile = (dir, headSha, repo, model) =>
+  join(dir, `${headSha}+${createHash('sha256').update(`${String(repo).toLowerCase()}\n${String(model)}`, 'utf8').digest('hex')}.json`);
 /** The name a record had before it named the repository and model: still read, never written. */
 export const legacyLocalReadFile = (dir, headSha) => join(dir, `${headSha}.json`);
 

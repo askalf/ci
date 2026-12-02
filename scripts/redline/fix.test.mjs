@@ -20,6 +20,7 @@ import {
   runIdentity, alteredInTransit, alteredLines, fixRead, fixSearch, UNFINISHED_PREFIX, unfinished, CONNECTION_CUT_CHARS, occurrences, shownText, shownView, writeWhole, WRITE_IO, WriteFailed, openRegular,
   reviewVia, reviewRoundsOf, REVIEW_ROUNDS_DEFAULT, reviewAnswer, reviewSendBack, mergeBaseOf,
 } from './fix.mjs';
+import { renderBody } from './review.mjs';
 import { bumpCaller, fixCallerYaml, REVIEW_WORKFLOW, FIX_WORKFLOW, PUBLIC_TEXT_WORKFLOW, POST_WORKFLOW, CALLERS } from './pin.mjs';
 
 let pass = 0;
@@ -102,6 +103,13 @@ const BODY = [
   check('a request with no blocking finding brings what it could not read to the fix as its first item, ahead of a minor one',
     ur.findings.length === 2 && ur.findings[0].severity === 'blocking' && ur.findings[0].problem === 'Could not read well enough to approve: src/big.js stops at line 400 in the diff.'
     && ur.findings[1].severity === 'minor' && ur.findings[1].file === 'src/a.js', JSON.stringify(ur.findings));
+  const twoLines = renderBody({ summary: 'Read in part.', findings: [], rule: 'none', unread: 'src/big.js\nlines 400 to 900 are past the diff.' }, 'REQUEST_CHANGES', HEAD);
+  const tl = parseReviewBody(twoLines);
+  check('a reason over two lines reaches the fix whole', tl.findings.length === 1 && tl.findings[0].problem === 'Could not read well enough to approve: src/big.js\nlines 400 to 900 are past the diff.', JSON.stringify(tl.findings));
+  const labelled = renderBody({ summary: 'One issue.', rule: 'none', findings: [{ severity: 'blocking', file: 'src/a.js', line: 2, quote: 'x', problem: 'Wrong.', suggestion: 'fix it\nCould not read well enough to approve: kept as text' }] }, 'REQUEST_CHANGES', HEAD);
+  const lb = parseReviewBody(labelled);
+  check('the label inside a blocking finding\'s suggestion is not an unread item, and the suggestion stays whole',
+    lb.findings.length === 1 && lb.findings[0].suggestion === 'fix it\nCould not read well enough to approve: kept as text', JSON.stringify(lb.findings));
   const plain = parseReviewBody(`Please handle the empty page.\n\n<!-- redline:head=${HEAD} -->`);
   check('a body without the shape is one blocking finding with the text, marker dropped', plain.findings.length === 1 && plain.findings[0].severity === 'blocking' && plain.findings[0].problem === 'Please handle the empty page.' && plain.findings[0].file === null);
   check('an empty body has no findings', parseReviewBody('').findings.length === 0 && parseReviewBody(null).findings.length === 0);
