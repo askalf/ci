@@ -132,6 +132,21 @@ const BODY = [
   const example = parseReviewBody(`Please keep the marker line in the docs:\n\n<!-- redline:head=${HEAD} -->\n\nas it is.\n\n<!-- redline:head=${HEAD} -->`);
   check('a head marker in the middle of a handwritten request is kept; only the closing one is taken off',
     example.findings.length === 1 && example.findings[0].problem.includes(`<!-- redline:head=${HEAD} -->\n\nas it is.`) && !example.findings[0].problem.endsWith('-->'), JSON.stringify(example));
+  const listEnd = parseReviewBody(renderBody({ summary: 'Could not finish.', rule: 'none', unread: 'The diff is incomplete.\n\nMinor:\n- `a.js`: missing from the checkout', findings: [] }, 'REQUEST_CHANGES', HEAD));
+  const listBrief = buildBrief({ pr: { number: 7, title: 't', body: '', head: { ref: 'f' }, base: { ref: 'main', repo: { full_name: 'askalf/r' } } }, files: [], headSha: HEAD, review: listEnd, items: [], plan: { pm: 'npm', scripts: [] }, installNote: 'ok', diff: '' });
+  check('a reason that ends in what reads as a minor list reaches the brief as posted, whatever the fields read',
+    listEnd.fields === true && listBrief.includes('Could not read well enough to approve: The diff is incomplete.\n\nMinor:\n- `a.js`: missing from the checkout') && listBrief.includes('The review as posted.'), listBrief.slice(-600));
+  const noteEnd = parseReviewBody(renderBody({ summary: 'Could not finish.', rule: 'none', unread: 'The last review said:\n\n_1 finding(s) dropped: their quotes are not in the diff._', findings: [] }, 'REQUEST_CHANGES', HEAD));
+  const noteBrief = buildBrief({ pr: { number: 7, title: 't', body: '', head: { ref: 'f' }, base: { ref: 'main', repo: { full_name: 'askalf/r' } } }, files: [], headSha: HEAD, review: noteEnd, items: [], plan: { pm: 'npm', scripts: [] }, installNote: 'ok', diff: '' });
+  check('...and so does one that ends in a copy of a Redline note', noteBrief.includes('The last review said:\n\n_1 finding(s) dropped: their quotes are not in the diff._'), noteBrief.slice(-600));
+  const indented = parseReviewBody(`    const x = read();\n    use(x);\n\nPlease handle the empty case.\n\n<!-- redline:head=${HEAD} -->`);
+  check('a handwritten body keeps its leading indentation; only the closing marker comes off', indented.findings.length === 1 && indented.fields === false
+    && indented.findings[0].problem === '    const x = read();\n    use(x);\n\nPlease handle the empty case.', JSON.stringify(indented));
+  const indentedVerdict = parseReviewBody(`    **Verdict: approve.** An example.\n\n<!-- redline:head=${HEAD} -->`);
+  check('an indented verdict line is an example, not a verdict', indentedVerdict.fields === false && indentedVerdict.findings[0].problem === '    **Verdict: approve.** An example.', JSON.stringify(indentedVerdict));
+  check('a body that is only a head marker has no findings', parseReviewBody(`\n\n<!-- redline:head=${HEAD} -->\n`).findings.length === 0);
+  const wholeBrief = buildBrief({ pr: { number: 7, title: 't', body: '', head: { ref: 'f' }, base: { ref: 'main', repo: { full_name: 'askalf/r' } } }, files: [], headSha: HEAD, review: indented, items: [], plan: { pm: 'npm', scripts: [] }, installNote: 'ok', diff: '' });
+  check('a body read whole is in the brief once, as its finding', !wholeBrief.includes('The review as posted.') && wholeBrief.split('Please handle the empty case.').length === 2);
   const known = parseReviewBody(BODY);
   check('Redline\'s own note, rule line and head marker are in no item', !known.findings.some((f) => /dropped|rule:|redline:head/.test([f.problem, f.quote, f.suggestion].join('\n'))));
   const approve = parseReviewBody(renderBody({ summary: 'Fine.', rule: 'none', unread: 'ignored', findings: [{ severity: 'minor', file: 'a.js', line: null, problem: 'x' }] }, 'APPROVE', HEAD, [DESCRIPTION_ONLY_NOTE]));

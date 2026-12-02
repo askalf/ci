@@ -444,7 +444,7 @@ export const DESCRIPTION_ONLY_NOTE = 'The review asked for changes only for find
 /**
  * Every note runReview adds to a body (italicised by renderBody), as the fix lane recognises one: a note
  * is Redline's word about its own review, never part of what it asks for. A new note is added here too;
- * until it is, the fix lane takes a body carrying it as a request a person wrote, whole.
+ * until it is, the fix lane reads it as text of the request: in the field before it, or in the whole body.
  */
 const NOTE_FORMS = [
   /^\d+ finding\(s\) dropped: their quotes are not in the diff\.$/,

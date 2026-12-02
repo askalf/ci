@@ -209,29 +209,34 @@ function splitPlace(place) {
  * Returns { summary, findings: [{ n, severity, file, line, quote, problem, suggestion }], rule }.
  *
  * Fields are read only from a body renderBody would write for them: the fields read are rendered again
- * and must give the body back, every character, so nothing in it is outside a field. Only the parts
- * that are not a request are left out: the notes Redline adds about its own review (isRedlineNote), the
- * rule line and the head marker. Any other body (one a person wrote, one edited, one whose request is
- * only in a note) is one blocking finding carrying its whole text, only a closing head marker taken off.
+ * and must give the body back, every character. Field text is free, so two readings can give the same
+ * body (a reason that ends in what reads as a minor list); `text`, the body as posted with only its
+ * closing head marker taken off, goes into the brief beside the fields (buildBrief), so no reading can
+ * drop or relabel what was asked. Any other body (one a person wrote, one edited, one whose request is
+ * only in its notes) is one blocking finding carrying that text, and `fields` is false.
  */
 export function parseReviewBody(body) {
   const text = String(body ?? '').replace(/\r\n/g, '\n');
-  const whole = () => {
-    const plain = text.replace(/\s*<!-- redline:head=[0-9a-f]+ -->\s*$/, '').trim();
-    return { summary: '', findings: plain ? [{ n: 1, severity: 'blocking', file: null, line: null, quote: '', problem: plain, suggestion: '' }] : [], rule: /^rule:([a-z0-9-]+)\s*$/m.exec(text)?.[1] ?? null };
-  };
-  const read = readRendered(text.trim());
+  // Only the closing marker and the blank lines before it come off: a body's own leading indentation
+  // (a code example) stays as it was.
+  const marker = /\n*[ \t]*<!-- redline:head=[0-9a-f]+ -->\s*$/.exec(text);
+  const plain = (marker ? text.slice(0, marker.index) : text).replace(/\s+$/, '');
+  const whole = () => ({
+    summary: '', fields: false, text: plain, rule: /^rule:([a-z0-9-]+)\s*$/m.exec(text)?.[1] ?? null,
+    findings: plain.trim() ? [{ n: 1, severity: 'blocking', file: null, line: null, quote: '', problem: plain, suggestion: '' }] : [],
+  });
+  const read = readRendered(text.replace(/\s+$/, ''));
   // A request with no blocking finding and nothing it could not read asks for what its notes say (every
   // blocking finding was dropped): the whole text is the request.
   if (!read || (read.verdict === 'REQUEST_CHANGES' && !read.review.unread && !read.review.findings.some((f) => f.severity === 'blocking'))) return whole();
   const trailing = (s) => s.replace(/[ \t]+$/gm, '');
-  if (trailing(renderBody(read.review, read.verdict, read.head, read.notes)) !== trailing(text.trim())) return whole();
+  if (trailing(renderBody(read.review, read.verdict, read.head, read.notes)) !== trailing(text.replace(/\s+$/, ''))) return whole();
   const { summary, findings, unread, rule } = read.review;
   const blocking = findings.filter((f) => f.severity === 'blocking');
   const minor = findings.filter((f) => f.severity === 'minor');
   // What a request could not read is what it asks for: an item ahead of any minor finding.
   const items = [...blocking, ...(unread ? [{ severity: 'blocking', file: null, line: null, quote: '', problem: `Could not read well enough to approve: ${unread}`, suggestion: '' }] : []), ...minor];
-  return { summary, findings: items.map((f, i) => ({ ...f, n: i + 1 })), rule: read.verdict === 'REQUEST_CHANGES' ? rule : null };
+  return { summary, findings: items.map((f, i) => ({ ...f, n: i + 1 })), rule: read.verdict === 'REQUEST_CHANGES' ? rule : null, fields: true, text: plain };
 }
 
 /**
@@ -1356,6 +1361,8 @@ export function buildBrief({ pr, files, headSha, review, items, plan, installNot
       : []),
     '', `Review summary: ${review.summary || '(none)'}`,
     '', `Findings (${findings.length}):`, ...findings.map(formatFinding),
+    // The fields are one reading of the body; the body as posted is what was asked (parseReviewBody).
+    ...(review.fields && review.text ? ['', 'The review as posted. The findings above are read from it; where the two differ, this text is what was asked:', review.text] : []),
     '', `Inline comments (${items.length}):`, ...items.map((c, i) => `[${i + 1}] ${c.path}${c.line ? `:${c.line}` : ''}\n${c.body}`),
     ...(lessons.length
       ? ['', `Lessons this lane drew from its earlier fixes that fell short (${lessons.length}). General advice, background only: the findings above are what this run answers.`, ...lessons.map((l) => `- ${l}`)]
