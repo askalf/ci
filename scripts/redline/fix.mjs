@@ -211,12 +211,20 @@ function splitPlace(place) {
  */
 export function parseReviewBody(body) {
   const text = String(body ?? '').replace(/\r\n/g, '\n');
-  // A body Redline wrote opens with one of its two verdict lines. Anything else is a request a person
-  // wrote: its whole text is the one item, before any section in it could stand in for the rest.
-  if (!/^\*\*Verdict: (?:approve|request changes)\.\*\*/.test(text.trim())) {
-    const plain = text.replace(/<!-- redline:head=[0-9a-f]+ -->/g, '').trim();
-    return { summary: '', findings: plain ? [{ n: 1, severity: 'blocking', file: null, line: null, quote: '', problem: plain, suggestion: '' }] : [], rule: /^rule:([a-z0-9-]+)\s*$/m.exec(text)?.[1] ?? null };
-  }
+  const item = (problem) => ({ n: 1, severity: 'blocking', file: null, line: null, quote: '', problem, suggestion: '' });
+  const ruleOf = () => /^rule:([a-z0-9-]+)\s*$/m.exec(text)?.[1] ?? null;
+  // A request a person wrote, or one with any text the review format does not account for: its whole
+  // text is the one item, only a closing head marker taken off, so nothing a reviewer wrote is lost.
+  const whole = () => {
+    const plain = text.replace(/\s*<!-- redline:head=[0-9a-f]+ -->\s*$/, '').trim();
+    return { summary: '', findings: plain ? [item(plain)] : [], rule: ruleOf() };
+  };
+  const lead = /^\s*\*\*Verdict: (?:approve|request changes)\.\*\*([^\n]*)/.exec(text);
+  if (!lead) return whole();
+  // Every part the format accounts for is marked; any other text left over makes the body a whole.
+  const covered = new Uint8Array(text.length);
+  const cover = (from, to) => covered.fill(1, from, to);
+  cover(lead.index, lead.index + lead[0].length);
   const findings = [];
   const heads = [...text.matchAll(/^### (\d+)\. (Blocking|Minor): `([^`\n]+)`\s*$/gm)];
   for (let i = 0; i < heads.length; i++) {
@@ -225,6 +233,7 @@ export function parseReviewBody(body) {
     let section = text.slice(h.index + h[0].length, end);
     const cut = section.search(/^(?:Minor:\s*$|rule:[a-z0-9-]+\s*$|<!-- redline:head=|_[^_\n]+_\s*$)/m);
     if (cut >= 0) section = section.slice(0, cut);
+    cover(h.index, h.index + h[0].length + section.length);
     const quote = section.split('\n').filter((l) => l.startsWith('>')).map((l) => l.replace(/^> ?/, '')).join('\n').trim();
     let rest = section.split('\n').filter((l) => !l.startsWith('>')).join('\n');
     let suggestion = '';
@@ -234,34 +243,42 @@ export function parseReviewBody(body) {
     findings.push({ n: Number(h[1]), severity: h[2].toLowerCase(), file, line, quote, problem: rest.trim(), suggestion });
   }
   // What a request with no blocking finding could not read is what it asks for: the fix's first item.
-  // Only a request with no blocking finding carries it (checkSubmission), and renderBody writes it as
-  // its own paragraph after the summary: it runs to the next section the body has, or to its end, so
-  // a reason over several lines comes whole, and the words inside a finding's suggestion are not it.
   // renderBody quotes every line of it under its label; a body from before that has it on the label's
   // own line, read to the next section.
-  // A body Redline wrote (the check above), with no blocking finding: the reason it could not read.
-  const quoted = heads.some((h) => h[2] === 'Blocking') ? null
-    : /\n\nCould not read well enough to approve:\n((?:>[^\n]*(?:\n|$))+)/.exec(text);
-  const unreadAt = quoted ? [quoted[0], quoted[1].split('\n').filter((l) => l.startsWith('>')).map((l) => l.replace(/^> ?/, '')).join('\n')]
-    : heads.some((h) => h[2] === 'Blocking') ? null
-    : /\n\nCould not read well enough to approve: ([\s\S]*?)(?=\n\n(?:Minor:[ \t]*\n|_[^_\n]+_[ \t]*(?:\n|$)|rule:[a-z0-9-]+[ \t]*(?:\n|$)|<!-- redline:head=)|\s*$)/.exec(text);
-  if (unreadAt && unreadAt[1].trim()) findings.push({ n: findings.length + 1, severity: 'blocking', file: null, line: null, quote: '', problem: `Could not read well enough to approve: ${unreadAt[1].trim()}`, suggestion: '' });
-  const minorAt = /^Minor:\s*$/m.exec(text);
-  if (minorAt) {
-    for (const l of text.slice(minorAt.index + minorAt[0].length).split('\n')) {
-      const m = /^- `([^`]+)`: (.*)$/.exec(l);
-      if (!m) { if (l.trim()) break; continue; }
-      const { file, line } = splitPlace(m[1]);
-      findings.push({ n: findings.length + 1, severity: 'minor', file, line, quote: '', problem: m[2].trim(), suggestion: '' });
+  if (!heads.some((h) => h[2] === 'Blocking')) {
+    const quoted = /\n\nCould not read well enough to approve:\n((?:>[^\n]*(?:\n|$))+)/.exec(text);
+    const legacy = quoted ? null
+      : /\n\nCould not read well enough to approve: ([\s\S]*?)(?=\n\n(?:Minor:[ \t]*\n|_[^_\n]+_[ \t]*(?:\n|$)|rule:[a-z0-9-]+[ \t]*(?:\n|$)|<!-- redline:head=)|\s*$)/.exec(text);
+    const m = quoted ?? legacy;
+    const reason = quoted ? quoted[1].split('\n').filter((l) => l.startsWith('>')).map((l) => l.replace(/^> ?/, '')).join('\n').trim() : (legacy?.[1] ?? '').trim();
+    if (m && reason) {
+      cover(m.index, m.index + m[0].length);
+      findings.push({ ...item(`Could not read well enough to approve: ${reason}`), n: findings.length + 1 });
     }
   }
-  const summary = (/^\*\*Verdict: [^*\n]+\*\*\s*(.*)$/m.exec(text)?.[1] ?? '').trim();
-  const rule = /^rule:([a-z0-9-]+)\s*$/m.exec(text)?.[1] ?? null;
-  if (!findings.length) {
-    const plain = text.replace(/<!-- redline:head=[0-9a-f]+ -->/g, '').trim();
-    if (plain) findings.push({ n: 1, severity: 'blocking', file: null, line: null, quote: '', problem: plain, suggestion: '' });
+  const minorAt = /^Minor:[ \t]*$/m.exec(text);
+  if (minorAt) {
+    let pos = minorAt.index + minorAt[0].length;
+    cover(minorAt.index, pos);
+    for (const l of text.slice(pos).split('\n')) {
+      const m = /^- `([^`]+)`: (.*)$/.exec(l);
+      if (m) {
+        const { file, line } = splitPlace(m[1]);
+        findings.push({ n: findings.length + 1, severity: 'minor', file, line, quote: '', problem: m[2].trim(), suggestion: '' });
+        cover(pos, pos + l.length + 1);
+      } else if (l.trim()) break;
+      pos += l.length + 1;
+    }
   }
-  return { summary, findings, rule };
+  for (const m of text.matchAll(/^_[^_\n]+_[ \t]*$/gm)) cover(m.index, m.index + m[0].length);
+  const rules = [...text.matchAll(/^rule:[a-z0-9-]+[ \t]*$/gm)];
+  if (rules.length) { const r = rules[rules.length - 1]; cover(r.index, r.index + r[0].length); }
+  const marker = /<!-- redline:head=[0-9a-f]+ -->\s*$/.exec(text);
+  if (marker) cover(marker.index, text.length);
+  for (let i = 0; i < text.length; i++) if (!covered[i] && !/\s/.test(text[i])) return whole();
+  const summary = lead[1].trim();
+  if (!findings.length && summary) findings.push(item(summary));
+  return { summary, findings, rule: ruleOf() };
 }
 
 /** The review's inline comments as items: { path, line, body }; empty bodies dropped. */

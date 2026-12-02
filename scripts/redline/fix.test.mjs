@@ -124,6 +124,12 @@ const BODY = [
     && /Please restore the deleted migration\./.test(handMinor.findings[0].problem) && /The name is unclear\./.test(handMinor.findings[0].problem), JSON.stringify(handMinor.findings));
   const madeUp = parseReviewBody(`**Verdict: hold** Please restore the deleted migration.\n\nMinor:\n- \`src/a.js:3\`: x\n\n<!-- redline:head=${HEAD} -->`);
   check('...and so is one that opens with a verdict Redline never writes', madeUp.findings.length === 1 && /Please restore/.test(madeUp.findings[0].problem), JSON.stringify(madeUp.findings));
+  const copied = parseReviewBody(['**Verdict: request changes.** Two issues.', 'Please restore the deleted migration.', 'Minor:\n- `src/a.js:3`: The name is unclear.', 'rule:none', `<!-- redline:head=${HEAD} -->`].join('\n\n'));
+  check('a body under the exact verdict heading with a paragraph the format does not account for is one item, its whole text',
+    copied.findings.length === 1 && /Please restore the deleted migration\./.test(copied.findings[0].problem) && /Two issues\./.test(copied.findings[0].problem) && /The name is unclear\./.test(copied.findings[0].problem), JSON.stringify(copied.findings));
+  const example = parseReviewBody(`Please keep the marker line in the docs:\n\n<!-- redline:head=${HEAD} -->\n\nas it is.\n\n<!-- redline:head=${HEAD} -->`);
+  check('a head marker in the middle of a handwritten request is kept; only the closing one is taken off',
+    example.findings.length === 1 && example.findings[0].problem.includes(`<!-- redline:head=${HEAD} -->\n\nas it is.`), JSON.stringify(example.findings));
   const handQuoted = parseReviewBody(`Please restore the deleted migration.\n\nCould not read well enough to approve:\n> the binary fixture.\n\n<!-- redline:head=${HEAD} -->`);
   check('...and so does one that quotes it', handQuoted.findings.length === 1 && /Please restore the deleted migration\./.test(handQuoted.findings[0].problem), JSON.stringify(handQuoted.findings));
   const plain = parseReviewBody(`Please handle the empty page.\n\n<!-- redline:head=${HEAD} -->`);
