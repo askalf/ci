@@ -18,7 +18,7 @@ import {
   HISTORY, FIX_POSTER, appliedFixComments, fixVerdicts, historyFinding, allReviews, repoFixHistory, formatHistory,
   LESSONS, lessonsAccess, lessonQuery, fetchLessons,
   runIdentity, alteredInTransit, alteredLines, fixRead, fixSearch, UNFINISHED_PREFIX, unfinished, CONNECTION_CUT_CHARS, occurrences, shownText, shownView, writeWhole, WRITE_IO, WriteFailed, openRegular,
-  reviewVia, reviewRoundsOf, REVIEW_ROUNDS_DEFAULT, reviewAnswer, reviewSendBack, mergeBaseOf,
+  reviewVia, reviewRoundsOf, REVIEW_ROUNDS_DEFAULT, reviewAnswer, reviewSendBack, mergeBaseOf, packError,
 } from './fix.mjs';
 import { bumpCaller, fixCallerYaml, REVIEW_WORKFLOW, FIX_WORKFLOW, PUBLIC_TEXT_WORKFLOW, POST_WORKFLOW, CALLERS } from './pin.mjs';
 
@@ -2668,6 +2668,34 @@ process.exit(v === 'APPROVE' ? 0 : 1);
     const { record: r } = await runFix(w.ctx);
     check('a change whose tests fail is not reviewed', r.outcome === 'tests_failed' && readFileSync(log, 'utf8') === '');
   }
+  {
+    // The run's checkout as actions/checkout makes it: the head alone, at depth 1. The merge base is
+    // fetched beside it, and the head's history is deepened until it reaches the merge base, so the
+    // pack's git merge-base finds it.
+    const full = baseAndHead();
+    writeFileSync(join(full.dir, 'src', 'c.js'), 'export const c = 1;\n');
+    sh(full.dir, ['add', '-A']);
+    sh(full.dir, ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '-m', 'feat: c']);
+    const head = sh(full.dir, ['rev-parse', 'HEAD']);
+    const shallow = mkdtempSync(join(tmpdir(), 'redline-fix-shallow-'));
+    sh(shallow, ['clone', '-q', '--depth=1', `file://${full.dir}`, '.']);
+    sh(shallow, ['config', 'core.autocrlf', 'false']);
+    const log = join(stubDir, 'log-shallow');
+    const list = join(stubDir, 'answers-shallow');
+    writeFileSync(log, ''); writeFileSync(list, 'approve');
+    const w = world({ dir: shallow, head }, { mergeBase: full.base, turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
+    w.ctx.reviewCommand = [process.execPath, stub, log, list];
+    w.ctx.remoteUrl = `file://${full.dir}`;
+    const { record: r } = await runFix(w.ctx);
+    const seenShallow = readFileSync(log, 'utf8').split('\n').filter(Boolean);
+    check('a depth-1 checkout: the head is deepened to the merge base, the change is packed and reviewed, and the fix is pushed',
+      r.outcome === 'fixed' && seenShallow.length === 1, `${r.outcome} ${r.notes ?? ''}`);
+    rmSync(shallow, { recursive: true, force: true });
+  }
+  check('packError: the error line of an uncaught throw, not node\'s version line after it',
+    packError({ status: 1, stderr: 'file:///x/local.mjs:65\n    throw new Error(`git ...`);\n          ^\n\nError: git merge-base failed: \n    at git (file:///x/local.mjs:65:11)\n\nNode.js v22.23.3\n' }) === 'Error: git merge-base failed:'
+    && packError({ status: 1, stderr: 'only this\n' }) === 'only this'
+    && packError({ status: null, signal: 'SIGTERM', stderr: '' }) === 'ended by SIGTERM');
   {
     const { w, seen } = setUp(['approve']);
     const read = w.ctx.fetch;

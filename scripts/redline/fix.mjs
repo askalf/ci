@@ -1443,6 +1443,18 @@ export async function mergeBaseOf(ctx, repo, baseSha, headSha) {
 }
 
 /**
+ * What a pack child that failed says: the line of its error ("Error: ..."), not the last line of
+ * stderr, which for an uncaught throw is only node's version. Pure.
+ */
+export function packError(r) {
+  const err = String(r?.stderr ?? '').trim();
+  const lines = err.split('\n').map((l) => l.trim()).filter(Boolean);
+  const named = lines.find((l) => /^[A-Za-z]*Error\b/.test(l));
+  const why = named ?? lines.at(-1) ?? r?.error?.message ?? (r?.signal ? `ended by ${r.signal}` : `exit ${r?.status}`);
+  return String(why).slice(0, 300);
+}
+
+/**
  * The child that packs a commit for the review: local.mjs's buildChange and packChange, run in the
  * checkout with this run's git environment (no configuration a command of the checkout can write),
  * from a file of the data GitHub gave (the pull request, its reviews, the trust boundary). Its
@@ -2271,12 +2283,36 @@ export async function workCheckout(ctx, job) {
     // The merge base is fetched into the checkout once, when it is not there already (a checkout
     // of the head alone). With the read token in git's environment, never on its command line.
     const haveCommit = (sha) => git(root, genv, ['cat-file', '-e', `${sha}^{commit}`], { allowFail: true }) !== null;
-    const fetchCommit = (sha) => {
-      if (haveCommit(sha)) return;
+    // The repository fetched from: GitHub's, or ctx.remoteUrl in tests.
+    // Asked only when a review runs (job.review is set then).
+    const remote = () => ctx.remoteUrl ?? `https://github.com/${job.review.repo}.git`;
+    const fetchFrom = (args) => {
       const auth = Buffer.from(`x-access-token:${ctx.readToken}`).toString('base64');
       git(root, { ...genv, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${auth}` },
-        ['fetch', '-q', '--no-tags', '--depth=1', `https://github.com/${job.review.repo}.git`, sha]);
+        ['fetch', '-q', '--no-tags', ...args]);
+    };
+    const fetchCommit = (sha) => {
+      if (haveCommit(sha)) return;
+      fetchFrom(['--depth=1', remote(), sha]);
       if (!haveCommit(sha)) throw new Error(`the merge base ${sha.slice(0, 7)} could not be fetched`);
+    };
+    // The pack runs git merge-base from the merge base to the commit, which needs the start
+    // commit's history to reach the merge base. A checkout made at depth 1 stops at the start
+    // commit, so it is deepened until the merge base is an ancestor of it: in growing steps, then
+    // the whole history as a last resort.
+    const isAncestor = (a, b) => git(root, genv, ['merge-base', '--is-ancestor', a, b], { allowFail: true }) !== null;
+    const reachMergeBase = (mb) => {
+      if (isAncestor(mb, start)) return;
+      for (const n of [16, 256, 4096]) {
+        if (git(root, genv, ['rev-parse', '--is-shallow-repository']) !== 'true') break;
+        fetchFrom([`--deepen=${n}`, remote(), start]);
+        if (isAncestor(mb, start)) return;
+      }
+      if (git(root, genv, ['rev-parse', '--is-shallow-repository']) === 'true') {
+        fetchFrom(['--unshallow', remote(), start]);
+        if (isAncestor(mb, start)) return;
+      }
+      throw new Error(`the merge base ${mb.slice(0, 7)} is not in the history of ${start.slice(0, 7)}`);
     };
     // The commit this run would push: the tree on the start commit, as askalf, with the subject
     // alone, at a time chosen here. The same inputs give the same id, so the commit reviewed is
@@ -2291,7 +2327,12 @@ export async function workCheckout(ctx, job) {
       const left = deadline - ctx.now();
       if (left < LIMITS.reviewMinMs) return { error: `${Math.round(left / 60_000)} minutes of the run were left, too few for a review` };
       const rv = job.review;
-      fetchCommit(rv.mergeBase);
+      try {
+        fetchCommit(rv.mergeBase);
+        reachMergeBase(rv.mergeBase);
+      } catch (e) {
+        return { error: `the history for the review could not be read: ${e.message}` };
+      }
       const optsFile = join(gitHome, 'review-pack.json');
       writeFileSync(optsFile, JSON.stringify({
         base: rv.mergeBase, head: commit, headRef: String(rv.pr.head?.ref ?? ''), repo: rv.repo, pr: rv.pr.number,
@@ -2301,7 +2342,7 @@ export async function workCheckout(ctx, job) {
       const packed = spawnSync(process.execPath, ['--input-type=module', '-e', PACK_CHILD, optsFile, fileURLToPath(new URL('./local.mjs', import.meta.url))],
         { cwd: root, env: genv, maxBuffer: LIMITS.packBytes, timeout: 120_000 });
       rmSync(optsFile, { force: true });
-      if (packed.status !== 0) return { error: `the change could not be packed: ${String(packed.stderr ?? packed.error?.message ?? '').trim().split('\n').pop()?.slice(0, 300)}` };
+      if (packed.status !== 0) return { error: `the change could not be packed: ${packError(packed)}` };
       const timeout = Math.min(LIMITS.reviewMs, left - 60_000);
       const r = spawnSync(rv.command[0], rv.command.slice(1), { input: packed.stdout, env: { PATH: genv.PATH ?? process.env.PATH ?? '' }, maxBuffer: LIMITS.reviewOutBytes, timeout });
       if (r.error && r.error.code === 'ETIMEDOUT') return { error: `the review did not finish in ${Math.round(timeout / 60_000)} minutes` };
