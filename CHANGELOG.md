@@ -13,6 +13,12 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- The fix lane's review before the push packs again on a checkout made at depth 1. It fetched the
+  merge base at depth 1 beside the head, so `git merge-base` found no common ancestor and the pack
+  ended in an uncaught error; every fix with `FIX_REVIEW_VIA` set was refused. The head's history is
+  now deepened until the merge base is an ancestor of it (in steps, then the whole history), and a
+  pack that fails is reported by its error line, not by node's version line after it.
+
 - `fleet/verify` and `fleet/review` name GitHub's hold on an outside contributor's workflow runs. While
   a head's required checks are pending, the run also reads its check suites; when GitHub Actions holds
   one for a maintainer's approval and none of the required checks has reported, the lanes say the runs
