@@ -2388,6 +2388,7 @@ export async function workCheckout(ctx, job) {
       rmSync(optsFile, { force: true });
       if (packed.status !== 0) return { error: `the change could not be packed: ${packError(packed)}` };
       // The time left read when the reviewer is about to start, after the fetches and the pack.
+      ctx.afterPack?.();
       const win = reviewWindow(deadline - ctx.now());
       if (win.error) return { error: win.error };
       const timeout = win.timeout;

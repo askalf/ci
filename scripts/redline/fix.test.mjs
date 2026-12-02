@@ -2758,6 +2758,62 @@ process.exit(v === 'APPROVE' ? 0 : 1);
     }
     rmSync(dir, { recursive: true, force: true });
   }
+  {
+    // A count that matches while a commit of the range is still cut: a twenty-commit topic from the
+    // root that merges a one-commit main. After the first deepen (16) the merge base is reached but the
+    // topic side is cut; GitHub's count is given as exactly what that deepen leaves, measured on a
+    // clone of its own. The cut is seen, deepening goes on, and the review reads the whole range.
+    const dir = mkdtempSync(join(tmpdir(), 'redline-fix-review-cut-'));
+    const g = (args) => sh(dir, ['-c', 'user.name=t', '-c', 'user.email=t@x', ...args]);
+    g(['init', '-q', '-b', 'main']); g(['config', 'core.autocrlf', 'false']);
+    mkdirSync(join(dir, 'src'));
+    writeFileSync(join(dir, 'src', 'b.js'), 'const y = 2;\n'); writeFileSync(join(dir, 'test.mjs'), 'process.exit(0);\n');
+    g(['add', '-A']); g(['commit', '-q', '-m', 'root']);
+    const root0 = sh(dir, ['rev-parse', 'HEAD']);
+    writeFileSync(join(dir, 'm.txt'), 'm\n'); g(['add', '-A']); g(['commit', '-q', '-m', 'main 1']);
+    const mainTip = sh(dir, ['rev-parse', 'HEAD']);
+    g(['checkout', '-q', '-b', 'topic', root0]);
+    for (let i = 0; i < 20; i++) { writeFileSync(join(dir, `t${i}.txt`), `${i}\n`); g(['add', '-A']); g(['commit', '-q', '-m', `topic ${i}`]); }
+    g(['merge', '-q', '--no-ff', '-m', 'merge main', mainTip]);
+    const head = sh(dir, ['rev-parse', 'HEAD']);
+    const want = sh(dir, ['rev-list', head, `^${mainTip}`]).split('\n').filter(Boolean).sort();
+    const shallow = mkdtempSync(join(tmpdir(), 'redline-fix-shallow-cut-'));
+    const url = pathToFileURL(dir).href;
+    sh(shallow, ['clone', '-q', '--depth=1', '--no-single-branch', url, '.']);
+    sh(shallow, ['checkout', '-q', head]);
+    const log = join(stubDir, 'log-shallow-cut');
+    const list = join(stubDir, 'answers-shallow-cut');
+    writeFileSync(log, ''); writeFileSync(list, 'approve');
+    const probe = mkdtempSync(join(tmpdir(), 'redline-fix-shallow-probe-'));
+    sh(probe, ['clone', '-q', '--depth=1', '--no-single-branch', url, '.']);
+    sh(probe, ['fetch', '-q', '--depth=1', url, mainTip]);
+    sh(probe, ['fetch', '-q', '--deepen=16', url, head]);
+    const shownAfterFirst = sh(probe, ['rev-list', head, `^${mainTip}`]).split('\n').filter(Boolean).length;
+    const cutAfterFirst = sh(probe, ['rev-parse', '--is-shallow-repository']) === 'true' && sh(probe, ['merge-base', '--is-ancestor', mainTip, head]) === '';
+    rmSync(probe, { recursive: true, force: true });
+    const w = world({ dir: shallow, head }, { mergeBase: mainTip, aheadBy: shownAfterFirst, turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
+    w.ctx.reviewCommand = [process.execPath, stub, log, list];
+    w.ctx.remoteUrl = url;
+    const { record: r } = await runFix(w.ctx);
+    const got = sh(shallow, ['rev-list', head, `^${mainTip}`]).split('\n').filter(Boolean).sort();
+    check('a count that matches while a commit of the range is still cut: not taken as whole, deepened until the range is whole, and the review reads all of it',
+      cutAfterFirst && shownAfterFirst < want.length && r.outcome === 'fixed' && JSON.stringify(got) === JSON.stringify(want),
+      `${cutAfterFirst} ${shownAfterFirst} ${r.outcome} ${got.length} of ${want.length} ${r.notes ?? ''}`);
+    rmSync(shallow, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+  {
+    // A run with just over the review's minimum before the pack and less than it after: the reviewer
+    // is not started, and the review is refused for time.
+    const { w, seen } = setUp(['approve']);
+    let late = false;
+    let t0 = 0;
+    w.ctx.now = () => (late ? LIMITS.hardMs - LIMITS.reviewMinMs + 30_000 : (t0 += 1));
+    w.ctx.afterPack = () => { late = true; };
+    const { record: r } = await runFix(w.ctx);
+    check('the pack takes the run below the review\'s minimum: the reviewer is not started, and the review is refused for time',
+      seen().length === 0 && /too few for a review/.test(r.notes ?? ''), `${r.outcome} ${seen().length} ${r.notes ?? ''}`);
+  }
   check('reviewWindow: below the minimum the review is refused; above it the timeout is what is left less a minute, at most the review\'s cap',
     /too few for a review/.test(reviewWindow(LIMITS.reviewMinMs - 1).error ?? '') && reviewWindow(LIMITS.reviewMinMs).timeout === LIMITS.reviewMinMs - 60_000
     && reviewWindow(LIMITS.reviewMs * 3).timeout === LIMITS.reviewMs);
