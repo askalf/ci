@@ -37,12 +37,12 @@ names the commit's date and the pull request it came from.
 - The build caller example in the Redline README no longer lists `env-file` among the dispatch's
   inputs.
 
-- `fleet/verify` and `fleet/review` name GitHub's hold on an outside contributor's workflow runs. While
-  a head's required checks are pending, the run also reads its check suites; when GitHub Actions holds
-  one for a maintainer's approval and none of the required checks has reported, the lanes say the runs
-  wait on that approval, where they said they waited on CI and on Redline, neither of which can start
-  until it is given. A suite held for a review event after the pull request's own runs were approved
-  does not count once their checks have reported.
+- `fleet/verify` and `fleet/review` name GitHub's hold on an outside contributor's workflow runs. For a
+  fork head whose required checks are pending, the run reads the head's own `pull_request` workflow
+  runs; when one is held for a maintainer's approval, the pending lanes add that the pull request's
+  runs wait on that approval, after what they wait on, and promise nothing about what it starts. A
+  held run of another event does not count, and the read is skipped when it would change no lane or
+  when the request reserve leaves no room for it beside the head's lane posts.
 - A dispatched re-read is no longer dropped when the pull request's own run posts its round-cap
   notice at the same head after the dispatch. The post took any review by the reviewer since the
   dispatch as the re-read's answer, the notice included, though a notice reads nothing. It now
