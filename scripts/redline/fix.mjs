@@ -209,7 +209,9 @@ function splitPlace(place) {
  * Returns { summary, findings: [{ n, severity, file, line, quote, problem, suggestion }], rule }.
  *
  * Fields are read only from a body renderBody would write for them: the fields read are rendered again
- * and must give the body back, every character. Field text is free, so two readings can give the same
+ * and must give the body back, line for line up to its closing head marker (line ends read as LF,
+ * trailing spaces and tabs on a line and any whitespace after the marker set aside; the body as posted
+ * in `text` keeps the first two). Field text is free, so two readings can give the same
  * body (a reason that ends in what reads as a minor list); `text`, the body as posted with only its
  * closing head marker taken off, goes into the brief beside the fields (buildBrief), so no reading can
  * drop or relabel what was asked. Any other body (one a person wrote, one edited, one whose request is
@@ -217,13 +219,15 @@ function splitPlace(place) {
  * carrying that text, and `fields` is false.
  */
 export function parseReviewBody(body, { verdict = null } = {}) {
-  const text = String(body ?? '').replace(/\r\n/g, '\n');
-  // Only a closing marker on its own unindented line comes off, with the line break before it: a marker
-  // quoted in a sentence or an indented example stays, and so does a body's leading indentation. The
-  // footer goes by position with at most its blank-line separator; the text before it is kept as written,
-  // trailing newlines and spaces included, and a body with no footer is kept whole.
-  const marker = /(?:^|\n\n?)<!-- redline:head=[0-9a-f]+ -->\s*$/.exec(text);
-  const plain = marker ? text.slice(0, marker.index) : text;
+  const raw = String(body ?? '');
+  // Fields are read from a copy with LF line ends; what reaches the fixer as text is the body as posted.
+  const text = raw.replace(/\r\n/g, '\n');
+  // Only a closing marker on its own unindented line comes off, with renderBody's separator before it
+  // (one blank line, LF or CRLF) and the whitespace after it, by position; nothing else is changed. A
+  // marker quoted in a sentence or an indented example stays, and so do the text's own line ends and
+  // its leading and trailing space.
+  const marker = /(?:^|\r?\n(?:\r?\n)?)<!-- redline:head=[0-9a-f]+ -->\s*$/.exec(raw);
+  const plain = marker ? raw.slice(0, marker.index) : raw;
   const whole = () => ({
     summary: '', fields: false, text: plain, rule: /^rule:([a-z0-9-]+)\s*$/m.exec(text)?.[1] ?? null,
     findings: plain.trim() ? [{ n: 1, severity: 'blocking', file: null, line: null, quote: '', problem: plain, suggestion: '' }] : [],
