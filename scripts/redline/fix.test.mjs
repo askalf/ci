@@ -157,6 +157,11 @@ const BODY = [
     && asRequest.findings[0].problem.includes('Rename the flag to --force before this lands.') && !asRequest.findings[0].problem.includes('redline:head'), JSON.stringify(asRequest));
   check('...while the same body read with no verdict to match is an approval with no finding', parseReviewBody(approvalShaped).fields === true && parseReviewBody(approvalShaped).findings.length === 0);
   check('a Redline request read as one is read into its fields', parseReviewBody(BODY, { verdict: 'REQUEST_CHANGES' }).fields === true && parseReviewBody(BODY, { verdict: 'REQUEST_CHANGES' }).findings.length === 4);
+  const spaced = parseReviewBody(BODY.replace('- `src/c.js:4`: unused import', '- `src/c.js:4`: unused  import'), { verdict: 'REQUEST_CHANGES' });
+  check('a body renderBody would not write (two spaces in a minor finding) is read whole, its text exact', spaced.fields === false && spaced.findings.length === 1
+    && spaced.findings[0].problem.includes('- `src/c.js:4`: unused  import') && spaced.findings[0].problem.includes('_1 finding(s) dropped'), JSON.stringify(spaced.findings.map((f) => f.problem.slice(0, 60))));
+  const zero = parseReviewBody(BODY.replace('### 2. Blocking: `README.md`', '### 2. Blocking: `README.md:0`'), { verdict: 'REQUEST_CHANGES' });
+  check('...and so is one whose place has a line renderBody never writes', zero.fields === false && zero.findings[0].problem.includes('`README.md:0`'), JSON.stringify(zero.findings.map((f) => f.problem.slice(0, 60))));
   const known = parseReviewBody(BODY);
   check('Redline\'s own note, rule line and head marker are in no item', !known.findings.some((f) => /dropped|rule:|redline:head/.test([f.problem, f.quote, f.suggestion].join('\n'))));
   const approve = parseReviewBody(renderBody({ summary: 'Fine.', rule: 'none', unread: 'ignored', findings: [{ severity: 'minor', file: 'a.js', line: null, problem: 'x' }] }, 'APPROVE', HEAD, [DESCRIPTION_ONLY_NOTE]));
@@ -890,6 +895,8 @@ if (!gitOk) {
       && w.calls.model.length === 4 && w.calls.model.every((c) => String(c.messages[0].content).split('\n')[3] === 'Fix run 45405973359, attempt 2'));
     check('the notes are the summary, files and tests, clean', r.notes.startsWith('Reads the token from the config') && r.notes.includes('Files: `src/b.js`') && !/[\u2013\u2014]/.test(r.notes));
     check('the model got the brief with the findings and the tools, the key in a header', w.calls.model[0].messages[0].content.includes('[1] blocking `src/b.js:1`') && w.calls.model[0].tools.length === 8 && w.calls.model[0].key === 'k');
+    check('...and the review as posted beside them, its note included', w.calls.model[0].messages[0].content.includes('The review as posted.')
+      && w.calls.model[0].messages[0].content.includes('_1 finding(s) dropped: their quotes are not in the diff._'));
     check('the read went back to the model, the write and run reported', JSON.stringify(w.calls.model[1].messages.at(-1)).includes('export const token') && JSON.stringify(w.calls.model[2].messages.at(-1)).includes('wrote src/b.js') && JSON.stringify(w.calls.model[3].messages.at(-1)).includes('exit 0'));
     const bundle = join(w.out, 'fix.bundle');
     check('fix.bundle exists and verifies against the repo', existsSync(bundle) && spawnSync('git', ['bundle', 'verify', bundle], { cwd: repo.dir, encoding: 'utf8' }).status === 0);
@@ -1556,6 +1563,17 @@ if (!gitOk) {
     rmSync(repo.dir, { recursive: true, force: true });
     rmSync(big.out, { recursive: true, force: true });
     rmSync(big.ctx.checkout, { recursive: true, force: true });
+  }
+
+  console.log('\n  runFix: a request for changes whose body reads as an approval');
+  {
+    const repo = makeRepo();
+    const body = renderBody({ summary: 'Rename the flag to --force before this lands.', rule: 'none', unread: '', findings: [] }, 'APPROVE', HEAD);
+    const w = world(repo, { turns: [finish()], body, comments: [] });
+    const { record: r } = await runFix(w.ctx);
+    check('it is answered, not refused, its text the finding in the brief', r.outcome !== 'refused' && w.calls.model.length > 0
+      && w.calls.model[0].messages[0].content.includes('Rename the flag to --force before this lands.'), r.notes);
+    rmSync(w.out, { recursive: true, force: true });
   }
 
   console.log('\n  runFix: refusals before the model');
