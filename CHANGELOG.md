@@ -18,6 +18,27 @@ names the commit's date and the pull request it came from.
   ended in an uncaught error; every fix with `FIX_REVIEW_VIA` set was refused. The head's history is
   now deepened until the merge base is an ancestor of it (in steps, then the whole history), and a
   pack that fails is reported by its error line, not by node's version line after it.
+- A round-cap notice is told by its footer, read on the raw body: the `rule:round-cap` line just
+  before the closing head marker. A notice whose quoted request held a comment opener with no end
+  lost its rule line when comments were stripped, so it counted as a read and a dispatched re-read
+  at that head was dropped; and a read whose summary opened with the notice's sentence and whose
+  finding held the rule line on its own counted as a notice. The footer needs its head marker, a
+  submitted review can no longer carry the `round-cap` slug, and the count and the quoted request
+  are read the same way, with CRLF paragraph breaks as with LF.
+- `unread` goes only with a request for changes that has no blocking finding. With a blocking
+  finding, or a wording finding that would be eased into an approval, or with an approval, the
+  submission goes back to the reviewer, where before the reason could be dropped or approved away.
+- An approval's summary counts words that hold a letter or a digit: eight dots are no summary.
+  Tool-call markup is matched on the whole tag name, so a custom element such as
+  `<parameter-input>` in a summary is not taken for it.
+- A local review record is named for the commit and a sha-256 of the repository (lowercased) and
+  the model: `<sha>+<binding>.json`, 110 bytes whatever the names. Approvals of one commit for two
+  repositories, or on two models, no longer replace each other. A record under the earlier name,
+  `<sha>.json`, is still read.
+- `REDLINE_LOCAL_REPO` set but blank, or not an owner/name, ends `local.mjs review` with exit 2
+  before any host file is read; only a setting that is not there leaves the review unrestricted.
+- The build caller example in the Redline README no longer lists `env-file` among the dispatch's
+  inputs.
 
 - `fleet/verify` and `fleet/review` name GitHub's hold on an outside contributor's workflow runs. While
   a head's required checks are pending, the run also reads its check suites; when GitHub Actions holds

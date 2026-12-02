@@ -103,8 +103,12 @@ changes with neither goes back to the reviewer as an error, to name what blocks 
 request for changes is a round, which the round cap and the hold count, and one that names nothing
 would spend a round on nothing.
 
-An approval says what it checked. Its summary has at least 8 words, what the change does and why
-it holds; a shorter one goes back to the reviewer as an error. Review text is plain prose: markup of
+An approval the reviewer submits says what it checked. Its summary has at least 8 words holding a
+letter or a digit, what the change does and why it holds; a shorter one goes back to the reviewer as
+an error. (A request for changes held only by wording findings is posted as an approval with the
+summary it was written with, which this does not lengthen.) `unread` goes only with a request for
+changes that has no blocking finding; with a blocking finding or an approval the submission goes
+back. Review text is plain prose: markup of
 a tool call itself (`<parameter ...>`, `<invoke ...>`, `function_calls`) in a summary, a finding's
 problem or `unread` goes back too, while a suggestion, which is code, may hold any markup, and HTML a
 change uses (`<details>`, `<summary>`) is not that markup.
@@ -120,7 +124,9 @@ fallback and the pin-only one among them, or a model the host no longer pins), o
 before, which named neither, holds the head as no record does, and the run's log says why. Where
 the review runs for someone else (a review door on the runner host), the host sets
 `REDLINE_LOCAL_REPO` to the one repository it may review for, and `local.mjs review` refuses a pack
-that names any other, or none, exit 2, before a model is called and with nothing on record.
+that names any other, or none, exit 2, before a model is called and with nothing on record. Set but
+blank, or not an owner/name, it is an error too (exit 2, before any host file is read): only a
+setting that is not there leaves the review unrestricted.
 
 What a record binds and what it does not. It binds a sha to a repository and a model; it does not
 bind the sha to the tree the review read: the pack says which commit it is, and the review reads
@@ -155,8 +161,11 @@ An author
 from outside the repository cannot run the review on the host, so no hold is put on one. A
 dispatch with `reread` reads a held head, as it reads one past the cap.
 
-A record is a file named `<full sha>.json` that holds
-`{"version":1,"head_sha":"<sha>","verdict":"APPROVE","at":"<time>"}` in at most 4,096 bytes. It is
+A record is a file named `<full sha>+<binding>.json`, the binding the sha-256 (hex) of the
+repository lowercased, a newline and the model, one per commit, repository and model, that holds
+`{"version":2,"head_sha":"<sha>","repo":"<owner/name>","model":"<model id>","verdict":"APPROVE","at":"<time>"}`
+in at most 4,096 bytes. A record of that version under the earlier name, `<full sha>.json`, is still
+read; none is written there. It is
 opened with a link refused at open and without blocking, and what was opened is what is read. A
 system that cannot refuse a link at open takes no record at all, so every head past two rounds
 is held there. A file by that name that is not such a record is not taken, and the log names the
@@ -390,8 +399,8 @@ when the change routes there.
 
 When the host's settings name a directory in `REDLINE_LOCAL_READS` (the models file's, else the
 env file's, else the environment's, as the review in CI reads it), `review` puts an approval on
-record there: `<directory>/<full sha>.json` for the
-commit it reviewed, written whole under another name and moved into place. The record is given
+record there: `<directory>/<full sha>+<binding>.json` (above) for the
+commit it reviewed, the repository its pack names and the model it was read on, written whole under another name and moved into place. The record is given
 to the directory's group and made readable by it (mode 0640), whatever the writer's own group
 and umask are. The group and the mode are changed on the file the command opened and not by its
 name, so they cannot reach something another writer of the directory puts under that name or
@@ -584,7 +593,7 @@ jobs:
     with:
       redline-ref: <sha>
       runner-label: <label>
-      # env-file, ticket, base, title, brief and dry_run as the dispatch gives them
+      # ticket, base, title, brief and dry_run as the dispatch gives them
 ```
 
 The job checks the shape of `ticket` and `base` before anything is fetched, checks out the base

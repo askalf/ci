@@ -125,7 +125,7 @@ import { join, resolve, relative, isAbsolute, sep, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { request as httpRequest } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { ACTIONS, CALLERS, CI_REPO } from './pin.mjs';
 import { zipEntry } from './zip.mjs';
 
@@ -589,19 +589,20 @@ export const NAMES_NOTHING = 'You asked for changes and named no blocking findin
 
 /** The fewest words an approval's summary may have: what the change does and why it holds, in a sentence or two. */
 export const APPROVAL_MIN_WORDS = 8;
-/**
- * The answer to an approval whose summary is shorter than that. An approval lets a pull request
- * merge, so it says what it checked; a forced last turn once approved with the summary
- * "placeholder".
- */
+/** The answer to an approval whose summary is shorter than that: an approval lets a pull request merge, so it says what it checked. */
 export const APPROVAL_SUMMARY = `An approval says what the change does and why it holds, in a sentence or two (at least ${APPROVAL_MIN_WORDS} words); `
   + 'a placeholder or a word is no summary. Write it and call redline_submit again.';
+/** The words of a summary: the whitespace-separated tokens holding a letter or a digit (punctuation alone is none). Pure. */
+export const summaryWords = (text) => String(text ?? '').trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+/** The answer to unread given with a blocking finding or an approval. */
+export const UNREAD_ONLY = 'unread is only for a request for changes with no blocking finding: it says what could not be read well enough to approve. '
+  + 'With a blocking finding, submit the findings and leave unread out; with an approval, leave it out. Call redline_submit again.';
 /**
  * Markup of a tool call itself (`<parameter name=...>`, `<invoke ...>`, function_calls, with or
  * without a namespace). Review text that carries it is the call's own syntax leaking into a field,
  * not prose. HTML a change uses (`<details>`, `<summary>`) is not this.
  */
-export const TOOL_MARKUP = /<\/?(?:[a-z][\w-]*:)?(?:parameter|invoke|function_calls)\b/i;
+export const TOOL_MARKUP = /<\/?(?:[a-z][\w-]*:)?(?:parameter|invoke|function_calls)(?=[\s/>]|$)/i;
 
 /**
  * Validate redline_submit input; returns { review, descriptionOnly } or { error }. descriptionOnly
@@ -620,6 +621,9 @@ export function checkSubmission(input) {
   }
   if (input.unread !== undefined && typeof input.unread !== 'string') return { error: 'unread must be a string' };
   const unread = typeof input.unread === 'string' ? input.unread.trim() : '';
+  // unread is the reason a request with no blocking finding asks: with a blocking finding or an
+  // approval it would be dropped, or eased away with the finding, so the submission goes back.
+  if (unread && (input.verdict === 'APPROVE' || findings.some((f) => f?.severity === 'blocking'))) return { error: UNREAD_ONLY };
   // Prose only: the quote is copied from the diff and the rule slug is a machine field.
   const prose = [['summary', input.summary]];
   findings.forEach((f, i) => { prose.push([`finding ${i + 1} problem`, f.problem]); if (f.suggestion) prose.push([`finding ${i + 1} suggestion`, f.suggestion]); });
@@ -635,7 +639,7 @@ export function checkSubmission(input) {
     const hit = TOOL_MARKUP.exec(String(text));
     if (hit) return { error: `${where} carries markup from a tool call (${hit[0]}). Write it as plain text, each finding in its own entry of findings, and call redline_submit again.` };
   }
-  if (input.verdict === 'APPROVE' && input.summary.trim().split(/\s+/).length < APPROVAL_MIN_WORDS) return { error: APPROVAL_SUMMARY };
+  if (input.verdict === 'APPROVE' && summaryWords(input.summary) < APPROVAL_MIN_WORDS) return { error: APPROVAL_SUMMARY };
   // A request for changes names what blocks: a blocking finding, or, for a change it could not read
   // well enough to approve, what it could not read (unread). One that names neither goes back.
   const blocked = findings.some((f) => f.severity === 'blocking');
@@ -645,7 +649,8 @@ export function checkSubmission(input) {
   // all, saying what it could not read, still asks.
   const graded = findings.map((f) => ((ADVISORY_RULES.has(f.rule) || isDescriptionFinding(f)) && f.severity === 'blocking' ? { ...f, severity: 'minor' } : f));
   const eased = input.verdict === 'REQUEST_CHANGES' && blocked && !graded.some((f) => f.severity === 'blocking');
-  const rule = !eased && typeof input.rule === 'string' && /^[a-z0-9-]{1,40}$/.test(input.rule) ? input.rule : 'none';
+  // round-cap is renderCapBody's footer alone: a submitted review never carries it.
+  const rule = !eased && typeof input.rule === 'string' && /^[a-z0-9-]{1,40}$/.test(input.rule) && input.rule !== ROUND_CAP_RULE ? input.rule : 'none';
   const descriptionOnly = eased && findings.some((f) => f.severity === 'blocking' && isDescriptionFinding(f));
   return { review: { verdict: eased ? 'APPROVE' : input.verdict, summary: input.summary.trim(), findings: graded, rule, ...(unread ? { unread } : {}) }, descriptionOnly };
 }
@@ -777,8 +782,19 @@ export const ROUND_CAP_RULE = 'round-cap';
  * once the requests behind it have left the verdict history a run reads. Pure.
  */
 export function isCapNotice(r) {
-  return r?.state === 'CHANGES_REQUESTED' && new RegExp(`(^|\\n)rule:${ROUND_CAP_RULE}[ \\t]*(\\n|$)`).test(stripComments(r?.body));
+  return r?.state === 'CHANGES_REQUESTED' && footerRule(r?.body) === ROUND_CAP_RULE;
 }
+/**
+ * The rule a verdict body ends with: renderBody and renderCapBody both close on the `rule:` line and
+ * then the head marker. Read on the raw body, at its end only, so neither a quoted review (which can
+ * hold an unmatched comment opener) nor a rule line inside a finding decides it. Pure.
+ */
+const FOOTER = /(?:^|\n)rule:([a-z0-9-]{1,40})[ \t]*\r?\n\s*<!-- redline:head=[0-9a-f]{7,40} -->\s*$/;
+function footerRule(body) {
+  return FOOTER.exec(String(body ?? ''))?.[1] ?? null;
+}
+/** A cap notice's raw body without its footer (the rule line and the head marker). */
+const withoutFooter = (body) => String(body ?? '').replace(/\r\n/g, '\n').replace(FOOTER, '').trim();
 /** Redline's own verdict on a head it read: its login, not a deterministic approval, not a cap. */
 const isRead = (r) => isReviewer(r) && !isCapNotice(r);
 
@@ -787,7 +803,7 @@ const CAP_HEADER = /^\*\*Verdict: request changes\.\*\* This pull request has ha
 const CAP_LAST_AT = /The last request, at ([0-9a-f]{7}),/;
 /** The round count a cap notice states ("has had N rounds"); 0 for anything else. Pure. */
 export function capNoticeRounds(r) {
-  const m = isCapNotice(r) ? CAP_HEADER.exec(stripComments(r.body).trim()) : null;
+  const m = isCapNotice(r) ? CAP_HEADER.exec(String(r.body).trim()) : null;
   return m ? Number(m[1]) : 0;
 }
 /**
@@ -798,7 +814,7 @@ export function capNoticeRounds(r) {
  * for both before it takes a review for a notice (readsSinceRun). Pure.
  */
 export function isWrittenCapNotice(r) {
-  return isCapNotice(r) && CAP_HEADER.test(stripComments(r.body).trim());
+  return isCapNotice(r) && CAP_HEADER.test(String(r.body).trim());
 }
 /**
  * The request a cap notice quoted, as a review row ({ commit_id: the 7-character head it names,
@@ -806,9 +822,9 @@ export function isWrittenCapNotice(r) {
  */
 export function capNoticeQuote(r) {
   if (!isCapNotice(r)) return null;
-  const parts = stripComments(r.body).trim().split(/\n\n/);
+  const parts = withoutFooter(r.body).split(/\n\n/);
   if (!CAP_HEADER.test(parts[0] ?? '')) return null;
-  const body = parts.slice(1).filter((p) => !new RegExp(`^rule:${ROUND_CAP_RULE}\\s*$`).test(p.trim())).join('\n\n').trim();
+  const body = parts.slice(1).join('\n\n').trim();
   return body ? { commit_id: CAP_LAST_AT.exec(parts[0])?.[1] ?? '', body } : null;
 }
 
@@ -835,8 +851,18 @@ export function localReadsDir(value) {
   return dir;
 }
 
-/** Where the record of an approving local review of `headSha` is kept in `dir`. */
-export const localReadFile = (dir, headSha) => join(dir, `${headSha}.json`);
+/**
+ * Where the record of an approving local review of `headSha`, read as `repo` on `model`, is kept in
+ * `dir`: `<sha>+<binding>.json`, the binding the sha-256 (hex) of the repository lowercased, a
+ * newline, and the model exactly. One file per commit, repository and model, so an approval of the
+ * same commit for another repository or on another model never replaces it; a fixed 110 bytes
+ * whatever the names, and lowercase hex, so neither a long name nor a volume that ignores case
+ * changes it. The record's own JSON still names both, and is checked.
+ */
+export const localReadFile = (dir, headSha, repo, model) =>
+  join(dir, `${headSha}+${createHash('sha256').update(`${String(repo).toLowerCase()}\n${String(model)}`, 'utf8').digest('hex')}.json`);
+/** The name a record had before it named the repository and model: still read, never written. */
+export const legacyLocalReadFile = (dir, headSha) => join(dir, `${headSha}.json`);
 
 /**
  * The record local.mjs writes when its review of `headSha` approves: the commit, the repository
@@ -868,9 +894,18 @@ export function approvedLocally(dir, headSha, log, io = {}, bind = {}) {
   const models = (Array.isArray(bind.models) ? bind.models : []).filter((m) => typeof m === 'string' && m);
   const repo = typeof bind.repo === 'string' ? bind.repo : '';
   const fs = { open: openSync, fstat: fstatSync, constants: fsConstants, ...io };
-  const file = localReadFile(dir, headSha);
+  // Each pinned model's own record for this repository, then the name records had before.
+  const files = [...(repo ? [...new Set(models)].map((m) => localReadFile(dir, headSha, repo, m)) : []), legacyLocalReadFile(dir, headSha)];
+  if (fs.constants.O_NOFOLLOW === undefined) {
+    log?.(`the local review records of ${headSha} cannot be opened with a link refused on this system: none is taken`);
+    return false;
+  }
+  return files.some((file) => approvedIn(file, headSha, log, fs, repo, models));
+}
+
+/** One record file, as approvedLocally reads it. */
+function approvedIn(file, headSha, log, fs, repo, models) {
   const no = (why) => { log?.(`the local review record ${file} ${why}: it is not taken`); return false; };
-  if (fs.constants.O_NOFOLLOW === undefined) return no('cannot be opened with a link refused on this system');
   let fd;
   try {
     fd = fs.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | (fs.constants.O_NONBLOCK ?? 0));
