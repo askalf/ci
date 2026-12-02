@@ -12,7 +12,7 @@ import {
   git, repoFromUrl, ghApi, changedFiles, fileRecords, gitQuoted, patchOf, branchCommits, baseRef, buildChange, packChange, tarOf, checkChange, reviewLocal, parseArgs, hostSettings, earlierReview,
   keptReads, keepRead, earlierRows, splitCommand, keptLine, probeReads, runReview, packedTrust, recordLocalApprove,
 } from './local.mjs';
-import { approvedLocally, localReadFile, localReadRecord } from './review.mjs';
+import { approvedLocally, localReadFile, legacyLocalReadFile, localReadRecord } from './review.mjs';
 
 // The review in CI takes no record on a system that cannot refuse a link at open (review.test.mjs
 // checks that). So that what is written here can be read back there too, the flag is given to it
@@ -22,6 +22,8 @@ const READS_IO = fsConstants.O_NOFOLLOW === undefined ? { constants: { ...fsCons
 // packs here are of askalf/r, and the host env of the review command below pins the model routine.
 const BIND = { repo: 'askalf/r', model: 'routine' };
 const EXPECT = { repo: 'askalf/r', models: ['routine'] };
+/** The name a record of BIND is written under. */
+const recName = (sha) => basename(localReadFile('/', sha, BIND.repo, BIND.model));
 import { REVIEWER_LOGIN, DEPENDABOT_LOGIN, renderBody, TRUST_PATH, TRUST_QUERY, LIMITS, systemWithTrust } from './review.mjs';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -671,8 +673,8 @@ console.log('\n  an approval goes on record where the host keeps them');
   const umask = process.umask(0o077);
   const file = recordLocalApprove(rdir, { head: A, ...BIND }, '2026-11-30T00:00:00.000Z');
   process.umask(umask);
-  check('recordLocalApprove writes the record under the commit\'s name, and nothing else is left in the directory',
-    file === localReadFile(rdir, A) && textOf(file) === `${JSON.stringify(localReadRecord(A, '2026-11-30T00:00:00.000Z', BIND.repo, BIND.model))}\n` && readdirSync(rdir).join() === `${A}.json`);
+  check('recordLocalApprove writes the record under the name of the commit, repository and model, and nothing else is left in the directory',
+    file === localReadFile(rdir, A, BIND.repo, BIND.model) && textOf(file) === `${JSON.stringify(localReadRecord(A, '2026-11-30T00:00:00.000Z', BIND.repo, BIND.model))}\n` && readdirSync(rdir).join() === recName(A));
   check('...which the review in CI takes as an approval of that commit, and of no other', approvedLocally(rdir, A, null, READS_IO, EXPECT) === true && approvedLocally(rdir, 'b'.repeat(40), null, READS_IO, EXPECT) === false);
   if (process.platform !== 'win32') check('...readable by the directory\'s group and by no one else, whatever the umask', modeOf(file) === 0o640);
   recordLocalApprove(rdir, { head: A, ...BIND }, '2026-11-30T01:00:00.000Z');
@@ -687,9 +689,25 @@ console.log('\n  an approval goes on record where the host keeps them');
   check('a record names the repository and the model: one with neither, a repository that is no owner/name, or no model is refused',
     [{}, { model: 'routine' }, { repo: 'askalf/r' }, { repo: 'askalf', model: 'routine' }, { repo: 'askalf/r', model: '' }, { repo: '../x/y', model: 'routine' }]
       .every((b) => unbound(b) === 'a record names the repository (owner/name) and the model the review was read on')
-    && readdirSync(rdir).join() === `${A}.json`);
+    && readdirSync(rdir).join() === recName(A));
   check('...and the review in CI takes a record for its own repository and pins only',
     approvedLocally(rdir, A, null, READS_IO, { repo: 'askalf/other', models: ['routine'] }) === false && approvedLocally(rdir, A, null, READS_IO, { repo: 'askalf/r', models: ['other'] }) === false);
+  // Another repository's approval of the same commit, and one on the other pin, are records of their own.
+  const both = mkdtempSync(join(tmpdir(), 'redline-local-reads-both-'));
+  recordLocalApprove(both, { head: A, ...BIND }, 't1');
+  recordLocalApprove(both, { head: A, repo: 'askalf/other', model: BIND.model }, 't2');
+  recordLocalApprove(both, { head: A, repo: BIND.repo, model: 'deep' }, 't3');
+  check('approvals of one commit for two repositories, and on two models, are three records: none replaces another',
+    readdirSync(both).length === 3 && approvedLocally(both, A, null, READS_IO, EXPECT) === true
+    && approvedLocally(both, A, null, READS_IO, { repo: 'askalf/other', models: ['routine'] }) === true
+    && approvedLocally(both, A, null, READS_IO, { repo: 'askalf/r', models: ['deep'] }) === true
+    && approvedLocally(both, A, null, READS_IO, { repo: 'askalf/third', models: ['routine', 'deep'] }) === false);
+  rmSync(both, { recursive: true, force: true });
+  const old = mkdtempSync(join(tmpdir(), 'redline-local-reads-old-'));
+  writeFileSync(legacyLocalReadFile(old, A), `${JSON.stringify(localReadRecord(A, 't', BIND.repo, BIND.model))}\n`);
+  check('a record of the same version under the earlier name is still taken, for its own repository and model only',
+    approvedLocally(old, A, null, READS_IO, EXPECT) === true && approvedLocally(old, A, null, READS_IO, { repo: 'askalf/other', models: ['routine'] }) === false);
+  rmSync(old, { recursive: true, force: true });
   // The other name is taken already (another writer's): this call fails and leaves that file as it is.
   const held = join(rdir, 'held');
   mkdirSync(held);
@@ -748,7 +766,7 @@ console.log('\n  an approval goes on record where the host keeps them');
     check('a link put under the other name does not turn the group or the mode change onto its target',
       swapped && (after.mode & 0o777) === 0o600 && after.gid === before.gid && after.uid === before.uid && held === 'not a record\n');
     const isLink = (f) => { try { return lstatSync(f).isSymbolicLink(); } catch { return false; } };
-    check('...and what then stands under the record\'s name is that link, which the review in CI does not take', isLink(localReadFile(sdir, A)) && approvedLocally(sdir, A, null, READS_IO, EXPECT) === false);
+    check('...and what then stands under the record\'s name is that link, which the review in CI does not take', isLink(localReadFile(sdir, A, BIND.repo, BIND.model)) && approvedLocally(sdir, A, null, READS_IO, EXPECT) === false);
   }
   rmSync(rdir, { recursive: true, force: true });
 }
@@ -792,33 +810,33 @@ console.log('\n  an approval goes on record where the host keeps them');
   check('an approval with no directory set puts nothing on record and says nothing of one', none.status === 0 && readdirSync(reads).length === 0 && !none.err.includes('on record'));
   const ok = await review(`${host}REDLINE_LOCAL_READS=${reads}\n`);
   check('an approval is put on record for the reviewed commit, and stderr says where',
-    ok.status === 0 && readdirSync(reads).join() === `${head}.json` && approvedLocally(reads, head, null, READS_IO, EXPECT) === true
-    && ok.err.includes(`redline local: the approval of ${head.slice(0, 7)} is on record as ${localReadFile(reads, head)}\n`));
+    ok.status === 0 && readdirSync(reads).join() === recName(head) && approvedLocally(reads, head, null, READS_IO, EXPECT) === true
+    && ok.err.includes(`redline local: the approval of ${head.slice(0, 7)} is on record as ${localReadFile(reads, head, BIND.repo, BIND.model)}\n`));
   let read = null;
   try { read = earlierReview(ok.out, 'review.txt'); } catch (e) { read = e; }
   check('...and the review on stdout is as it was: it reads back, and holds no word of the record', read?.state === 'APPROVED' && read.commit_id === head && !ok.out.includes('on record'));
-  rmSync(localReadFile(reads, head), { force: true });
+  rmSync(localReadFile(reads, head, BIND.repo, BIND.model), { force: true });
   const fromEnv = await review(host, 'APPROVE', { REDLINE_LOCAL_READS: reads });
   check('a directory named in the environment alone is written to, as the review in CI reads the setting there',
     fromEnv.status === 0 && approvedLocally(reads, head, null, READS_IO, EXPECT) === true && fromEnv.err.includes('is on record as'));
-  rmSync(localReadFile(reads, head), { force: true });
+  rmSync(localReadFile(reads, head, BIND.repo, BIND.model), { force: true });
   const fileWins = await review(`${host}REDLINE_LOCAL_READS=${reads}\n`, 'APPROVE', { REDLINE_LOCAL_READS: join(dir, 'from-the-environment') });
   check('...and the host\'s files come before the environment', fileWins.status === 0 && approvedLocally(reads, head, null, READS_IO, EXPECT) === true && !existsSync(join(dir, 'from-the-environment')));
-  rmSync(localReadFile(reads, head), { force: true });
+  rmSync(localReadFile(reads, head, BIND.repo, BIND.model), { force: true });
   const models = join(dir, 'models.env');
   writeFileSync(models, `REDLINE_LOCAL_READS=${reads}\n`);
   const fromModels = await review(`${host}REDLINE_LOCAL_READS=${join(dir, 'elsewhere')}\nREDLINE_MODELS_FILE=${models}\n`);
   check('the directory the models file names is the one written to, as the review in CI reads it', fromModels.status === 0 && approvedLocally(reads, head, null, READS_IO, EXPECT) === true && !existsSync(join(dir, 'elsewhere')));
-  rmSync(localReadFile(reads, head), { force: true });
+  rmSync(localReadFile(reads, head, BIND.repo, BIND.model), { force: true });
   const elsewhere = await review(`${host}REDLINE_LOCAL_READS=${reads}\n`, 'APPROVE', { REDLINE_LOCAL_REPO: 'askalf/other' });
   check('with REDLINE_LOCAL_REPO naming another repository the pack is refused: exit 2, no review, nothing on record',
     elsewhere.status === 2 && !elsewhere.out.includes('(nothing posted)') && readdirSync(reads).length === 0
     && elsewhere.err.includes('redline local: the review did not finish: the pack is not of askalf/other, the one repository this review is for'));
   const same = await review(`${host}REDLINE_LOCAL_READS=${reads}\n`, 'APPROVE', { REDLINE_LOCAL_REPO: 'AskAlf/R' });
-  const rec = (() => { try { return JSON.parse(readFileSync(localReadFile(reads, head), 'utf8')); } catch { return null; } })();
+  const rec = (() => { try { return JSON.parse(readFileSync(localReadFile(reads, head, BIND.repo, BIND.model), 'utf8')); } catch { return null; } })();
   check('...and naming the pack\'s own, matched without case, the review runs and its record names the repository and the model',
     same.status === 0 && rec?.version === 2 && rec.head_sha === head && rec.repo === 'askalf/r' && rec.model === 'routine' && approvedLocally(reads, head, null, READS_IO, EXPECT) === true);
-  rmSync(localReadFile(reads, head), { force: true });
+  rmSync(localReadFile(reads, head, BIND.repo, BIND.model), { force: true });
   // A pack that names no repository, with the host held to one: refused, and nothing on record.
   const packed = readFileSync(join(dir, 'change.json'), 'utf8');
   const { repo: _gone, ...noRepo } = JSON.parse(packed);
@@ -829,7 +847,16 @@ console.log('\n  an approval goes on record where the host keeps them');
     unnamed.status === 2 && !unnamed.out.includes('(nothing posted)') && readdirSync(reads).length === 0 && unnamed.err.includes('change.json has no repo'));
   const malformed = await review(`${host}REDLINE_LOCAL_READS=${reads}\n`, 'APPROVE', { REDLINE_LOCAL_REPO: 'not a repository' });
   check('...and a REDLINE_LOCAL_REPO that is no owner/name ends the review before anything is read',
-    malformed.status === 2 && malformed.err.includes('redline local: REDLINE_LOCAL_REPO is not an owner/name') && readdirSync(reads).length === 0);
+    malformed.status === 2 && malformed.err.includes('redline local: REDLINE_LOCAL_REPO is set and is not an owner/name') && readdirSync(reads).length === 0);
+  for (const blank of ['', '   ']) {
+    const b = await review(`${host}REDLINE_LOCAL_READS=${reads}
+`, 'APPROVE', { REDLINE_LOCAL_REPO: blank });
+    check(`a REDLINE_LOCAL_REPO set to ${JSON.stringify(blank)} is no unrestricted review: exit 2, no review, nothing on record`,
+      b.status === 2 && !b.out.includes('(nothing posted)') && b.err.includes('REDLINE_LOCAL_REPO is set and is not an owner/name') && readdirSync(reads).length === 0);
+  }
+  const noHost = await review(`${host}REDLINE_LOCAL_READS=${reads}
+`, 'APPROVE', { REDLINE_LOCAL_REPO: ' ', REDLINE_ENV_FILE: join(dir, 'no-such-host.env') });
+  check('...and it ends the review before any host file is read', noHost.status === 2 && noHost.err.includes('REDLINE_LOCAL_REPO is set') && !noHost.err.includes('no-such-host.env'));
   const missing = await review(`${host}REDLINE_LOCAL_READS=${join(dir, 'gone')}\n`);
   check('a directory that is not there: the review stands, exit 0, and stderr says the approval is not on record',
     missing.status === 0 && missing.out.includes('(nothing posted): APPROVE') && missing.err.includes(`redline local: the approval of ${head.slice(0, 7)} is not on record (ENOENT)\n`) && !existsSync(join(dir, 'gone')));

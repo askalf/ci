@@ -96,6 +96,12 @@ const BODY = [
   check('the note and the head marker are in no finding', !r.findings.some((f) => /dropped|redline:head/.test(f.problem)));
   const crlf = parseReviewBody(BODY.replace(/\n/g, '\r\n'));
   check('CRLF bodies parse the same', crlf.findings.length === 4 && crlf.findings[0].suggestion === 'const token = read();');
+  const unreadBody = ['**Verdict: request changes.** Two files were read in part.', 'Could not read well enough to approve: src/big.js stops at line 400 in the diff.',
+    'Minor:\n- `src/a.js:3`: The name is unclear.', 'rule:none', `<!-- redline:head=${HEAD} -->`].join('\n\n');
+  const ur = parseReviewBody(unreadBody);
+  check('a request with no blocking finding brings what it could not read to the fix as its first item, ahead of a minor one',
+    ur.findings.length === 2 && ur.findings[0].severity === 'blocking' && ur.findings[0].problem === 'Could not read well enough to approve: src/big.js stops at line 400 in the diff.'
+    && ur.findings[1].severity === 'minor' && ur.findings[1].file === 'src/a.js', JSON.stringify(ur.findings));
   const plain = parseReviewBody(`Please handle the empty page.\n\n<!-- redline:head=${HEAD} -->`);
   check('a body without the shape is one blocking finding with the text, marker dropped', plain.findings.length === 1 && plain.findings[0].severity === 'blocking' && plain.findings[0].problem === 'Please handle the empty page.' && plain.findings[0].file === null);
   check('an empty body has no findings', parseReviewBody('').findings.length === 0 && parseReviewBody(null).findings.length === 0);

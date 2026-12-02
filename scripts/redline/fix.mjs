@@ -217,7 +217,7 @@ export function parseReviewBody(body) {
     const h = heads[i];
     const end = i + 1 < heads.length ? heads[i + 1].index : text.length;
     let section = text.slice(h.index + h[0].length, end);
-    const cut = section.search(/^(?:Minor:\s*$|rule:[a-z0-9-]+\s*$|<!-- redline:head=|_[^_\n]+_\s*$)/m);
+    const cut = section.search(/^(?:Minor:\s*$|Could not read well enough to approve: |rule:[a-z0-9-]+\s*$|<!-- redline:head=|_[^_\n]+_\s*$)/m);
     if (cut >= 0) section = section.slice(0, cut);
     const quote = section.split('\n').filter((l) => l.startsWith('>')).map((l) => l.replace(/^> ?/, '')).join('\n').trim();
     let rest = section.split('\n').filter((l) => !l.startsWith('>')).join('\n');
@@ -227,6 +227,9 @@ export function parseReviewBody(body) {
     const { file, line } = splitPlace(h[3]);
     findings.push({ n: Number(h[1]), severity: h[2].toLowerCase(), file, line, quote, problem: rest.trim(), suggestion });
   }
+  // What a request with no blocking finding could not read is what it asks for: the fix's first item.
+  const unreadAt = /^Could not read well enough to approve: ([\s\S]*?)(?=\n\n(?:Minor:\s*\n|_[^_\n]+_\s*(?:\n|$)|rule:[a-z0-9-]+\s*(?:\n|$)|<!-- redline:head=)|\s*$)/m.exec(text);
+  if (unreadAt && unreadAt[1].trim()) findings.push({ n: findings.length + 1, severity: 'blocking', file: null, line: null, quote: '', problem: `Could not read well enough to approve: ${unreadAt[1].trim()}`, suggestion: '' });
   const minorAt = /^Minor:\s*$/m.exec(text);
   if (minorAt) {
     for (const l of text.slice(minorAt.index + minorAt[0].length).split('\n')) {

@@ -506,7 +506,7 @@ export function recordLocalApprove(dir, { head: headSha, repo, model } = {}, at 
     throw new Error('a record names the repository (owner/name) and the model the review was read on');
   }
   const fs = { fchown: fchownSync, tmpName: () => `.${headSha}.${randomBytes(6).toString('hex')}.tmp`, ...io };
-  const file = localReadFile(dir, headSha);
+  const file = localReadFile(dir, headSha, repo, model);
   const tmp = join(dir, fs.tmpName());
   let made = false;
   try {
@@ -790,6 +790,13 @@ async function main() {
     const dir = args._[1];
     if (!dir) { console.error('usage: local.mjs review <dir with change.json and tree/>'); process.exit(2); }
     const env = process.env;
+    // Set at all, the one repository this review is for: blank or no owner/name is an error, before
+    // any host file is read. Only a setting that is not there leaves the review unrestricted.
+    const expectRepo = env.REDLINE_LOCAL_REPO === undefined ? '' : String(env.REDLINE_LOCAL_REPO).trim();
+    if (env.REDLINE_LOCAL_REPO !== undefined && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(expectRepo)) {
+      console.error('redline local: REDLINE_LOCAL_REPO is set and is not an owner/name');
+      process.exit(2);
+    }
     let secrets;
     let system;
     try {
@@ -802,8 +809,6 @@ async function main() {
     } catch (e) { console.error(`redline local: ${e.message}`); process.exit(2); }
     const dario = darioAccess(secrets);
     if (dario.error) { console.error(`redline local: ${dario.error}`); process.exit(2); }
-    const expectRepo = String(env.REDLINE_LOCAL_REPO ?? '').trim();
-    if (expectRepo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(expectRepo)) { console.error('redline local: REDLINE_LOCAL_REPO is not an owner/name'); process.exit(2); }
     const ctx = { ...modelContext(secrets, dario), system, context: '', log: (line) => console.log(line), expectRepo };
     console.log(`models: routine ${ctx.model || '-'}, deep ${ctx.deepModel || '-'}${secrets.REDLINE_MODELS_FILE ? ` (pins from ${secrets.REDLINE_MODELS_FILE})` : ''}`);
     let result;

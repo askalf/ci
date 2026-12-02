@@ -13,6 +13,27 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- A round-cap notice is told by its footer, read on the raw body: the `rule:round-cap` line just
+  before the closing head marker. A notice whose quoted request held a comment opener with no end
+  lost its rule line when comments were stripped, so it counted as a read and a dispatched re-read
+  at that head was dropped; and a read whose summary opened with the notice's sentence and whose
+  finding held the rule line on its own counted as a notice. The count and the quoted request are
+  read the same way.
+- `unread` goes only with a request for changes that has no blocking finding. With a blocking
+  finding, or a wording finding that would be eased into an approval, or with an approval, the
+  submission goes back to the reviewer, where before the reason could be dropped or approved away.
+  The fix brief takes what a request could not read as its first item, ahead of any minor finding.
+- An approval's summary counts words that hold a letter or a digit: eight dots are no summary.
+  Tool-call markup is matched on the whole tag name, so a custom element such as
+  `<parameter-input>` in a summary is not taken for it.
+- A local review record is named for the commit, the repository (lowercased) and the model:
+  `<sha>+<owner%2Fname>+<model>.json`. Approvals of one commit for two repositories, or on two
+  models, no longer replace each other. A record under the earlier name, `<sha>.json`, is still read.
+- `REDLINE_LOCAL_REPO` set but blank, or not an owner/name, ends `local.mjs review` with exit 2
+  before any host file is read; only a setting that is not there leaves the review unrestricted.
+- The build caller example in the Redline README no longer lists `env-file` among the dispatch's
+  inputs.
+
 - `fleet/verify` and `fleet/review` name GitHub's hold on an outside contributor's workflow runs. While
   a head's required checks are pending, the run also reads its check suites; when GitHub Actions holds
   one for a maintainer's approval and none of the required checks has reported, the lanes say the runs
