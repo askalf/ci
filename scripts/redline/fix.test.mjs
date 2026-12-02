@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createServer as createNetServer } from 'node:net';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   parseReviewUrl, parseReviewBody, inlineItems, formatFinding, detectRunner, allowedCommands, allowedArgv, safeWritePath, stageable, editableGithub, LANE_WORKFLOWS,
   protectedFromCheckAttr, protectedPaths, PROTECTED_ATTR, descriptionProblem,
@@ -2678,18 +2678,47 @@ process.exit(v === 'APPROVE' ? 0 : 1);
     sh(full.dir, ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '-m', 'feat: c']);
     const head = sh(full.dir, ['rev-parse', 'HEAD']);
     const shallow = mkdtempSync(join(tmpdir(), 'redline-fix-shallow-'));
-    sh(shallow, ['clone', '-q', '--depth=1', `file://${full.dir}`, '.']);
+    const fullUrl = pathToFileURL(full.dir).href;
+    sh(shallow, ['clone', '-q', '--depth=1', fullUrl, '.']);
     sh(shallow, ['config', 'core.autocrlf', 'false']);
     const log = join(stubDir, 'log-shallow');
     const list = join(stubDir, 'answers-shallow');
     writeFileSync(log, ''); writeFileSync(list, 'approve');
     const w = world({ dir: shallow, head }, { mergeBase: full.base, turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
     w.ctx.reviewCommand = [process.execPath, stub, log, list];
-    w.ctx.remoteUrl = `file://${full.dir}`;
+    w.ctx.remoteUrl = fullUrl;
     const { record: r } = await runFix(w.ctx);
     const seenShallow = readFileSync(log, 'utf8').split('\n').filter(Boolean);
-    check('a depth-1 checkout: the head is deepened to the merge base, the change is packed and reviewed, and the fix is pushed',
+    check('a depth-1 checkout: the head is deepened to the merge base, the change is packed and reviewed, and the fix is bundled for the push',
       r.outcome === 'fixed' && seenShallow.length === 1, `${r.outcome} ${r.notes ?? ''}`);
+    rmSync(shallow, { recursive: true, force: true });
+  }
+  {
+    // A head that merges the base into a topic of twenty commits: the base is reachable from the head
+    // by the merge's second parent after a short deepen, while the topic side is still cut. The pack
+    // must list every commit of the range, as the full repository has them.
+    const full = baseAndHead();
+    const git2 = (args) => sh(full.dir, ['-c', 'user.name=t', '-c', 'user.email=t@x', ...args]);
+    const base = full.base;
+    git2(['checkout', '-q', '-b', 'topic', base]);
+    for (let i = 0; i < 20; i++) { writeFileSync(join(full.dir, `t${i}.txt`), `${i}\n`); git2(['add', '-A']); git2(['commit', '-q', '-m', `topic ${i}`]); }
+    git2(['merge', '-q', '--no-ff', '-m', 'merge the base', full.head]);
+    const head = sh(full.dir, ['rev-parse', 'HEAD']);
+    const want = sh(full.dir, ['rev-list', head, `^${base}`]).split('\n').filter(Boolean).length;
+    const shallow = mkdtempSync(join(tmpdir(), 'redline-fix-shallow-merge-'));
+    const fullUrl = pathToFileURL(full.dir).href;
+    sh(shallow, ['clone', '-q', '--depth=1', '--no-single-branch', fullUrl, '.']);
+    sh(shallow, ['checkout', '-q', head]);
+    const log = join(stubDir, 'log-shallow-merge');
+    const list = join(stubDir, 'answers-shallow-merge');
+    writeFileSync(log, ''); writeFileSync(list, 'approve');
+    const w = world({ dir: shallow, head }, { mergeBase: base, turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
+    w.ctx.reviewCommand = [process.execPath, stub, log, list];
+    w.ctx.remoteUrl = fullUrl;
+    const { record: r } = await runFix(w.ctx);
+    const got = sh(shallow, ['rev-list', head, `^${base}`]).split('\n').filter(Boolean).length;
+    check('a merge reaching the base by a short side: the range is deepened whole before the pack, every commit of it there',
+      r.outcome === 'fixed' && got === want && readFileSync(log, 'utf8').split('\n').filter(Boolean).length === 1, `${r.outcome} ${got} of ${want} ${r.notes ?? ''}`);
     rmSync(shallow, { recursive: true, force: true });
   }
   check('packError: the error line of an uncaught throw, not node\'s version line after it',

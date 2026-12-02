@@ -1537,8 +1537,9 @@ function run(cwd, env, argv, seconds, prefix = []) {
   return { exit, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error && !timedOut ? `\n${r.error.message}` : ''}`, timedOut };
 }
 
-function git(cwd, env, args, { allowFail = false } = {}) {
-  const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+function git(cwd, env, args, { allowFail = false, timeout } = {}) {
+  const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...(timeout ? { timeout } : {}) });
+  if (r.error?.code === 'ETIMEDOUT') throw new Error(`git ${args[0]} did not finish in ${Math.round(timeout / 1000)} seconds`);
   if (r.status !== 0 && !allowFail) throw new Error(`git ${args[0]} failed: ${(r.stderr || r.stdout || r.error?.message || '').trim().slice(0, 300)}`);
   return r.status === 0 ? String(r.stdout ?? '').replace(/\n$/, '') : null;
 }
@@ -2286,10 +2287,13 @@ export async function workCheckout(ctx, job) {
     // The repository fetched from: GitHub's, or ctx.remoteUrl in tests.
     // Asked only when a review runs (job.review is set then).
     const remote = () => ctx.remoteUrl ?? `https://github.com/${job.review.repo}.git`;
+    // A fetch for the review may take what is left of the run beyond the review's own minimum.
     const fetchFrom = (args) => {
+      const room = deadline - ctx.now() - LIMITS.reviewMinMs;
+      if (room <= 0) throw new Error('no time is left in the run for it');
       const auth = Buffer.from(`x-access-token:${ctx.readToken}`).toString('base64');
       git(root, { ...genv, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${auth}` },
-        ['fetch', '-q', '--no-tags', ...args]);
+        ['fetch', '-q', '--no-tags', ...args], { timeout: room });
     };
     const fetchCommit = (sha) => {
       if (haveCommit(sha)) return;
@@ -2300,19 +2304,30 @@ export async function workCheckout(ctx, job) {
     // commit's history to reach the merge base. A checkout made at depth 1 stops at the start
     // commit, so it is deepened until the merge base is an ancestor of it: in growing steps, then
     // the whole history as a last resort.
+    // The pack lists every commit from the merge base to the commit, so the whole of that range is
+    // needed, not one path through it: a merge in it can reach the merge base by a short side while
+    // its other side is still cut. The range is whole when the merge base is an ancestor of the start
+    // commit and no shallow boundary (a commit whose parents were not fetched) lies in it.
     const isAncestor = (a, b) => git(root, genv, ['merge-base', '--is-ancestor', a, b], { allowFail: true }) !== null;
+    const shallow = () => git(root, genv, ['rev-parse', '--is-shallow-repository']) === 'true';
+    const rangeWhole = (mb) => {
+      if (!isAncestor(mb, start)) return false;
+      if (!shallow()) return true;
+      const cut = new Set(readFileSync(git(root, genv, ['rev-parse', '--git-path', 'shallow']).replace(/^(?![\\/]|[A-Za-z]:)/, `${root}/`), 'utf8').split('\n').filter(Boolean));
+      return !git(root, genv, ['rev-list', start, `^${mb}`]).split('\n').some((c) => cut.has(c));
+    };
     const reachMergeBase = (mb) => {
-      if (isAncestor(mb, start)) return;
+      if (rangeWhole(mb)) return;
       for (const n of [16, 256, 4096]) {
-        if (git(root, genv, ['rev-parse', '--is-shallow-repository']) !== 'true') break;
+        if (!shallow()) break;
         fetchFrom([`--deepen=${n}`, remote(), start]);
-        if (isAncestor(mb, start)) return;
+        if (rangeWhole(mb)) return;
       }
-      if (git(root, genv, ['rev-parse', '--is-shallow-repository']) === 'true') {
+      if (shallow()) {
         fetchFrom(['--unshallow', remote(), start]);
-        if (isAncestor(mb, start)) return;
+        if (rangeWhole(mb)) return;
       }
-      throw new Error(`the merge base ${mb.slice(0, 7)} is not in the history of ${start.slice(0, 7)}`);
+      throw new Error(`the history from ${mb.slice(0, 7)} to ${start.slice(0, 7)} could not be read whole`);
     };
     // The commit this run would push: the tree on the start commit, as askalf, with the subject
     // alone, at a time chosen here. The same inputs give the same id, so the commit reviewed is
@@ -2333,6 +2348,9 @@ export async function workCheckout(ctx, job) {
       } catch (e) {
         return { error: `the history for the review could not be read: ${e.message}` };
       }
+      // Measured again after the fetches: they may have taken what the review needs.
+      const leftNow = deadline - ctx.now();
+      if (leftNow < LIMITS.reviewMinMs) return { error: `${Math.round(leftNow / 60_000)} minutes of the run were left after reading the history, too few for a review` };
       const optsFile = join(gitHome, 'review-pack.json');
       writeFileSync(optsFile, JSON.stringify({
         base: rv.mergeBase, head: commit, headRef: String(rv.pr.head?.ref ?? ''), repo: rv.repo, pr: rv.pr.number,
@@ -2343,7 +2361,7 @@ export async function workCheckout(ctx, job) {
         { cwd: root, env: genv, maxBuffer: LIMITS.packBytes, timeout: 120_000 });
       rmSync(optsFile, { force: true });
       if (packed.status !== 0) return { error: `the change could not be packed: ${packError(packed)}` };
-      const timeout = Math.min(LIMITS.reviewMs, left - 60_000);
+      const timeout = Math.min(LIMITS.reviewMs, deadline - ctx.now() - 60_000);
       const r = spawnSync(rv.command[0], rv.command.slice(1), { input: packed.stdout, env: { PATH: genv.PATH ?? process.env.PATH ?? '' }, maxBuffer: LIMITS.reviewOutBytes, timeout });
       if (r.error && r.error.code === 'ETIMEDOUT') return { error: `the review did not finish in ${Math.round(timeout / 60_000)} minutes` };
       if (r.error) return { error: `the review command could not run (${r.error.code ?? r.error.message})` };
