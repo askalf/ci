@@ -707,7 +707,7 @@ console.log('\n  an approval goes on record where the host keeps them');
   try { recordLocalApprove(both, { head: A, repo: longRepo, model: 'p'.repeat(70) }, 't4'); recordLocalApprove(both, { head: A, repo: BIND.repo, model: 'ROUTINE' }, 't5'); } catch (e) { longErr = e; }
   check('a binding of the longest names is written and taken, and two pins that differ by case are two records',
     longErr === null && approvedLocally(both, A, null, READS_IO, { repo: longRepo, models: ['p'.repeat(70)] }) === true
-    && readdirSync(both).length === 5 && approvedLocally(both, A, null, READS_IO, { repo: 'askalf/r', models: ['ROUTINE'] }) === true, longErr?.message);
+    && readdirSync(both).length === 5 && approvedLocally(both, A, null, READS_IO, { repo: 'askalf/r', models: ['ROUTINE'] }) === true);
   rmSync(both, { recursive: true, force: true });
   const old = mkdtempSync(join(tmpdir(), 'redline-local-reads-old-'));
   writeFileSync(legacyLocalReadFile(old, A), `${JSON.stringify(localReadRecord(A, 't', BIND.repo, BIND.model))}\n`);
