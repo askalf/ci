@@ -2727,12 +2727,11 @@ process.exit(v === 'APPROVE' ? 0 : 1);
     // listed though it is not the pull request's. GitHub's ahead_by is the count the range must hold.
     const dir = mkdtempSync(join(tmpdir(), 'redline-fix-review-root-'));
     const g = (args) => sh(dir, ['-c', 'user.name=t', '-c', 'user.email=t@x', ...args]);
-    g(['init', '-q']); g(['config', 'core.autocrlf', 'false']);
+    g(['init', '-q', '-b', 'main']); g(['config', 'core.autocrlf', 'false']);
     mkdirSync(join(dir, 'src'));
     writeFileSync(join(dir, 'src', 'b.js'), 'const y = 2;\n'); writeFileSync(join(dir, 'test.mjs'), 'process.exit(0);\n');
     g(['add', '-A']); g(['commit', '-q', '-m', 'root']);
     const root0 = sh(dir, ['rev-parse', 'HEAD']);
-    g(['checkout', '-q', '-b', 'main']);
     for (let i = 0; i < 50; i++) { writeFileSync(join(dir, `m${i}.txt`), `${i}\n`); g(['add', '-A']); g(['commit', '-q', '-m', `main ${i}`]); }
     const mainTip = sh(dir, ['rev-parse', 'HEAD']);
     g(['checkout', '-q', '-b', 'topic', root0]);
@@ -2740,21 +2739,23 @@ process.exit(v === 'APPROVE' ? 0 : 1);
     g(['merge', '-q', '--no-ff', '-m', 'merge main', mainTip]);
     const head = sh(dir, ['rev-parse', 'HEAD']);
     const want = sh(dir, ['rev-list', head, `^${mainTip}`]).split('\n').filter(Boolean).sort();
-    const shallow = mkdtempSync(join(tmpdir(), 'redline-fix-shallow-root-'));
-    const url = pathToFileURL(dir).href;
-    sh(shallow, ['clone', '-q', '--depth=1', '--no-single-branch', url, '.']);
-    sh(shallow, ['checkout', '-q', head]);
-    const log = join(stubDir, 'log-shallow-root');
-    const list = join(stubDir, 'answers-shallow-root');
-    writeFileSync(log, ''); writeFileSync(list, 'approve');
-    const w = world({ dir: shallow, head }, { mergeBase: mainTip, aheadBy: want.length, turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
-    w.ctx.reviewCommand = [process.execPath, stub, log, list];
-    w.ctx.remoteUrl = url;
-    const { record: r } = await runFix(w.ctx);
-    const got = sh(shallow, ['rev-list', head, `^${mainTip}`]).split('\n').filter(Boolean).sort();
-    check('a cut in the merge base\'s history that would let the root in: deepened until the range is exactly the pull request\'s commits',
-      r.outcome === 'fixed' && JSON.stringify(got) === JSON.stringify(want), `${r.outcome} ${got.length} vs ${want.length} ${r.notes ?? ''}`);
-    rmSync(shallow, { recursive: true, force: true });
+    for (const withAhead of [true, false]) {
+      const shallow = mkdtempSync(join(tmpdir(), 'redline-fix-shallow-root-'));
+      const url = pathToFileURL(dir).href;
+      sh(shallow, ['clone', '-q', '--depth=1', '--no-single-branch', url, '.']);
+      sh(shallow, ['checkout', '-q', head]);
+      const log = join(stubDir, `log-shallow-root-${withAhead}`);
+      const list = join(stubDir, `answers-shallow-root-${withAhead}`);
+      writeFileSync(log, ''); writeFileSync(list, 'approve');
+      const w = world({ dir: shallow, head }, { mergeBase: mainTip, aheadBy: withAhead ? want.length : null, turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
+      w.ctx.reviewCommand = [process.execPath, stub, log, list];
+      w.ctx.remoteUrl = url;
+      const { record: r } = await runFix(w.ctx);
+      const got = sh(shallow, ['rev-list', head, `^${mainTip}`]).split('\n').filter(Boolean).sort();
+      check(`a cut in the merge base's history that would let the root in: deepened until the range is exactly the pull request's commits (${withAhead ? 'with' : 'without'} ahead_by)`,
+        r.outcome === 'fixed' && JSON.stringify(got) === JSON.stringify(want), `${r.outcome} ${got.length} vs ${want.length} ${r.notes ?? ''}`);
+      rmSync(shallow, { recursive: true, force: true });
+    }
     rmSync(dir, { recursive: true, force: true });
   }
   check('reviewWindow: below the minimum the review is refused; above it the timeout is what is left less a minute, at most the review\'s cap',

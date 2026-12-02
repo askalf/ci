@@ -2334,8 +2334,11 @@ export async function workCheckout(ctx, job) {
     const rangeWhole = (mb) => {
       if (!isAncestor(mb, start)) return false;
       if (!shallow()) return true;
+      // Without GitHub's count nothing shows the range holds only the pull request's commits while
+      // the merge base's history is cut, so only the whole history will do (the steps end in --unshallow).
       const ahead = job.review.aheadBy;
-      if (ahead !== null && Number(git(root, genv, ['rev-list', '--count', start, `^${mb}`])) !== ahead) return false;
+      if (ahead === null) return false;
+      if (Number(git(root, genv, ['rev-list', '--count', start, `^${mb}`])) !== ahead) return false;
       const cut = new Set(readFileSync(git(root, genv, ['rev-parse', '--git-path', 'shallow']).replace(/^(?![\\/]|[A-Za-z]:)/, `${root}/`), 'utf8').split('\n').filter(Boolean));
       return !git(root, genv, ['rev-list', start, `^${mb}`]).split('\n').some((c) => cut.has(c));
     };
