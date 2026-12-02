@@ -13,6 +13,11 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- The fix lane's review before the push packs again on a checkout made at depth 1. It fetched the
+  merge base at depth 1 beside the head, so `git merge-base` found no common ancestor and the pack
+  ended in an uncaught error; every fix with `FIX_REVIEW_VIA` set was refused. The head's history is
+  now deepened until the merge base is an ancestor of it (in steps, then the whole history), and a
+  pack that fails is reported by its error line, not by node's version line after it.
 - A round-cap notice is told by its footer, read on the raw body: the `rule:round-cap` line just
   before the closing head marker. A notice whose quoted request held a comment opener with no end
   lost its rule line when comments were stripped, so it counted as a read and a dispatched re-read
