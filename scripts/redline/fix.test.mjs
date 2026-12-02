@@ -147,6 +147,16 @@ const BODY = [
   check('a body that is only a head marker has no findings', parseReviewBody(`\n\n<!-- redline:head=${HEAD} -->\n`).findings.length === 0);
   const wholeBrief = buildBrief({ pr: { number: 7, title: 't', body: '', head: { ref: 'f' }, base: { ref: 'main', repo: { full_name: 'askalf/r' } } }, files: [], headSha: HEAD, review: indented, items: [], plan: { pm: 'npm', scripts: [] }, installNote: 'ok', diff: '' });
   check('a body read whole is in the brief once, as its finding', !wholeBrief.includes('The review as posted.') && wholeBrief.split('Please handle the empty case.').length === 2);
+  const literal = parseReviewBody('Remove the literal <!-- redline:head=abc1234 -->');
+  check('a marker quoted at the end of a sentence is kept', literal.findings.length === 1 && literal.findings[0].problem === 'Remove the literal <!-- redline:head=abc1234 -->', JSON.stringify(literal));
+  const indentedMarker = parseReviewBody(`Keep this example as it is:\n\n    <!-- redline:head=${HEAD} -->`);
+  check('...and so is an indented one at the end of a body', indentedMarker.findings[0]?.problem === `Keep this example as it is:\n\n    <!-- redline:head=${HEAD} -->`, JSON.stringify(indentedMarker));
+  const approvalShaped = renderBody({ summary: 'Rename the flag to --force before this lands.', rule: 'none', unread: '', findings: [] }, 'APPROVE', HEAD);
+  const asRequest = parseReviewBody(approvalShaped, { verdict: 'REQUEST_CHANGES' });
+  check('a request for changes whose body reads as an approval is read whole, so its text is answered', asRequest.fields === false && asRequest.findings.length === 1
+    && asRequest.findings[0].problem.includes('Rename the flag to --force before this lands.') && !asRequest.findings[0].problem.includes('redline:head'), JSON.stringify(asRequest));
+  check('...while the same body read with no verdict to match is an approval with no finding', parseReviewBody(approvalShaped).fields === true && parseReviewBody(approvalShaped).findings.length === 0);
+  check('a Redline request read as one is read into its fields', parseReviewBody(BODY, { verdict: 'REQUEST_CHANGES' }).fields === true && parseReviewBody(BODY, { verdict: 'REQUEST_CHANGES' }).findings.length === 4);
   const known = parseReviewBody(BODY);
   check('Redline\'s own note, rule line and head marker are in no item', !known.findings.some((f) => /dropped|rule:|redline:head/.test([f.problem, f.quote, f.suggestion].join('\n'))));
   const approve = parseReviewBody(renderBody({ summary: 'Fine.', rule: 'none', unread: 'ignored', findings: [{ severity: 'minor', file: 'a.js', line: null, problem: 'x' }] }, 'APPROVE', HEAD, [DESCRIPTION_ONLY_NOTE]));

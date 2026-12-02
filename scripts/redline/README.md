@@ -530,8 +530,8 @@ a secret is refused with nothing kept, and the job log masks them.
 The review the fix answers is read into fields (summary, findings, what it could not read) only when
 `renderBody`, run again on those fields, gives back the body, and the brief then carries the body as
 posted beside them: field text is free, so a reading can split it where the reviewer did not. Any
-other body, or a request whose blocking findings were all dropped, reaches the fixer as one item
-with its whole text.
+other body (one whose verdict line is not the review's own state among them), or a request whose
+blocking findings were all dropped, reaches the fixer as one item with its whole text.
 The fixer's brief is `/etc/askalf/fix-prompt.md` on the same host, named by `FIX_PROMPT_FILE`, with
 the env file's owner and mode; `fix.test.mjs` covers the parsing, the sandbox, the allowlist, the
 limits, the commit and bundle on a real repository, and both workflows.

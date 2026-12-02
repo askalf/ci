@@ -213,13 +213,14 @@ function splitPlace(place) {
  * body (a reason that ends in what reads as a minor list); `text`, the body as posted with only its
  * closing head marker taken off, goes into the brief beside the fields (buildBrief), so no reading can
  * drop or relabel what was asked. Any other body (one a person wrote, one edited, one whose request is
- * only in its notes) is one blocking finding carrying that text, and `fields` is false.
+ * only in its notes, one whose verdict line is not the review's `verdict`) is one blocking finding
+ * carrying that text, and `fields` is false.
  */
-export function parseReviewBody(body) {
+export function parseReviewBody(body, { verdict = null } = {}) {
   const text = String(body ?? '').replace(/\r\n/g, '\n');
-  // Only the closing marker and the blank lines before it come off: a body's own leading indentation
-  // (a code example) stays as it was.
-  const marker = /\n*[ \t]*<!-- redline:head=[0-9a-f]+ -->\s*$/.exec(text);
+  // Only a closing marker on its own unindented line comes off, with the line break before it: a marker
+  // quoted in a sentence or an indented example stays, and so does a body's leading indentation.
+  const marker = /(?:^|\n)<!-- redline:head=[0-9a-f]+ -->\s*$/.exec(text);
   const plain = (marker ? text.slice(0, marker.index) : text).replace(/\s+$/, '');
   const whole = () => ({
     summary: '', fields: false, text: plain, rule: /^rule:([a-z0-9-]+)\s*$/m.exec(text)?.[1] ?? null,
@@ -228,7 +229,9 @@ export function parseReviewBody(body) {
   const read = readRendered(text.replace(/\s+$/, ''));
   // A request with no blocking finding and nothing it could not read asks for what its notes say (every
   // blocking finding was dropped): the whole text is the request.
-  if (!read || (read.verdict === 'REQUEST_CHANGES' && !read.review.unread && !read.review.findings.some((f) => f.severity === 'blocking'))) return whole();
+  // A verdict line other than the review's own (an approval's lines on a request for changes) is text.
+  if (!read || (verdict && read.verdict !== verdict)) return whole();
+  if (read.verdict === 'REQUEST_CHANGES' && !read.review.unread && !read.review.findings.some((f) => f.severity === 'blocking')) return whole();
   const trailing = (s) => s.replace(/[ \t]+$/gm, '');
   if (trailing(renderBody(read.review, read.verdict, read.head, read.notes)) !== trailing(text.replace(/\s+$/, ''))) return whole();
   const { summary, findings, unread, rule } = read.review;
@@ -384,7 +387,7 @@ export async function repoFixHistory(ctx, repo, currentPr, reviewer) {
     const reviews = await allReviews(ctx, repo, f.pr);
     if (reviews === null) continue;
     const { asked, next } = fixVerdicts(reviews, f.at, reviewer);
-    const findings = asked ? parseReviewBody(asked.body).findings.slice(0, HISTORY.findings).map(historyFinding) : [];
+    const findings = asked ? parseReviewBody(asked.body, { verdict: 'REQUEST_CHANGES' }).findings.slice(0, HISTORY.findings).map(historyFinding) : [];
     out.push({ pr: f.pr, next, findings, notes: f.notes.slice(0, HISTORY.notesChars) });
   }
   return out;
@@ -1750,7 +1753,7 @@ async function answerReview(ctx) {
   const comments = await ghAll(ctx, `/repos/${repo}/pulls/${n}/reviews/${ref.id}/comments`, 3);
   const files = await ghAll(ctx, `/repos/${repo}/pulls/${n}/files`, 3);
   const compared = await headCompare(ctx, repo, pr.base.sha, headSha);
-  const review = parseReviewBody(reviewRow.body);
+  const review = parseReviewBody(reviewRow.body, { verdict: 'REQUEST_CHANGES' });
   const items = inlineItems(comments);
   if (!review.findings.length && !items.length) return refuse('the review has no finding to answer');
   // Read only when FIX_EFFORT is set: without it no request names an effort and nothing is fetched.

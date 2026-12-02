@@ -442,9 +442,10 @@ export const DESCRIPTION_ONLY_NOTE = 'The review asked for changes only for find
   + 'that the code does not back, which is corrected with no commit, or the wording of a sentence. This is an approval.';
 
 /**
- * Every note runReview adds to a body (italicised by renderBody), as the fix lane recognises one: a note
- * is Redline's word about its own review, never part of what it asks for. A new note is added here too;
- * until it is, the fix lane reads it as text of the request: in the field before it, or in the whole body.
+ * Every note runReview adds to a body (italicised by renderBody), recognised by its wording; a new note
+ * is added here too, and until it is the fix lane reads it as text of the field before it. The fix lane
+ * keeps notes out of the findings it reads, but a request whose blocking findings were all dropped asks
+ * for what its notes say (re-run the check), so that body reaches the fixer whole (parseReviewBody).
  */
 const NOTE_FORMS = [
   /^\d+ finding\(s\) dropped: their quotes are not in the diff\.$/,
