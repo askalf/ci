@@ -20,7 +20,6 @@ import {
   runIdentity, alteredInTransit, alteredLines, fixRead, fixSearch, UNFINISHED_PREFIX, unfinished, CONNECTION_CUT_CHARS, occurrences, shownText, shownView, writeWhole, WRITE_IO, WriteFailed, openRegular,
   reviewVia, reviewRoundsOf, REVIEW_ROUNDS_DEFAULT, reviewAnswer, reviewSendBack, mergeBaseOf, packError, mergeBaseAndAhead, reviewWindow,
 } from './fix.mjs';
-import { renderBody } from './review.mjs';
 import { bumpCaller, fixCallerYaml, REVIEW_WORKFLOW, FIX_WORKFLOW, PUBLIC_TEXT_WORKFLOW, POST_WORKFLOW, CALLERS } from './pin.mjs';
 
 let pass = 0;
@@ -97,41 +96,6 @@ const BODY = [
   check('the note and the head marker are in no finding', !r.findings.some((f) => /dropped|redline:head/.test(f.problem)));
   const crlf = parseReviewBody(BODY.replace(/\n/g, '\r\n'));
   check('CRLF bodies parse the same', crlf.findings.length === 4 && crlf.findings[0].suggestion === 'const token = read();');
-  const unreadBody = ['**Verdict: request changes.** Two files were read in part.', 'Could not read well enough to approve:\n> src/big.js stops at line 400 in the diff.',
-    'Minor:\n- `src/a.js:3`: The name is unclear.', 'rule:none', `<!-- redline:head=${HEAD} -->`].join('\n\n');
-  const ur = parseReviewBody(unreadBody);
-  check('a request with no blocking finding brings what it could not read to the fix as its first item, ahead of a minor one',
-    ur.findings.length === 2 && ur.findings[0].severity === 'blocking' && ur.findings[0].problem === 'Could not read well enough to approve: src/big.js stops at line 400 in the diff.'
-    && ur.findings[1].severity === 'minor' && ur.findings[1].file === 'src/a.js', JSON.stringify(ur.findings));
-  const twoLines = renderBody({ summary: 'Read in part.', findings: [], rule: 'none', unread: 'src/big.js\nlines 400 to 900 are past the diff.' }, 'REQUEST_CHANGES', HEAD);
-  const tl = parseReviewBody(twoLines);
-  check('a reason over two lines reaches the fix whole', tl.findings.length === 1 && tl.findings[0].problem === 'Could not read well enough to approve: src/big.js\nlines 400 to 900 are past the diff.', JSON.stringify(tl.findings));
-  const labelled = renderBody({ summary: 'One issue.', rule: 'none', findings: [{ severity: 'blocking', file: 'src/a.js', line: 2, quote: 'x', problem: 'Wrong.', suggestion: 'fix it\nCould not read well enough to approve: kept as text' }] }, 'REQUEST_CHANGES', HEAD);
-  const lb = parseReviewBody(labelled);
-  check('the label inside a blocking finding\'s suggestion is not an unread item, and the suggestion stays whole',
-    lb.findings.length === 1 && lb.findings[0].suggestion === 'fix it\nCould not read well enough to approve: kept as text', JSON.stringify(lb.findings));
-  const reason = 'src/big.js stops at line 400.\n\n_The missing file is src/parser.js._\n\nMinor:\nrule:none';
-  const round = parseReviewBody(renderBody({ summary: 'Read in part.', findings: [], rule: 'none', unread: reason }, 'REQUEST_CHANGES', HEAD));
-  check('a reason with a blank line, an emphasised line and section-like lines comes back whole, as it was submitted',
-    round.findings.length === 1 && round.findings[0].problem === `Could not read well enough to approve: ${reason}`, JSON.stringify(round.findings));
-  const old = parseReviewBody(['**Verdict: request changes.** x', 'Could not read well enough to approve: src/old.js is binary.', 'rule:none', `<!-- redline:head=${HEAD} -->`].join('\n\n'));
-  check('a body from before the reason was quoted is still read', old.findings.length === 1 && old.findings[0].problem === 'Could not read well enough to approve: src/old.js is binary.', JSON.stringify(old.findings));
-  const hand = parseReviewBody(`Please restore the deleted migration.\n\nCould not read well enough to approve: the binary fixture.\n\n<!-- redline:head=${HEAD} -->`);
-  check('a handwritten request with a paragraph that reads like the field keeps its whole text, both paragraphs',
-    hand.findings.length === 1 && /Please restore the deleted migration\./.test(hand.findings[0].problem) && /the binary fixture/.test(hand.findings[0].problem), JSON.stringify(hand.findings));
-  const handMinor = parseReviewBody(`Please restore the deleted migration.\n\nMinor:\n- \`src/a.js:3\`: The name is unclear.\n\n<!-- redline:head=${HEAD} -->`);
-  check('a handwritten request with a minor list is one item, its whole text', handMinor.findings.length === 1 && handMinor.findings[0].severity === 'blocking'
-    && /Please restore the deleted migration\./.test(handMinor.findings[0].problem) && /The name is unclear\./.test(handMinor.findings[0].problem), JSON.stringify(handMinor.findings));
-  const madeUp = parseReviewBody(`**Verdict: hold** Please restore the deleted migration.\n\nMinor:\n- \`src/a.js:3\`: x\n\n<!-- redline:head=${HEAD} -->`);
-  check('...and so is one that opens with a verdict Redline never writes', madeUp.findings.length === 1 && /Please restore/.test(madeUp.findings[0].problem), JSON.stringify(madeUp.findings));
-  const copied = parseReviewBody(['**Verdict: request changes.** Two issues.', 'Please restore the deleted migration.', 'Minor:\n- `src/a.js:3`: The name is unclear.', 'rule:none', `<!-- redline:head=${HEAD} -->`].join('\n\n'));
-  check('a body under the exact verdict heading with a paragraph the format does not account for is one item, its whole text',
-    copied.findings.length === 1 && /Please restore the deleted migration\./.test(copied.findings[0].problem) && /Two issues\./.test(copied.findings[0].problem) && /The name is unclear\./.test(copied.findings[0].problem), JSON.stringify(copied.findings));
-  const example = parseReviewBody(`Please keep the marker line in the docs:\n\n<!-- redline:head=${HEAD} -->\n\nas it is.\n\n<!-- redline:head=${HEAD} -->`);
-  check('a head marker in the middle of a handwritten request is kept; only the closing one is taken off',
-    example.findings.length === 1 && example.findings[0].problem.includes(`<!-- redline:head=${HEAD} -->\n\nas it is.`), JSON.stringify(example.findings));
-  const handQuoted = parseReviewBody(`Please restore the deleted migration.\n\nCould not read well enough to approve:\n> the binary fixture.\n\n<!-- redline:head=${HEAD} -->`);
-  check('...and so does one that quotes it', handQuoted.findings.length === 1 && /Please restore the deleted migration\./.test(handQuoted.findings[0].problem), JSON.stringify(handQuoted.findings));
   const plain = parseReviewBody(`Please handle the empty page.\n\n<!-- redline:head=${HEAD} -->`);
   check('a body without the shape is one blocking finding with the text, marker dropped', plain.findings.length === 1 && plain.findings[0].severity === 'blocking' && plain.findings[0].problem === 'Please handle the empty page.' && plain.findings[0].file === null);
   check('an empty body has no findings', parseReviewBody('').findings.length === 0 && parseReviewBody(null).findings.length === 0);

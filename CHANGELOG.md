@@ -28,8 +28,6 @@ names the commit's date and the pull request it came from.
 - `unread` goes only with a request for changes that has no blocking finding. With a blocking
   finding, or a wording finding that would be eased into an approval, or with an approval, the
   submission goes back to the reviewer, where before the reason could be dropped or approved away.
-  The body quotes every line of what a request could not read, and the fix brief takes it, whole, as
-  its first item, ahead of any minor finding.
 - An approval's summary counts words that hold a letter or a digit: eight dots are no summary.
   Tool-call markup is matched on the whole tag name, so a custom element such as
   `<parameter-input>` in a summary is not taken for it.

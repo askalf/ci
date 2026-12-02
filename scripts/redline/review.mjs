@@ -677,9 +677,7 @@ export function renderBody(review, verdict, headSha, notes = []) {
     if (f.suggestion && String(f.suggestion).trim()) { const fc = fence(f.suggestion); s += `\n\nSuggested fix:\n\n${fc}\n${String(f.suggestion).trim()}\n${fc}`; }
     parts.push(s);
   });
-  // Every line of the reason quoted, so the reason is one block whatever it holds (a blank line, an
-  // emphasised line, a line that reads like a section of the body), and the fix brief reads it whole.
-  if (verdict === 'REQUEST_CHANGES' && review.unread) parts.push(`Could not read well enough to approve:\n${String(review.unread).split('\n').map((l) => (l ? `> ${l}` : '>')).join('\n')}`);
+  if (verdict === 'REQUEST_CHANGES' && review.unread) parts.push(`Could not read well enough to approve: ${review.unread}`);
   if (minor.length) parts.push(`Minor:\n${minor.map((f) => `- \`${f.line ? `${f.file}:${f.line}` : f.file}\`: ${norm(f.problem)}`).join('\n')}`);
   for (const n of notes) parts.push(`_${n}_`);
   if (verdict === 'REQUEST_CHANGES') parts.push(`rule:${review.rule}`);

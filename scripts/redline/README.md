@@ -98,8 +98,7 @@ the verdict of its head.
 
 A request for changes names what blocks. The review is taken as one only with a blocking finding,
 or, when part of the change could not be read well enough to approve it, with `unread` saying
-exactly what; the body then says it under "Could not read well enough to approve", every line of
-it quoted, so the fix lane reads the reason whole. A request for
+exactly what; the body then says it under "Could not read well enough to approve". A request for
 changes with neither goes back to the reviewer as an error, to name what blocks or approve: every
 request for changes is a round, which the round cap and the hold count, and one that names nothing
 would spend a round on nothing.
