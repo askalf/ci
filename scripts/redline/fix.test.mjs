@@ -1574,6 +1574,7 @@ if (!gitOk) {
     check('it is answered, not refused, its text the finding in the brief', r.outcome !== 'refused' && w.calls.model.length > 0
       && w.calls.model[0].messages[0].content.includes('Rename the flag to --force before this lands.'), r.notes);
     rmSync(w.out, { recursive: true, force: true });
+    rmSync(repo.dir, { recursive: true, force: true });
   }
 
   console.log('\n  runFix: refusals before the model');
