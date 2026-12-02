@@ -168,7 +168,8 @@ const BODY = [
     && spaced.findings[0].problem.includes('- `src/c.js:4`: unused  import') && spaced.findings[0].problem.includes('_1 finding(s) dropped'), JSON.stringify(spaced.findings.map((f) => f.problem.slice(0, 60))));
   const zero = parseReviewBody(BODY.replace('### 2. Blocking: `README.md`', '### 2. Blocking: `README.md:0`'), { verdict: 'REQUEST_CHANGES' });
   check('...and so is one whose place has a line renderBody never writes', zero.fields === false && zero.findings[0].problem.includes('`README.md:0`'), JSON.stringify(zero.findings.map((f) => f.problem.slice(0, 60))));
-  check('a body that is only spaces has no findings', parseReviewBody('   \n').findings.length === 0);
+  const blankCrlf = parseReviewBody('   \r\n');
+  check('a body of spaces and a CRLF has no findings, and its text is the input as it came', blankCrlf.findings.length === 0 && blankCrlf.text === '   \r\n', JSON.stringify(blankCrlf));
   const crlfEnd = 'Use exactly this:\r\n\r\n```\r\nx = 1\r\n```\r\n';
   check('a CRLF request with no marker is its text exactly, line ends included', parseReviewBody(crlfEnd).findings[0]?.problem === crlfEnd, JSON.stringify(parseReviewBody(crlfEnd).findings));
   check('...and with one, only the marker and its CRLF blank line come off', parseReviewBody(`Keep:\r\n\r\n    a  \r\n\r\n<!-- redline:head=${HEAD} -->\r\n`).findings[0]?.problem === 'Keep:\r\n\r\n    a  ');
