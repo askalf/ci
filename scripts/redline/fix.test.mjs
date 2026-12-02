@@ -21,6 +21,7 @@ import {
   reviewVia, reviewRoundsOf, REVIEW_ROUNDS_DEFAULT, reviewAnswer, reviewSendBack, mergeBaseOf, packError, mergeBaseAndAhead, reviewWindow,
 } from './fix.mjs';
 import { bumpCaller, fixCallerYaml, REVIEW_WORKFLOW, FIX_WORKFLOW, PUBLIC_TEXT_WORKFLOW, POST_WORKFLOW, CALLERS } from './pin.mjs';
+import { renderBody, DESCRIPTION_ONLY_NOTE } from './review.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -99,6 +100,42 @@ const BODY = [
   const plain = parseReviewBody(`Please handle the empty page.\n\n<!-- redline:head=${HEAD} -->`);
   check('a body without the shape is one blocking finding with the text, marker dropped', plain.findings.length === 1 && plain.findings[0].severity === 'blocking' && plain.findings[0].problem === 'Please handle the empty page.' && plain.findings[0].file === null);
   check('an empty body has no findings', parseReviewBody('').findings.length === 0 && parseReviewBody(null).findings.length === 0);
+  // Only a body renderBody gives back from the fields read is read as fields; nothing else is dropped.
+  const has = (r, s) => r.findings.some((f) => [f.problem, f.quote, f.suggestion].join('\n').includes(s)) || r.summary.includes(s);
+  check('the fixture body is exactly what renderBody writes for its fields', renderBody(
+    { summary: r.summary, rule: r.rule, unread: '', findings: r.findings }, 'REQUEST_CHANGES', HEAD, ['1 finding(s) dropped: their quotes are not in the diff.']) === BODY);
+  const italic = parseReviewBody(BODY.replace('\n\nrule:secret-exposure', '\n\n_Please restore the deleted migration._\n\nrule:secret-exposure'));
+  check('an italicised paragraph that is not one of Redline\'s notes is kept', has(italic, 'Please restore the deleted migration.'), JSON.stringify(italic));
+  const italicTop = parseReviewBody(BODY.replace('\n\n### 1. Blocking', '\n\n_Please restore the deleted migration._\n\n### 1. Blocking'));
+  check('...and so is one between the summary and the first finding', has(italicTop, 'Please restore the deleted migration.'), JSON.stringify(italicTop));
+  const after = parseReviewBody(BODY.replace('const token = read();\n```\n', 'const token = read();\n```\n\nAlso drop the export from the index.\n'));
+  check('prose a reviewer adds after a suggested fix is kept', has(after, 'Also drop the export from the index.'), JSON.stringify(after));
+  const edited = parseReviewBody(BODY.replace('- `src/d.js`: dead branch', '- `src/d.js`: dead branch\nAnd rename the module.'));
+  check('a line added under the minor list is kept', has(edited, 'And rename the module.'), JSON.stringify(edited));
+  const dropped = parseReviewBody(['**Verdict: request changes.** Problem.', '_1 finding(s) dropped: their quotes are not in the diff._',
+    '_The review asked for changes but none of its blocking findings could be grounded in the diff. Re-run the check._', 'rule:none', `<!-- redline:head=${HEAD} -->`].join('\n\n'));
+  check('a request whose blocking findings were all dropped is the whole text, its notes with it', dropped.findings.length === 1
+    && /Re-run the check\./.test(dropped.findings[0].problem) && /^\*\*Verdict: request changes\.\*\* Problem\./.test(dropped.findings[0].problem) && !dropped.findings[0].problem.includes('redline:head'), JSON.stringify(dropped));
+  const droppedMinor = parseReviewBody(['**Verdict: request changes.** Problem.', 'Minor:\n- `src/a.js:3`: The name is unclear.', '_1 finding(s) dropped: their quotes are not in the diff._',
+    '_The review asked for changes but none of its blocking findings could be grounded in the diff. Re-run the check._', 'rule:none', `<!-- redline:head=${HEAD} -->`].join('\n\n'));
+  check('...and so is one left with only a minor finding', droppedMinor.findings.length === 1 && /Re-run the check\./.test(droppedMinor.findings[0].problem) && /The name is unclear\./.test(droppedMinor.findings[0].problem), JSON.stringify(droppedMinor));
+  const unreadBody = renderBody({ summary: 'Could not finish.', rule: 'none', unread: 'src/a.js: the diff stops at line 400.\n\n_Read the rest._\n\nMinor:\nalso b.js', findings: [{ severity: 'minor', file: 'src/c.js', line: 2, problem: 'A name.' }] }, 'REQUEST_CHANGES', HEAD);
+  const unread = parseReviewBody(unreadBody);
+  check('what a request could not read is the first item, every line of it, ahead of the minor finding', unread.findings.length === 2
+    && unread.findings[0].severity === 'blocking' && unread.findings[0].problem === 'Could not read well enough to approve: src/a.js: the diff stops at line 400.\n\n_Read the rest._\n\nMinor:\nalso b.js'
+    && unread.findings[1].severity === 'minor' && unread.findings[1].file === 'src/c.js' && unread.findings[1].line === 2 && unread.summary === 'Could not finish.' && unread.rule === 'none', JSON.stringify(unread));
+  const handLead = parseReviewBody(['**Verdict: request changes.** Two issues.', 'Please restore the deleted migration.', 'Minor:\n- `src/a.js:3`: The name is unclear.', 'rule:none', `<!-- redline:head=${HEAD} -->`].join('\n\n'));
+  check('a body under the exact verdict line with a paragraph no field holds is the whole text', handLead.findings.length === 1
+    && /Two issues\./.test(handLead.findings[0].problem) && /Please restore the deleted migration\./.test(handLead.findings[0].problem) && /The name is unclear\./.test(handLead.findings[0].problem), JSON.stringify(handLead));
+  const madeUp = parseReviewBody(`**Verdict: hold** Please restore the deleted migration.\n\nMinor:\n- \`src/a.js:3\`: x\n\n<!-- redline:head=${HEAD} -->`);
+  check('...and so is one under a verdict Redline never writes', madeUp.findings.length === 1 && /Please restore/.test(madeUp.findings[0].problem) && /src\/a\.js:3/.test(madeUp.findings[0].problem), JSON.stringify(madeUp));
+  const example = parseReviewBody(`Please keep the marker line in the docs:\n\n<!-- redline:head=${HEAD} -->\n\nas it is.\n\n<!-- redline:head=${HEAD} -->`);
+  check('a head marker in the middle of a handwritten request is kept; only the closing one is taken off',
+    example.findings.length === 1 && example.findings[0].problem.includes(`<!-- redline:head=${HEAD} -->\n\nas it is.`) && !example.findings[0].problem.endsWith('-->'), JSON.stringify(example));
+  const known = parseReviewBody(BODY);
+  check('Redline\'s own note, rule line and head marker are in no item', !known.findings.some((f) => /dropped|rule:|redline:head/.test([f.problem, f.quote, f.suggestion].join('\n'))));
+  const approve = parseReviewBody(renderBody({ summary: 'Fine.', rule: 'none', unread: 'ignored', findings: [{ severity: 'minor', file: 'a.js', line: null, problem: 'x' }] }, 'APPROVE', HEAD, [DESCRIPTION_ONLY_NOTE]));
+  check('an approval reads its minor finding, with no rule and no unread item', approve.findings.length === 1 && approve.findings[0].severity === 'minor' && approve.rule === null && approve.summary === 'Fine.', JSON.stringify(approve));
   const items = inlineItems([{ path: 'src/b.js', line: 3, body: ' Read it from the config. ' }, { path: 'src/c.js', line: null, original_line: 9, body: 'x' }, { path: 'z', line: 1, body: '  ' }]);
   check('inline comments keep path, line (original_line as a fallback) and trimmed body; empty ones drop',
     items.length === 2 && items[0].body === 'Read it from the config.' && items[0].line === 3 && items[1].line === 9);

@@ -527,6 +527,10 @@ script also checks everything that leaves the runner for the key and the read to
 the staged blobs (a clean filter can stage bytes the working tree lacks; each is sized first,
 refused past 1 MB, and an unreadable one is a refusal), `fix.json` and `notes.md`; one carrying
 a secret is refused with nothing kept, and the job log masks them.
+The review the fix answers is read into fields (summary, findings, what it could not read) only when
+`renderBody`, run again on those fields, gives back the body; only Redline's own notes, the rule line
+and the head marker are left out. Any other body, or a request whose blocking findings were all
+dropped, reaches the fixer as one item with its whole text.
 The fixer's brief is `/etc/askalf/fix-prompt.md` on the same host, named by `FIX_PROMPT_FILE`, with
 the env file's owner and mode; `fix.test.mjs` covers the parsing, the sandbox, the allowlist, the
 limits, the commit and bundle on a real repository, and both workflows.

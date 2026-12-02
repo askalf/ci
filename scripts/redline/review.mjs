@@ -442,6 +442,19 @@ export const DESCRIPTION_ONLY_NOTE = 'The review asked for changes only for find
   + 'that the code does not back, which is corrected with no commit, or the wording of a sentence. This is an approval.';
 
 /**
+ * Every note runReview adds to a body (italicised by renderBody), as the fix lane recognises one: a note
+ * is Redline's word about its own review, never part of what it asks for. A new note is added here too;
+ * until it is, the fix lane takes a body carrying it as a request a person wrote, whole.
+ */
+const NOTE_FORMS = [
+  /^\d+ finding\(s\) dropped: their quotes are not in the diff\.$/,
+  /^The review asked for changes but none of its blocking findings could be grounded in the diff\. Re-run the check\.$/,
+  /^\d+ finding\(s\) dropped: they are about the wording of captured data \([^\n]*\), which is copied in and never written by hand\.$/,
+  /^The review asked for changes but every blocking finding was about the wording of captured data\. Re-run the check\.$/,
+];
+export const isRedlineNote = (text) => text === DESCRIPTION_ONLY_NOTE || NOTE_FORMS.some((re) => re.test(String(text)));
+
+/**
  * The root .gitattributes of the pull request's base commit, '' when the base has none. The marks
  * come from the base, never from the head: a pull request cannot mark the files it adds or changes
  * as captured for its own review. The mark lands first, in a reviewed change of its own.

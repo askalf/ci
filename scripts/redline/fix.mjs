@@ -108,7 +108,7 @@ import { join, resolve, relative, dirname, basename, sep, posix } from 'node:pat
 import { tmpdir, userInfo } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { parseEnvFile, readPrompt, safePath, runTool as readTool, rejectsForcedToolChoice, metaPhrase, gh, ghAll, callModelWith, buildDiff, OutOfTime, darioAccess, withDarioSocket, PROTECTED_ATTR, protectedFromCheckAttr, trustBoundary } from './review.mjs';
+import { parseEnvFile, readPrompt, safePath, runTool as readTool, rejectsForcedToolChoice, metaPhrase, gh, ghAll, callModelWith, buildDiff, OutOfTime, darioAccess, withDarioSocket, PROTECTED_ATTR, protectedFromCheckAttr, trustBoundary, renderBody, isRedlineNote } from './review.mjs';
 import { earlierReview } from './local.mjs';
 export { PROTECTED_ATTR, protectedFromCheckAttr };
 
@@ -205,44 +205,90 @@ function splitPlace(place) {
 
 /**
  * Redline's review body as findings: `### N. Blocking: \`file:line\`` sections (quote lines, the
- * problem, an optional fenced "Suggested fix:"), then the `Minor:` list. Tolerant: a body with
- * neither becomes one blocking finding carrying the whole text, so a hand-written review is still
- * answered. Returns { summary, findings: [{ n, severity, file, line, quote, problem, suggestion }], rule }.
+ * problem, an optional fenced "Suggested fix:"), what a request could not read, then the `Minor:` list.
+ * Returns { summary, findings: [{ n, severity, file, line, quote, problem, suggestion }], rule }.
+ *
+ * Fields are read only from a body renderBody would write for them: the fields read are rendered again
+ * and must give the body back, every character, so nothing in it is outside a field. Only the parts
+ * that are not a request are left out: the notes Redline adds about its own review (isRedlineNote), the
+ * rule line and the head marker. Any other body (one a person wrote, one edited, one whose request is
+ * only in a note) is one blocking finding carrying its whole text, only a closing head marker taken off.
  */
 export function parseReviewBody(body) {
   const text = String(body ?? '').replace(/\r\n/g, '\n');
-  const findings = [];
-  const heads = [...text.matchAll(/^### (\d+)\. (Blocking|Minor): `([^`\n]+)`\s*$/gm)];
-  for (let i = 0; i < heads.length; i++) {
-    const h = heads[i];
-    const end = i + 1 < heads.length ? heads[i + 1].index : text.length;
-    let section = text.slice(h.index + h[0].length, end);
-    const cut = section.search(/^(?:Minor:\s*$|rule:[a-z0-9-]+\s*$|<!-- redline:head=|_[^_\n]+_\s*$)/m);
-    if (cut >= 0) section = section.slice(0, cut);
-    const quote = section.split('\n').filter((l) => l.startsWith('>')).map((l) => l.replace(/^> ?/, '')).join('\n').trim();
-    let rest = section.split('\n').filter((l) => !l.startsWith('>')).join('\n');
-    let suggestion = '';
-    const sug = /\n\s*Suggested fix:\s*\n\s*(`{3,})[^\n]*\n([\s\S]*?)\n\1[ \t]*(?:\n|$)/.exec(rest);
-    if (sug) { suggestion = sug[2].trim(); rest = rest.slice(0, sug.index); }
-    const { file, line } = splitPlace(h[3]);
-    findings.push({ n: Number(h[1]), severity: h[2].toLowerCase(), file, line, quote, problem: rest.trim(), suggestion });
+  const whole = () => {
+    const plain = text.replace(/\s*<!-- redline:head=[0-9a-f]+ -->\s*$/, '').trim();
+    return { summary: '', findings: plain ? [{ n: 1, severity: 'blocking', file: null, line: null, quote: '', problem: plain, suggestion: '' }] : [], rule: /^rule:([a-z0-9-]+)\s*$/m.exec(text)?.[1] ?? null };
+  };
+  const read = readRendered(text.trim());
+  // A request with no blocking finding and nothing it could not read asks for what its notes say (every
+  // blocking finding was dropped): the whole text is the request.
+  if (!read || (read.verdict === 'REQUEST_CHANGES' && !read.review.unread && !read.review.findings.some((f) => f.severity === 'blocking'))) return whole();
+  const trailing = (s) => s.replace(/[ \t]+$/gm, '');
+  if (trailing(renderBody(read.review, read.verdict, read.head, read.notes)) !== trailing(text.trim())) return whole();
+  const { summary, findings, unread, rule } = read.review;
+  const blocking = findings.filter((f) => f.severity === 'blocking');
+  const minor = findings.filter((f) => f.severity === 'minor');
+  // What a request could not read is what it asks for: an item ahead of any minor finding.
+  const items = [...blocking, ...(unread ? [{ severity: 'blocking', file: null, line: null, quote: '', problem: `Could not read well enough to approve: ${unread}`, suggestion: '' }] : []), ...minor];
+  return { summary, findings: items.map((f, i) => ({ ...f, n: i + 1 })), rule: read.verdict === 'REQUEST_CHANGES' ? rule : null };
+}
+
+/**
+ * The fields renderBody would have written `text` from, read in its order from the end inward, or null
+ * when the text does not have its shape. Ambiguous text is not resolved here: parseReviewBody renders
+ * the fields again and keeps them only if they give the text back.
+ */
+function readRendered(text) {
+  const lead = /^\*\*Verdict: (approve|request changes)\.\*\*[ \t]?/.exec(text);
+  const marker = /\n\n<!-- redline:head=([0-9a-f]{7,40}) -->$/.exec(text);
+  if (!lead || !marker) return null;
+  const verdict = lead[1] === 'approve' ? 'APPROVE' : 'REQUEST_CHANGES';
+  let rest = text.slice(lead[0].length, marker.index);
+  let rule = null;
+  if (verdict === 'REQUEST_CHANGES') {
+    const r = /\n\nrule:([a-z0-9-]{1,40})$/.exec(rest);
+    if (!r) return null;
+    rule = r[1];
+    rest = rest.slice(0, r.index);
   }
-  const minorAt = /^Minor:\s*$/m.exec(text);
-  if (minorAt) {
-    for (const l of text.slice(minorAt.index + minorAt[0].length).split('\n')) {
-      const m = /^- `([^`]+)`: (.*)$/.exec(l);
-      if (!m) { if (l.trim()) break; continue; }
-      const { file, line } = splitPlace(m[1]);
-      findings.push({ n: findings.length + 1, severity: 'minor', file, line, quote: '', problem: m[2].trim(), suggestion: '' });
+  const notes = [];
+  for (let m; (m = /\n\n_([^\n]+)_$/.exec(rest)) && isRedlineNote(m[1]);) { notes.unshift(m[1]); rest = rest.slice(0, m.index); }
+  const findings = [];
+  const minorAt = rest.lastIndexOf('\n\nMinor:\n');
+  if (minorAt >= 0) {
+    const lines = rest.slice(minorAt + '\n\nMinor:\n'.length).split('\n');
+    const parsed = lines.map((l) => /^- `([^`\n]+)`: (.*)$/.exec(l));
+    if (parsed.every(Boolean)) {
+      for (const m of parsed) findings.push({ severity: 'minor', ...splitPlace(m[1]), quote: '', problem: m[2], suggestion: '' });
+      rest = rest.slice(0, minorAt);
     }
   }
-  const summary = (/^\*\*Verdict: [^*\n]+\*\*\s*(.*)$/m.exec(text)?.[1] ?? '').trim();
-  const rule = /^rule:([a-z0-9-]+)\s*$/m.exec(text)?.[1] ?? null;
-  if (!findings.length) {
-    const plain = text.replace(/<!-- redline:head=[0-9a-f]+ -->/g, '').trim();
-    if (plain) findings.push({ n: 1, severity: 'blocking', file: null, line: null, quote: '', problem: plain, suggestion: '' });
+  let unread = '';
+  const blocking = [];
+  const first = rest.indexOf('\n\n### 1. Blocking: `');
+  let summary = rest;
+  if (first >= 0) {
+    summary = rest.slice(0, first);
+    const heads = [...rest.slice(first).matchAll(/\n\n### (\d+)\. Blocking: `([^`\n]+)`\n\n/g)];
+    const sections = rest.slice(first);
+    heads.forEach((h, i) => {
+      const section = sections.slice(h.index + h[0].length, i + 1 < heads.length ? heads[i + 1].index : sections.length);
+      const lines = section.split('\n');
+      let q = 0;
+      while (q < lines.length && /^>( |$)/.test(lines[q])) q++;
+      const quote = lines.slice(0, q).map((l) => l.replace(/^> ?/, '')).join('\n');
+      let problem = lines.slice(q).join('\n').replace(/^\n/, '');
+      let suggestion = '';
+      const sug = /\n\nSuggested fix:\n\n(`{3,})\n([\s\S]*)\n\1$/.exec(problem);
+      if (sug) { suggestion = sug[2]; problem = problem.slice(0, sug.index); }
+      blocking.push({ severity: 'blocking', ...splitPlace(h[2]), quote, problem, suggestion });
+    });
+  } else if (verdict === 'REQUEST_CHANGES') {
+    const u = rest.indexOf('\n\nCould not read well enough to approve: ');
+    if (u >= 0) { summary = rest.slice(0, u); unread = rest.slice(u + '\n\nCould not read well enough to approve: '.length); }
   }
-  return { summary, findings, rule };
+  return { verdict, head: marker[1], notes, review: { summary, findings: [...blocking, ...findings], unread, rule } };
 }
 
 /** The review's inline comments as items: { path, line, body }; empty bodies dropped. */

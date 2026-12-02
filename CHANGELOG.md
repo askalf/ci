@@ -13,6 +13,13 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- The fix lane reads a review into fields only when Redline's renderer, run again on the fields
+  read, gives back the review's body; any other body reaches the fixer whole. Before, a paragraph
+  outside the parsed fields (an italicised line, prose after a suggested fix, a line under the minor
+  list) was dropped, and so was what a request with no blocking finding could not read. That reason
+  is now the brief's first item. The notes Redline adds about its own review are matched by their
+  wording (`isRedlineNote`, beside where they are written); a request whose blocking findings were all
+  dropped reaches the fixer whole, its notes with it.
 - The fix lane's review before the push packs again on a checkout made at depth 1. It fetched the
   merge base at depth 1 beside the head, so `git merge-base` found no common ancestor and the pack
   ended in an uncaught error; every fix with `FIX_REVIEW_VIA` set was refused. The head's history is
