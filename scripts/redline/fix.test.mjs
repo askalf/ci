@@ -149,6 +149,12 @@ const BODY = [
   check('a body read whole is in the brief once, as its finding', !wholeBrief.includes('The review as posted.') && wholeBrief.split('Please handle the empty case.').length === 2);
   const literal = parseReviewBody('Remove the literal <!-- redline:head=abc1234 -->');
   check('a marker quoted at the end of a sentence is kept', literal.findings.length === 1 && literal.findings[0].problem === 'Remove the literal <!-- redline:head=abc1234 -->', JSON.stringify(literal));
+  const tailNoFooter = parseReviewBody('Make the output exactly:\n\n    done\n\n');
+  check('a handwritten body with no footer keeps its ending, trailing blank line included', tailNoFooter.findings.length === 1
+    && tailNoFooter.findings[0].problem === 'Make the output exactly:\n\n    done\n\n' && tailNoFooter.text === 'Make the output exactly:\n\n    done\n\n', JSON.stringify(tailNoFooter));
+  const tailFooter = parseReviewBody(`Make the output exactly:\n\n    done  \n\n\n<!-- redline:head=${HEAD} -->\n`);
+  check('...and with a footer only the footer and its separator come off', tailFooter.findings.length === 1
+    && tailFooter.findings[0].problem === 'Make the output exactly:\n\n    done  \n', JSON.stringify(tailFooter));
   const indentedMarker = parseReviewBody(`Keep this example as it is:\n\n    <!-- redline:head=${HEAD} -->`);
   check('...and so is an indented one at the end of a body', indentedMarker.findings[0]?.problem === `Keep this example as it is:\n\n    <!-- redline:head=${HEAD} -->`, JSON.stringify(indentedMarker));
   const approvalShaped = renderBody({ summary: 'Rename the flag to --force before this lands.', rule: 'none', unread: '', findings: [] }, 'APPROVE', HEAD);

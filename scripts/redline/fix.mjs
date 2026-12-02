@@ -219,9 +219,11 @@ function splitPlace(place) {
 export function parseReviewBody(body, { verdict = null } = {}) {
   const text = String(body ?? '').replace(/\r\n/g, '\n');
   // Only a closing marker on its own unindented line comes off, with the line break before it: a marker
-  // quoted in a sentence or an indented example stays, and so does a body's leading indentation.
-  const marker = /(?:^|\n)<!-- redline:head=[0-9a-f]+ -->\s*$/.exec(text);
-  const plain = (marker ? text.slice(0, marker.index) : text).replace(/\s+$/, '');
+  // quoted in a sentence or an indented example stays, and so does a body's leading indentation. The
+  // footer goes by position with at most its blank-line separator; the text before it is kept as written,
+  // trailing newlines and spaces included, and a body with no footer is kept whole.
+  const marker = /(?:^|\n\n?)<!-- redline:head=[0-9a-f]+ -->\s*$/.exec(text);
+  const plain = marker ? text.slice(0, marker.index) : text;
   const whole = () => ({
     summary: '', fields: false, text: plain, rule: /^rule:([a-z0-9-]+)\s*$/m.exec(text)?.[1] ?? null,
     findings: plain.trim() ? [{ n: 1, severity: 'blocking', file: null, line: null, quote: '', problem: plain, suggestion: '' }] : [],
