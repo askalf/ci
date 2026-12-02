@@ -443,9 +443,10 @@ export const DESCRIPTION_ONLY_NOTE = 'The review asked for changes only for find
 
 /**
  * Every note runReview adds to a body (italicised by renderBody), recognised by its wording; a new note
- * is added here too, and until it is the fix lane reads it as text of the field before it. The fix lane
- * keeps notes out of the findings it reads, but a request whose blocking findings were all dropped asks
- * for what its notes say (re-run the check), so that body reaches the fixer whole (parseReviewBody).
+ * is added here too. The fix lane keeps the notes it recognises out of the findings it reads; a note it
+ * does not recognise stays in the review text the fixer gets, in whichever field or whole body it lands.
+ * A request whose blocking findings were all dropped asks for what its notes say (re-run the check), so
+ * that body reaches the fixer whole (parseReviewBody).
  */
 const NOTE_FORMS = [
   /^\d+ finding\(s\) dropped: their quotes are not in the diff\.$/,
