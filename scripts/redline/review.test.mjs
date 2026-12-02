@@ -279,7 +279,7 @@ console.log('\n  submission, verdict and body');
   const unreadable = checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 'Could not read src/a.js.', findings: [], unread: ' src/a.js: the diff stops at line 400. ' });
   check('a review that asks with no blocking finding, saying what it could not read, still asks',
     unreadable.review?.verdict === 'REQUEST_CHANGES' && unreadable.review.unread === 'src/a.js: the diff stops at line 400.' && finalVerdict(unreadable.review) === 'REQUEST_CHANGES');
-  check('...and its body says what', renderBody(unreadable.review, 'REQUEST_CHANGES', HEAD).includes('\n\nCould not read well enough to approve: src/a.js: the diff stops at line 400.\n\nrule:none'));
+  check('...and its body says what, the reason quoted', renderBody(unreadable.review, 'REQUEST_CHANGES', HEAD).includes('\n\nCould not read well enough to approve:\n> src/a.js: the diff stops at line 400.\n\nrule:none'));
   check('unread must be text, and is held to the same public voice as the rest',
     checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [], unread: 3 }).error === 'unread must be a string'
       && /^unread says "/.test(checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [], unread: 'The README reads as generated.' }).error ?? ''));

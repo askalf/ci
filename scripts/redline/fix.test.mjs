@@ -97,7 +97,7 @@ const BODY = [
   check('the note and the head marker are in no finding', !r.findings.some((f) => /dropped|redline:head/.test(f.problem)));
   const crlf = parseReviewBody(BODY.replace(/\n/g, '\r\n'));
   check('CRLF bodies parse the same', crlf.findings.length === 4 && crlf.findings[0].suggestion === 'const token = read();');
-  const unreadBody = ['**Verdict: request changes.** Two files were read in part.', 'Could not read well enough to approve: src/big.js stops at line 400 in the diff.',
+  const unreadBody = ['**Verdict: request changes.** Two files were read in part.', 'Could not read well enough to approve:\n> src/big.js stops at line 400 in the diff.',
     'Minor:\n- `src/a.js:3`: The name is unclear.', 'rule:none', `<!-- redline:head=${HEAD} -->`].join('\n\n');
   const ur = parseReviewBody(unreadBody);
   check('a request with no blocking finding brings what it could not read to the fix as its first item, ahead of a minor one',
@@ -110,6 +110,12 @@ const BODY = [
   const lb = parseReviewBody(labelled);
   check('the label inside a blocking finding\'s suggestion is not an unread item, and the suggestion stays whole',
     lb.findings.length === 1 && lb.findings[0].suggestion === 'fix it\nCould not read well enough to approve: kept as text', JSON.stringify(lb.findings));
+  const reason = 'src/big.js stops at line 400.\n\n_The missing file is src/parser.js._\n\nMinor:\nrule:none';
+  const round = parseReviewBody(renderBody({ summary: 'Read in part.', findings: [], rule: 'none', unread: reason }, 'REQUEST_CHANGES', HEAD));
+  check('a reason with a blank line, an emphasised line and section-like lines comes back whole, as it was submitted',
+    round.findings.length === 1 && round.findings[0].problem === `Could not read well enough to approve: ${reason}`, JSON.stringify(round.findings));
+  const old = parseReviewBody(['**Verdict: request changes.** x', 'Could not read well enough to approve: src/old.js is binary.', 'rule:none', `<!-- redline:head=${HEAD} -->`].join('\n\n'));
+  check('a body from before the reason was quoted is still read', old.findings.length === 1 && old.findings[0].problem === 'Could not read well enough to approve: src/old.js is binary.', JSON.stringify(old.findings));
   const plain = parseReviewBody(`Please handle the empty page.\n\n<!-- redline:head=${HEAD} -->`);
   check('a body without the shape is one blocking finding with the text, marker dropped', plain.findings.length === 1 && plain.findings[0].severity === 'blocking' && plain.findings[0].problem === 'Please handle the empty page.' && plain.findings[0].file === null);
   check('an empty body has no findings', parseReviewBody('').findings.length === 0 && parseReviewBody(null).findings.length === 0);
