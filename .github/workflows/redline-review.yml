@@ -1,6 +1,12 @@
 # Redline: the gating code review, as a CI check. Each reviewed repo calls this from its own
-# redline.yml on pull_request; the job's result is the verdict (APPROVE passes, REQUEST_CHANGES fails).
-# It runs on the caller's self-hosted runner, which reaches the model locally and reads its
+# redline.yml; the job's result is the verdict (APPROVE passes, REQUEST_CHANGES fails). A caller of
+# askalf's own with a self-hosted runner-label is reviewed by dispatch alone (the ops tick dispatches
+# every review there; it dispatches none in another org, so a caller there keeps its pull_request
+# review): its pull_request call skips the job,
+# since that row runs only its review's dispatch (the runner host's job-start guard refuses every other
+# job there; that guard, not this condition, is what stops a pull request that replaces the caller).
+# A hosted caller is reviewed on pull_request as before.
+# In self-hosted mode the job runs on the caller's runner, which reaches the model locally and reads its
 # credentials and its system prompt from files on the host, so no secret is stored in GitHub and
 # the reviewer's rubric sits in no public repository.
 # Hosted mode: a caller with no runner host passes hosted-runner (ubuntu-latest) and two secrets, the
@@ -33,8 +39,8 @@
 # Dispatch mode: a caller's redline.yml also takes workflow_dispatch, and the ops tick dispatches it on the
 # default branch with the PR, the head to review and whether this is a re-read of a head already
 # reviewed. The run then executes the default branch's workflow files, not the PR's, so its verdict
-# holds even for a PR that changes CI definitions. The ops tick uses it for every head its pull_request run
-# cannot vouch for: a PR that changes CI, a verdict it refused, and a description-only re-read.
+# holds even for a PR that changes CI definitions. For a self-hosted caller it is the only mode: the
+# ops tick dispatches every head of every same-repo PR there, re-reads included.
 # Fork PRs come here only in dispatch mode (operator, 2026-10-18). The pull_request path still refuses
 # a fork head before anything is fetched. On a dispatch the default branch's workflow files run, the
 # PR is read from the API, and the fork head is fetched by the repository's own pull ref, compared
@@ -199,9 +205,13 @@ permissions:
 
 jobs:
   redline:
-    # Same-repo PRs only: a fork's code never reaches the self-hosted runner. Drafts wait. A dispatch
-    # names its PR in inputs and is checked by the first steps, before anything is fetched.
-    if: inputs.pr != '' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    # A dispatch is scheduled only as one, on the default branch, naming its PR (the first steps check
+    # the rest before anything is fetched; Actions compares the ref ignoring case, and the runner host's
+    # guard compares it exactly). A pull_request call is scheduled for a same-repo, non-draft PR (a
+    # fork's code never reaches a runner) with no self-hosted runner-label, or in an org other than
+    # askalf, where the ops tick dispatches no review: an askalf caller's self-hosted review is its
+    # dispatch alone.
+    if: (github.event_name == 'workflow_dispatch' && inputs.pr != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'pull_request' && (inputs.runner-label == '' || github.repository_owner != 'askalf') && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     # The caller's self-hosted label, or in hosted mode the GitHub runner it names. With neither,
     # the job starts on GitHub's runner only to say so: the runner check below fails it.
     runs-on: ${{ inputs.hosted-runner != '' && inputs.hosted-runner || inputs.runner-label != '' && fromJSON(format('["self-hosted","{0}"]', inputs.runner-label)) || 'ubuntu-latest' }}

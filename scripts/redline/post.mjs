@@ -658,6 +658,20 @@ export async function postRun(ctx) {
   if (LENS && run.conclusion !== 'success') return none('skipped', `run ${run.id} concluded ${run.conclusion}: the second lens reads only a head the first review approved`);
 
   if (run.event === 'pull_request') {
+    // A self-hosted caller's pull_request run skips the review job (redline-review.yml): its review is
+    // the ops tick's dispatch, posted from that run. A run whose every job was skipped reviewed nothing.
+    // Every page is read until a job that ran is found: a run with more than 100 jobs lists them on
+    // several. total_count tells an exhausted listing from one cut off at the limit of ten pages.
+    let ran = false;
+    for (let page = 1; page <= 10 && !ran; page++) {
+      const jobs = await read(ctx, `/repos/${ctx.repo}/actions/runs/${run.id}/jobs?per_page=100&page=${page}`);
+      if (!jobs || !Array.isArray(jobs.jobs)) return none('failed', `could not list the jobs of run ${run.id}`);
+      ran = jobs.jobs.some((j) => j?.conclusion !== 'skipped');
+      const total = Number.isSafeInteger(jobs.total_count) ? jobs.total_count : null;
+      if (!ran && (jobs.jobs.length < 100 || (total !== null && page * 100 >= total))) break;
+      if (!ran && page === 10) return none('failed', `run ${run.id} lists more than 1000 jobs, none of them run, so none is read`);
+    }
+    if (!ran) return none('skipped', `run ${run.id} reviewed nothing (its jobs were skipped): a self-hosted caller's review is the dispatched run`);
     const prs = await prsOfRun(ctx, raw, run);
     if (prs === null) return none('failed', `could not list the PRs at ${short(run.headSha)}`);
     if (prs.length === 0) return none('skipped', `no open PR is at ${short(run.headSha)}`);
