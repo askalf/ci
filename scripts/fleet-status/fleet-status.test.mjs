@@ -345,7 +345,7 @@ console.log('\n  required CI is the verification where the base branch requires 
       if (p.includes('/rules/branches/')) return fx.rules === null ? json({ message: 'no' }, 500) : json(fx.rules);
       if (/[/]branches[/][^/]+$/.test(p)) return json(fx.branch ?? { protected: false });
       if (p.endsWith('/statuses')) return json(slice(fx.statuses.length > 1 ? fx.statuses.shift() : fx.statuses[0], url));
-      if (p.endsWith('/check-runs')) return json({ check_runs: slice(fx.checkRuns, url) });
+      if (p.endsWith('/check-runs')) return fx.checkRuns === null ? json({ message: 'no' }, 502) : json({ check_runs: slice(fx.checkRuns, url) });
       if (p.endsWith('/check-suites')) return fx.checkSuites === null ? json({ message: 'no' }, 500) : json({ check_suites: slice(fx.checkSuites ?? [], url) });
       if (/[/]pulls[/][0-9]+$/.test(p)) return json(fx.pr);
       if (p.endsWith('/pulls')) return json(pageOf(url) > 1 || fx.pr.state !== 'open' ? [] : [fx.pr]);
@@ -405,6 +405,9 @@ console.log('\n  required CI is the verification where the base branch requires 
     const external = run(fixture({ pr: forkPr, rules: requireTwo, checkSuites: [actionsHeld], statuses: [[{ context: 'ext', state: 'success' }]] }), '--dry-run');
     check('a required check from outside Actions that already reported does not hide a hold on the Actions runs',
       external.status === 0 && external.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${h7}; a workflow run there is held for a maintainer's approval`);
+    const runsUnread = run(fixture({ pr: forkPr, rules: requireTest, checkRuns: null, checkSuites: [actionsHeld] }), '--dry-run');
+    check('check runs that could not be read leave CI pending without asking for the suites',
+      runsUnread.status === 0 && runsUnread.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${h7}` && runsUnread.gets === held.gets - 1);
     const rulesUnread = run(fixture({ pr: forkPr, rules: null, checkSuites: [actionsHeld] }), '--dry-run');
     check('rules that could not be read leave CI pending without asking for the suites',
       rulesUnread.status === 0 && rulesUnread.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${h7}` && rulesUnread.gets === held.gets - 1);
@@ -983,6 +986,13 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   const twinsOf = (checkRuns) => run(fixture({ several: true, pulls: twinAt, reviewsOf: { 20: [], 21: [] }, checkRuns, checkSuites: heldSuites, quota: { limit: 1000, remaining: 900 } }), { ...sweep }, '--dry-run');
   const twinsPending = twinsOf([]);
   const twinsPassed = twinsOf([{ id: 1, name: 'test', status: 'completed', conclusion: 'success' }]);
+  // Two PRs at one commit on different bases, the first's rules unreadable: the second's read leads
+  // to the lookup, and the hold it sees is shown on the shared verify lane.
+  const split = [forkAt(20, HEAD, 'c0/r'), { ...forkAt(21, HEAD, 'c1/r'), base: { ref: 'dev' } }];
+  const splitRules = [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }] } }];
+  const twoBases = run(fixture({ several: true, pulls: split, reviewsOf: { 20: [], 21: [] }, rules: null, rulesThen: splitRules, checkRuns: [], checkSuites: heldSuites }), { ...sweep }, '--dry-run');
+  check('CLI: a hold seen through one PR at a commit is shown on the shared lane, whichever PR\'s reads led to it',
+    twoBases.status === 0 && twoBases.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${HEAD.slice(0, 7)}; a workflow run there is held for a maintainer's approval`);
   check('CLI: two PRs at one head with pending CI: one check suites lookup for the head, and both read the hold',
     twinsPending.status === 0 && twinsPassed.status === 0 && twinsPending.left === twinsPassed.left - 1
     && twinsPending.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${HEAD.slice(0, 7)}; a workflow run there is held for a maintainer's approval`);

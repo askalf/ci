@@ -17,8 +17,9 @@ names the commit's date and the pull request it came from.
   wait on required CI, not as its cause: a held suite can belong to another event, and a required
   check from outside Actions that already reported no longer hides it. `fleet/review` no longer says
   Redline starts once the runs are approved, which a draft or the dispatch Redline needs does not
-  bear out. The head's check suites are read only for a code head whose required checks were read
-  and are pending: once per head per pass in a run by commit, after the head's other reads, and once
+  bear out. The head's check suites are asked for only when a code PR at the head judged its required
+  CI pending from what it read (its rules, statuses and check runs), and a hold seen is shown on every
+  code PR at the commit that waits on CI: once per head per pass in a run by commit, after the head's other reads, and once
   per PR per pass in a run that computes each PR on its own. The backfill, held to the request
   allowance, never reads them, so the note never takes a later head's reads or posts; there a hold
   the head already names is kept, and none is added.

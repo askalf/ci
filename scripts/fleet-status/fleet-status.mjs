@@ -431,8 +431,10 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
 
   /**
    * The note on fleet/verify's wait (actionsRunHeld): whether GitHub holds a workflow run at the
-   * head for a maintainer's approval. Only facts whose verify lane shows that wait want it: a code
-   * head whose required checks were read and are pending. Asked once per head per pass in a run by
+   * head for a maintainer's approval. It is asked only when one of the head's PRs judged its required
+   * CI pending from what it read (ciRead), and, once seen, it is shown on every PR at the head whose
+   * verify lane shows the wait (a code PR with pending required CI): the hold is a fact of the
+   * commit, whichever PR's reads led to it. Asked once per head per pass in a run by
    * commit, after the head's other reads, and once per PR per pass in a run that computes each PR on
    * its own. The backfill, the one run held to the request allowance, never asks: an optional read
    * there could take a later head's reads or posts, so the note is left unknown and a note the head
@@ -441,8 +443,8 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
    */
   async function noteHold(head, factsList) {
     if (quota.held) return;
-    const wanting = factsList.filter((f) => f.requiredCi === 'pending' && f.requiredRead === true && needsVerify(f));
-    if (!wanting.length) return;
+    const wanting = factsList.filter((f) => f.requiredCi === 'pending' && needsVerify(f));
+    if (!wanting.some((f) => f.ciRead === true)) return;
     let suites;
     try {
       suites = await collectPages(async (n) =>
@@ -512,9 +514,10 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
       required = [...ruled, ...classic].filter((r) => { const k = `${r.name}\n${r.app}`; return !seen.has(k) && seen.add(k); });
     } catch { required = null; }
     let requiredCi = required === null ? 'pending' : 'none';
+    let ciRead = required !== null;
     let approvalHeld = false;
     if (required?.length) {
-      if (statusesRead.status === 'rejected' || runsRead.status === 'rejected') requiredCi = 'pending';
+      if (statusesRead.status === 'rejected' || runsRead.status === 'rejected') { requiredCi = 'pending'; ciRead = false; }
       else {
         const statuses = [...statusesRead.value].reverse().map((s) => ({ name: s.context, state: s.state }));
         const checks = [...runsRead.value].sort((a, b) => a.id - b.id)
@@ -536,8 +539,9 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         reviews: reviews.map((r) => ({ login: r.user?.login ?? '', state: r.state, commitId: r.commit_id ?? '', body: r.body ?? '' })),
         comments: comments.map((c) => ({ login: c.user?.login ?? '', body: c.body ?? '' })),
         requiredCi,
-        // Whether what the base requires was read: unread rules leave CI pending without a check to wait on.
-        requiredRead: required !== null,
+        // Whether required CI was judged from what was read: the base's rules and, when it requires
+        // any check, the head's statuses and check runs. A read that failed leaves CI pending unjudged.
+        ciRead,
         approvalHeld,
       },
     };
@@ -706,7 +710,11 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         if (!here.length) continue;
         // Once per head, after all of its reads; not for a head that will not be posted to.
         if (dryRun || !failures.length) await noteHold(head, here.map((r) => r.facts));
-        const want = sharedLanes(here.map((r) => laneStatuses(r.facts)));
+        // The backfill does not read the suites, so it keeps a hold the head already names (keepHeldNote),
+        // in what it prints as in what it posts.
+        const shownNow = here[0].statuses.status === 'fulfilled' ? latestByContext(here[0].statuses.value) : new Map();
+        const computed = sharedLanes(here.map((r) => laneStatuses(r.facts)));
+        const want = quota.held ? keepHeldNote(computed, shownNow, head) : computed;
         if (!shown.has(head)) {
           shown.add(head);
           if (!named || heads.size > 1 || members.length > 1) console.log(members.map((n) => `#${n}`).join(', '));
@@ -716,8 +724,7 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         // What the head shows could not be read for one of its PRs: nothing is posted there.
         if (failures.length) { next.delete(head); continue; }
         const { statuses, url } = here[0];
-        const have = latestByContext(statuses.value);
-        const todo = statusesToPost(quota.held ? keepHeldNote(want, have, head) : want, have);
+        const todo = statusesToPost(want, latestByContext(statuses.value));
         if (!todo.length) continue;
         if (pass > 1) console.log(`pass ${pass}: correcting ${todo.map((s) => s.context).join(', ')}`);
         // A head's lanes are sent together or not at all: short of the reserve by fewer requests
