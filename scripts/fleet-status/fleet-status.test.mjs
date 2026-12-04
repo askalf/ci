@@ -953,6 +953,24 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   check('CLI: at the reserve\'s edge the optional suites read gives way: an approval at the head is still posted',
     verdictAtEdge.status === 0 && verdictAtEdge.refused === 0 && verdictAtEdge.left === FLOOR
     && verdictAtEdge.posted.length === 1 && verdictAtEdge.posted[0].context === CONTEXTS.review && verdictAtEdge.posted[0].state === 'success');
+  // A full first page of suites: the second page is asked for only with room left for both lanes
+  // after it. Three above the reserve after the head's reads: the first page is read, the second is
+  // not, and both lanes are posted.
+  const approvedLone = { 20: [{ user: { login: REDLINE_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: 'ok' }] };
+  const pageOfSuites = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, app: { slug: 'github-actions' }, status: 'completed', conclusion: 'success' }));
+  const fullSuitesPage = run(fixture({ several: true, pulls: [lone], reviewsOf: approvedLone, checkRuns: [], checkSuites: pageOfSuites, quota: { limit: 1000, remaining: FLOOR + 12 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: a full first page of suites does not take the requests the head\'s two lanes need',
+    fullSuitesPage.status === 0 && fullSuitesPage.refused === 0 && fullSuitesPage.left === FLOOR
+    && fullSuitesPage.posted.length === 2 && fullSuitesPage.posted.some((s) => s.context === CONTEXTS.review && s.state === 'success'));
+  // Two PRs at one commit: the suites are read once for the head, after both PRs' reads, so their
+  // reads leave the head's posts their requests.
+  const twinAt = [forkAt(20, HEAD, 'c0/r'), forkAt(21, HEAD, 'c1/r')];
+  const twinReviews = { 20: approvedLone[20], 21: approvedLone[20] };
+  const twins = (remaining) => run(fixture({ several: true, pulls: twinAt, reviewsOf: twinReviews, checkRuns: [], quota: { limit: 1000, remaining } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  const twinsTight = [15, 16, 17, 18].map((k) => ({ k, r: twins(FLOOR + k) })).find(({ r }) => r.posted.length === 2);
+  check('CLI: two PRs sharing a head, with just enough left for both lanes after their reads: both lanes are posted, nothing below the reserve',
+    twinsTight !== undefined && twinsTight.r.refused === 0 && twinsTight.r.left === FLOOR
+    && twins(FLOOR + twinsTight.k - 1).posted.length === 0);
   for (const short of [1, 2, 3, 4, 5, 6, 7]) {
     const r = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, seed: waiting, quota: { limit: 1000, remaining: FLOOR + short } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
     check(`CLI: ${short} above the reserve: the head is not done, nothing is posted, and nothing is spent below the reserve`,

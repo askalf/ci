@@ -410,6 +410,33 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
     return baseReads.get(base);
   };
 
+  /**
+   * The note on fleet/verify's wait (actionsRunHeld): whether GitHub holds a workflow run at the
+   * head for a maintainer's approval. Only facts whose verify lane shows that wait want it (a code
+   * head with pending required CI), and the head's check suites are read once for all of them,
+   * after every other read of the head. Each page is asked for only while it leaves room above the
+   * request reserve for every lane of the head; a page with no room, a failed read or one the
+   * reserve stopped leaves the note unknown, and the lanes as they are without it.
+   */
+  async function noteHold(head, factsList) {
+    const wanting = factsList.filter((f) => f.requiredCi === 'pending' && needsVerify(f));
+    if (!wanting.length) return;
+    const lanes = Object.keys(CONTEXTS).length;
+    const suites = [];
+    try {
+      for (let n = 1; ; n++) {
+        if (quota.held && quota.limit !== null && quota.remaining - 1 - lanes < quota.limit * QUOTA_RESERVE) return;
+        const rows = (await (await gh(`/repos/${repo}/commits/${head}/check-suites?per_page=100&page=${n}`, token)).json()).check_suites ?? [];
+        suites.push(...rows);
+        if (rows.length < 100) break;
+      }
+    } catch {
+      return;
+    }
+    const held = actionsRunHeld(suites.map((s) => ({ app: String(s.app?.slug ?? ''), status: String(s.status ?? ''), conclusion: s.conclusion ?? null })));
+    for (const f of wanting) f.approvalHeld = held;
+  }
+
   async function readFacts(pr) {
     // Settled, then judged together (batch): a stop at the reserve on one of these must not come
     // back before a failure of another that was already sent.
@@ -476,24 +503,6 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         const checks = [...runsRead.value].sort((a, b) => a.id - b.id)
           .map((c) => ({ name: c.name, state: c.status === 'completed' ? (c.conclusion ?? '') : c.status, app: c.app?.id ?? null }));
         requiredCi = requiredCiState(required, checks, statuses);
-        // The hold is a note on fleet/verify's pending text, which only a code head with pending
-        // required CI shows: only that head is asked for its check suites, one request more, and
-        // only while that request still leaves room above the reserve for the head's lanes. The read
-        // is a note, never a reason to hold the lanes back: a failed or stopped read leaves them as
-        // they would be without it.
-        const showsWait = needsVerify({ author: p.user?.login ?? '', headRef: p.head.ref, files: files.map((f) => f.filename) });
-        const room = !quota.held || quota.limit === null
-          || quota.remaining - 1 - Object.keys(CONTEXTS).length >= quota.limit * QUOTA_RESERVE;
-        if (requiredCi === 'pending' && showsWait && room) {
-          try {
-            const suites = await collectPages(async (n) =>
-              (await (await gh(`/repos/${repo}/commits/${p.head.sha}/check-suites?per_page=100&page=${n}`, token)).json()).check_suites ?? []);
-            approvalHeld = actionsRunHeld(
-              suites.map((s) => ({ app: String(s.app?.slug ?? ''), status: String(s.status ?? ''), conclusion: s.conclusion ?? null })));
-          } catch {
-            approvalHeld = false;
-          }
-        }
       }
     }
     return {
@@ -551,6 +560,7 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         for (let pass = 1; pass <= 3; pass++) {
           const read = await readFacts(pr);
           if (!read) break;
+          await noteHold(read.facts.head, [read.facts]);
           const want = laneStatuses(read.facts);
           if (pass === 1) for (const s of want) console.log(`${s.context.padEnd(18)} ${s.state.padEnd(8)} ${s.description}`);
           if (dryRun) break;
@@ -675,6 +685,8 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         const here = reads.filter((r) => r && r.facts.head === head);
         if (here.length !== members.length) next.add(head);
         if (!here.length) continue;
+        // Once per head, after all of its reads; not for a head that will not be posted to.
+        if (dryRun || !failures.length) await noteHold(head, here.map((r) => r.facts));
         const want = sharedLanes(here.map((r) => laneStatuses(r.facts)));
         if (!shown.has(head)) {
           shown.add(head);
