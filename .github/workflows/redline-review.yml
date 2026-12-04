@@ -206,9 +206,10 @@ permissions:
 
 jobs:
   redline:
-    # A dispatch is scheduled only as one, on the default branch, naming its PR (the first steps check
-    # the rest before anything is fetched; Actions compares the ref ignoring case, and the runner host's
-    # guard compares it exactly). A pull_request call is scheduled for a same-repo, non-draft PR (a
+    # A dispatch is scheduled only as one naming its PR, on a branch that matches the default branch
+    # ignoring case (Actions compares strings that way, so a branch `Main` beside `main` is scheduled).
+    # The dispatched PR check then requires the exact default ref before anything is checked out, and
+    # the runner host's guard compares it exactly too. A pull_request call is scheduled for a same-repo, non-draft PR (a
     # fork's code never reaches a runner) with no self-hosted runner-label, or in an org other than
     # askalf, where the ops tick dispatches no review: an askalf caller's self-hosted review is its
     # dispatch alone.
