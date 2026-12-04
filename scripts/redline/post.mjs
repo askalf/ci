@@ -673,7 +673,7 @@ export async function postRun(ctx) {
       if (!ran && (jobs.jobs.length < 100 || (total !== null && page * 100 >= total))) break;
       if (!ran && page === 10) return none('failed', `run ${run.id} lists more than 1000 jobs; the first 1000 were skipped and the rest were not checked, so none is read`);
     }
-    if (!ran) return none('skipped', `run ${run.id} reviewed nothing (its jobs were skipped): a self-hosted caller's review is the dispatched run`);
+    if (!ran) return none('skipped', `run ${run.id} reviewed nothing (its jobs were skipped)`);
     const prs = await prsOfRun(ctx, raw, run);
     if (prs === null) return none('failed', `could not list the PRs at ${short(run.headSha)}`);
     if (prs.length === 0) return none('skipped', `no open PR is at ${short(run.headSha)}`);
