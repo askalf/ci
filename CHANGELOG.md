@@ -17,9 +17,11 @@ names the commit's date and the pull request it came from.
   wait on required CI, not as its cause: a held suite can belong to another event, and a required
   check from outside Actions that already reported no longer hides it. `fleet/review` no longer says
   Redline starts once the runs are approved, which a draft or the dispatch Redline needs does not
-  bear out. The head's check suites are read once per commit, after all of its other reads, and only
-  for a code head with pending required CI; each page is asked for only while it leaves room above
-  the request reserve for every lane of the head, so the read never takes a lane's post.
+  bear out. The head's check suites are read only for a code head whose required checks were read
+  and are pending: once per head per pass in a run by commit, after the head's other reads, and once
+  per PR per pass in a run that computes each PR on its own. The backfill, held to the request
+  allowance, never reads them, so the note never takes a later head's reads or posts; there a hold
+  the head already names is kept, and none is added.
 - On a self-hosted caller of askalf's, Redline reviews by dispatch only. A pull_request call of
   `redline-review.yml` from an askalf caller with a `runner-label` skips its job (a caller in another
   org, where the ops tick dispatches no review, keeps its pull_request review). A dispatch is scheduled

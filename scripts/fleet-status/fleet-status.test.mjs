@@ -12,6 +12,7 @@ import {
   CONTEXTS,
   requiredCiState,
   actionsRunHeld,
+  keepHeldNote,
   REDLINE_LOGIN,
   VERIFIER_LOGIN,
   collectPages,
@@ -219,6 +220,20 @@ console.log('\n  required CI is the verification where the base branch requires 
     && actionsRunHeld([{ app: 'github-actions', status: 'completed', conclusion: 'success' }]) === false
     && actionsRunHeld([{ app: 'github-actions', status: 'queued', conclusion: 'action_required' }]) === false
     && actionsRunHeld([{ ...heldSuite, app: 'another-app' }]) === false);
+  {
+    const h40 = 'a'.repeat(40);
+    const plain = { context: CONTEXTS.verify, state: 'pending', description: 'Waiting on required CI at aaaaaaa' };
+    const noted = 'Waiting on required CI at aaaaaaa; a workflow run there is held for a maintainer\'s approval';
+    const review = { context: CONTEXTS.review, state: 'pending', description: 'Waiting on Redline at aaaaaaa' };
+    const have = (description, state = 'pending') => new Map([[CONTEXTS.verify, { state, description }]]);
+    check('keepHeldNote: a hold the head names beside the same wait is kept',
+      keepHeldNote([plain, review], have(noted), h40)[0].description === noted && keepHeldNote([plain, review], have(noted), h40)[1] === review);
+    check('keepHeldNote: nothing is added where the head names no hold, and a lane that moved on is as computed',
+      keepHeldNote([plain], have(plain.description), h40)[0].description === plain.description
+      && keepHeldNote([{ ...plain, state: 'success', description: 'Required CI passed at aaaaaaa' }], have(noted), h40)[0].state === 'success'
+      && keepHeldNote([plain], have(noted, 'success'), h40)[0].description === plain.description
+      && keepHeldNote([plain], new Map(), h40)[0].description === plain.description);
+  }
 
   const lanes = (over) => by(laneStatuses(base(over)));
   const passed = lanes({ requiredCi: 'passed' });
@@ -390,6 +405,9 @@ console.log('\n  required CI is the verification where the base branch requires 
     const external = run(fixture({ pr: forkPr, rules: requireTwo, checkSuites: [actionsHeld], statuses: [[{ context: 'ext', state: 'success' }]] }), '--dry-run');
     check('a required check from outside Actions that already reported does not hide a hold on the Actions runs',
       external.status === 0 && external.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${h7}; a workflow run there is held for a maintainer's approval`);
+    const rulesUnread = run(fixture({ pr: forkPr, rules: null, checkSuites: [actionsHeld] }), '--dry-run');
+    check('rules that could not be read leave CI pending without asking for the suites',
+      rulesUnread.status === 0 && rulesUnread.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${h7}` && rulesUnread.gets === held.gets - 1);
     const docsOnly = run(fixture({ pr: forkPr, rules: requireTest, checkSuites: [actionsHeld], files: [{ filename: 'README.md' }] }), '--dry-run');
     check('a head whose verify lane does not wait on CI (no code) is not asked for its suites',
       docsOnly.status === 0 && docsOnly.lane(CONTEXTS.verify)[0] === 'success' && docsOnly.gets === held.gets - 1);
@@ -940,37 +958,34 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   check('CLI: a stop on a head\'s last read is not taken for checks that could not be read: the head is not done, and the run says so',
     cutAtChecks.status === 0 && cutAtChecks.posted.length === 0 && cutAtChecks.left === FLOOR && cutAtChecks.refused === 0
     && /1 of the 1 heads of pass 1 cut short or not started/.test(cutAtChecks.out));
-  // One more above the reserve and the check runs are read; the required check has not reported,
-  // but reading the head's check suites would leave no room for its lanes, so they are not asked
-  // for: the head is computed without the note, which changes nothing here, and is done.
-  const noRoomForSuites = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, checkRuns: [], seed: waiting, quota: { limit: 1000, remaining: FLOOR + 9 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
-  check('CLI: the check suites are not read when that read would leave no room for the head\'s lanes: the head is done without the note',
-    noRoomForSuites.status === 0 && noRoomForSuites.posted.length === 0 && noRoomForSuites.left === FLOOR && noRoomForSuites.refused === 0
-    && !/heads of pass 1 cut short or not started/.test(noRoomForSuites.out));
-  // A current-head Redline approval waiting to be posted, with one request left above the reserve
-  // after the head's reads: the suites read would take it, so it is skipped, and the approval is posted.
+  // One more above the reserve and the check runs are read; the required check has not reported.
+  // The backfill does not read check suites, so nothing more is asked, and the head is done.
+  const noSuitesRead = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, checkRuns: [], seed: waiting, quota: { limit: 1000, remaining: FLOOR + 9 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: the backfill asks for no check suites: with the head\'s reads done at the reserve, the head is done',
+    noSuitesRead.status === 0 && noSuitesRead.posted.length === 0 && noSuitesRead.left === FLOOR && noSuitesRead.refused === 0
+    && !/heads of pass 1 cut short or not started/.test(noSuitesRead.out));
+  // A Redline approval waiting to be posted, with one request left above the reserve after the
+  // head's reads: no optional read comes first, and the approval is posted.
   const verdictAtEdge = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [{ user: { login: REDLINE_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: 'ok' }] }, checkRuns: [], seed: waiting, quota: { limit: 1000, remaining: FLOOR + 10 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
-  check('CLI: at the reserve\'s edge the optional suites read gives way: an approval at the head is still posted',
+  check('CLI: at the reserve\'s edge in the backfill, an approval at the head is posted',
     verdictAtEdge.status === 0 && verdictAtEdge.refused === 0 && verdictAtEdge.left === FLOOR
     && verdictAtEdge.posted.length === 1 && verdictAtEdge.posted[0].context === CONTEXTS.review && verdictAtEdge.posted[0].state === 'success');
-  // A full first page of suites: the second page is asked for only with room left for both lanes
-  // after it. Three above the reserve after the head's reads: the first page is read, the second is
-  // not, and both lanes are posted.
-  const approvedLone = { 20: [{ user: { login: REDLINE_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: 'ok' }] };
-  const pageOfSuites = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, app: { slug: 'github-actions' }, status: 'completed', conclusion: 'success' }));
-  const fullSuitesPage = run(fixture({ several: true, pulls: [lone], reviewsOf: approvedLone, checkRuns: [], checkSuites: pageOfSuites, quota: { limit: 1000, remaining: FLOOR + 12 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
-  check('CLI: a full first page of suites does not take the requests the head\'s two lanes need',
-    fullSuitesPage.status === 0 && fullSuitesPage.refused === 0 && fullSuitesPage.left === FLOOR
-    && fullSuitesPage.posted.length === 2 && fullSuitesPage.posted.some((s) => s.context === CONTEXTS.review && s.state === 'success'));
-  // Two PRs at one commit: the suites are read once for the head, after both PRs' reads, so their
-  // reads leave the head's posts their requests.
+  // The backfill keeps a hold the head already names, and adds none: it does not know.
+  const notedSeed = [{ ...waiting[0], description: `Waiting on required CI at ${HEAD.slice(0, 7)}; a workflow run there is held for a maintainer's approval` }, waiting[1]];
+  const heldSuites = [{ id: 1, app: { slug: 'github-actions' }, status: 'completed', conclusion: 'action_required' }];
+  const keptNote = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, checkRuns: [], checkSuites: [], seed: notedSeed }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  const noNote = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, checkRuns: [], checkSuites: heldSuites, seed: waiting }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: the backfill leaves a hold the head names as it is, and names none it was not told of',
+    keptNote.status === 0 && keptNote.posted.length === 0 && noNote.status === 0 && noNote.posted.length === 0);
+  // A run by commit that is not the backfill looks the hold up once per head per pass: two PRs at
+  // one commit cost one lookup between them.
   const twinAt = [forkAt(20, HEAD, 'c0/r'), forkAt(21, HEAD, 'c1/r')];
-  const twinReviews = { 20: approvedLone[20], 21: approvedLone[20] };
-  const twins = (remaining) => run(fixture({ several: true, pulls: twinAt, reviewsOf: twinReviews, checkRuns: [], quota: { limit: 1000, remaining } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
-  const twinsTight = [15, 16, 17, 18].map((k) => ({ k, r: twins(FLOOR + k) })).find(({ r }) => r.posted.length === 2);
-  check('CLI: two PRs sharing a head, with just enough left for both lanes after their reads: both lanes are posted, nothing below the reserve',
-    twinsTight !== undefined && twinsTight.r.refused === 0 && twinsTight.r.left === FLOOR
-    && twins(FLOOR + twinsTight.k - 1).posted.length === 0);
+  const twinsOf = (checkRuns) => run(fixture({ several: true, pulls: twinAt, reviewsOf: { 20: [], 21: [] }, checkRuns, checkSuites: heldSuites, quota: { limit: 1000, remaining: 900 } }), { ...sweep }, '--dry-run');
+  const twinsPending = twinsOf([]);
+  const twinsPassed = twinsOf([{ id: 1, name: 'test', status: 'completed', conclusion: 'success' }]);
+  check('CLI: two PRs at one head with pending CI: one check suites lookup for the head, and both read the hold',
+    twinsPending.status === 0 && twinsPassed.status === 0 && twinsPending.left === twinsPassed.left - 1
+    && twinsPending.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${HEAD.slice(0, 7)}; a workflow run there is held for a maintainer's approval`);
   for (const short of [1, 2, 3, 4, 5, 6, 7]) {
     const r = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, seed: waiting, quota: { limit: 1000, remaining: FLOOR + short } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
     check(`CLI: ${short} above the reserve: the head is not done, nothing is posted, and nothing is spent below the reserve`,

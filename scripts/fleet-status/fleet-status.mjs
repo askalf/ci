@@ -140,6 +140,25 @@ export function actionsRunHeld(suites) {
   return suites.some((s) => s.app === 'github-actions' && s.status === 'completed' && s.conclusion === 'action_required');
 }
 
+/** fleet/verify's wait on required CI at a head, with the hold beside it when one is known. */
+const ciWait = (h, held) => (held ? `Waiting on required CI at ${h}; a workflow run there is held for a maintainer's approval` : `Waiting on required CI at ${h}`);
+
+/**
+ * For a run that does not read the head's check suites (the backfill), where whether a run is held
+ * is not known: a hold the head's fleet/verify already names beside the same wait is kept, not
+ * taken back. Every other lane is as computed. Pure.
+ * @param {Array<{context:string, state:string, description:string}>} want
+ * @param {Map<string, {state:string, description:string}>} have
+ * @param {string} head
+ */
+export function keepHeldNote(want, have, head) {
+  const h = short(head);
+  const now = have.get(CONTEXTS.verify);
+  const kept = now?.state === 'pending' && now.description === fit(ciWait(h, true));
+  return want.map((s) => (kept && s.context === CONTEXTS.verify && s.state === 'pending' && s.description === ciWait(h, false)
+    ? { ...s, description: now.description } : s));
+}
+
 /** Redline's latest verdict review, or null. On code, its deterministic approval does not count. */
 export function redlineVerdict(facts, code) {
   let v = null;
@@ -270,7 +289,7 @@ export function laneStatuses(facts) {
       : ci === 'failed'
         ? { context: CONTEXTS.verify, state: 'failure', description: `A required check failed at ${h}` }
         : ci === 'pending'
-          ? { context: CONTEXTS.verify, state: 'pending', description: held ? `Waiting on required CI at ${h}; a workflow run there is held for a maintainer's approval` : `Waiting on required CI at ${h}` }
+          ? { context: CONTEXTS.verify, state: 'pending', description: ciWait(h, held) }
           : fork
             ? { context: CONTEXTS.verify, state: 'pending', description: FORK_UNVERIFIED }
             : { context: CONTEXTS.verify, state: 'pending', description: `Waiting on the Breaker to verify ${h}` });
@@ -412,24 +431,22 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
 
   /**
    * The note on fleet/verify's wait (actionsRunHeld): whether GitHub holds a workflow run at the
-   * head for a maintainer's approval. Only facts whose verify lane shows that wait want it (a code
-   * head with pending required CI), and the head's check suites are read once for all of them,
-   * after every other read of the head. Each page is asked for only while it leaves room above the
-   * request reserve for every lane of the head; a page with no room, a failed read or one the
-   * reserve stopped leaves the note unknown, and the lanes as they are without it.
+   * head for a maintainer's approval. Only facts whose verify lane shows that wait want it: a code
+   * head whose required checks were read and are pending. Asked once per head per pass in a run by
+   * commit, after the head's other reads, and once per PR per pass in a run that computes each PR on
+   * its own. The backfill, the one run held to the request allowance, never asks: an optional read
+   * there could take a later head's reads or posts, so the note is left unknown and a note the head
+   * already shows is kept (keepHeldNote). A failed read leaves the note unknown, and the lanes as
+   * they are without it.
    */
   async function noteHold(head, factsList) {
-    const wanting = factsList.filter((f) => f.requiredCi === 'pending' && needsVerify(f));
+    if (quota.held) return;
+    const wanting = factsList.filter((f) => f.requiredCi === 'pending' && f.requiredRead === true && needsVerify(f));
     if (!wanting.length) return;
-    const lanes = Object.keys(CONTEXTS).length;
-    const suites = [];
+    let suites;
     try {
-      for (let n = 1; ; n++) {
-        if (quota.held && quota.limit !== null && quota.remaining - 1 - lanes < quota.limit * QUOTA_RESERVE) return;
-        const rows = (await (await gh(`/repos/${repo}/commits/${head}/check-suites?per_page=100&page=${n}`, token)).json()).check_suites ?? [];
-        suites.push(...rows);
-        if (rows.length < 100) break;
-      }
+      suites = await collectPages(async (n) =>
+        (await (await gh(`/repos/${repo}/commits/${head}/check-suites?per_page=100&page=${n}`, token)).json()).check_suites ?? []);
     } catch {
       return;
     }
@@ -519,6 +536,8 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         reviews: reviews.map((r) => ({ login: r.user?.login ?? '', state: r.state, commitId: r.commit_id ?? '', body: r.body ?? '' })),
         comments: comments.map((c) => ({ login: c.user?.login ?? '', body: c.body ?? '' })),
         requiredCi,
+        // Whether what the base requires was read: unread rules leave CI pending without a check to wait on.
+        requiredRead: required !== null,
         approvalHeld,
       },
     };
@@ -697,7 +716,8 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         // What the head shows could not be read for one of its PRs: nothing is posted there.
         if (failures.length) { next.delete(head); continue; }
         const { statuses, url } = here[0];
-        const todo = statusesToPost(want, latestByContext(statuses.value));
+        const have = latestByContext(statuses.value);
+        const todo = statusesToPost(quota.held ? keepHeldNote(want, have, head) : want, have);
         if (!todo.length) continue;
         if (pass > 1) console.log(`pass ${pass}: correcting ${todo.map((s) => s.context).join(', ')}`);
         // A head's lanes are sent together or not at all: short of the reserve by fewer requests
