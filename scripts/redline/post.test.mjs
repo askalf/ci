@@ -314,8 +314,6 @@ console.log('\n  postRun, a pull_request run that reviewed nothing');
   check('exit 0', exitCode(out) === 0);
   const empty = world({ jobs: [] });
   check('a run that lists no job at all is the same', (await postRun(empty.ctx))[0].outcome === 'skipped' && empty.posts().length === 0);
-  const skippedRun = world({ run: { ...prRunRaw(), conclusion: 'skipped' }, jobs: [{ name: 'review / redline', conclusion: 'skipped' }] });
-  check('a run GitHub ended skipped, its jobs skipped, is skipped', (await postRun(skippedRun.ctx))[0].outcome === 'skipped');
   const broken = world({ run: { ...prRunRaw(), conclusion: 'failure' }, jobs: [] });
   const brokenOut = await postRun(broken.ctx);
   check('a run that failed with no job (a workflow GitHub could not start) is not taken for a skip', brokenOut[0].outcome !== 'skipped' || !/reviewed nothing/.test(brokenOut[0].reason));
@@ -328,7 +326,8 @@ console.log('\n  postRun, a pull_request run that reviewed nothing');
   check('every page skipped is skipped', (await postRun(allSkipped.ctx))[0].outcome === 'skipped');
   const ten = Array.from({ length: 10 }, () => skipped100);
   check('exactly 1000 skipped jobs is skipped, not failed', (await postRun(world({ jobPages: ten }).ctx))[0].outcome === 'skipped');
-  check('more than 1000, none of the first 1000 run, fails', (await postRun(world({ jobPages: ten, jobsTotal: 1001 }).ctx))[0].outcome === 'failed');
+  const over = (await postRun(world({ jobPages: ten, jobsTotal: 1001 }).ctx))[0];
+  check('more than 1000, none of the first 1000 run, fails and says the rest were not checked', over.outcome === 'failed' && /the first 1000 were skipped and the rest were not checked/.test(over.reason));
   const unread = world({ failRead: /\/runs\/\d+\/jobs/ });
   check('jobs that cannot be listed fail the post', (await postRun(unread.ctx))[0].outcome === 'failed');
 }

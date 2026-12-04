@@ -20,9 +20,9 @@ names the commit's date and the pull request it came from.
   branch's `redline.yml`, so no review is lost. Refusing every other job on that runner, a pull request
   that replaces the caller included, is the runner host's own guard, not this
   workflow's. A hosted caller keeps its pull_request review. `redline-post` skips a pull_request run
-  that GitHub ended skipped or green with every job skipped (it reviewed nothing) instead of failing on
+  that ended green with every job skipped (it reviewed nothing) instead of failing on
   its missing verdict; it reads the run's jobs page by page until one that ran, up to ten pages, and
-  fails a run with more than that and none run. A run that failed is read as before.
+  fails a run with more than that whose first thousand were skipped. A run that failed is read as before.
 - The text the fix brief carries from a review keeps the line ends it was posted with. Fields are
   still read from a copy with LF line ends, but the whole-body finding and the review as posted come
   from the body as it came, its closing head marker taken off with an LF or a CRLF blank line before
