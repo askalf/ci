@@ -21,8 +21,8 @@ names the commit's date and the pull request it came from.
   CI pending from what it read (its rules, statuses and check runs), and in a run by commit a hold seen is
   added to each PR there that waits on CI, reaching the commit's status when the shared lane is that
   wait. The lookup runs once per head per pass in a run by commit, after the head's other reads, and once
-  per PR per pass in a run that computes each PR on its own. The backfill, held to the request
-  allowance, never reads them, so the note never takes a later head's reads or posts; there a hold
+  per PR per pass in a run that computes each PR on its own. The run held to the request
+  allowance (all open PRs, by commit) never reads them, so the note never takes a later head's reads or posts; there a hold
   the head already names is kept, and none is added.
 - On a self-hosted caller of askalf's, Redline reviews by dispatch only. A pull_request call of
   `redline-review.yml` from an askalf caller with a `runner-label` skips its job (a caller in another

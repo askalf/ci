@@ -710,7 +710,7 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         if (!here.length) continue;
         // Once per head, after all of its reads; not for a head that will not be posted to.
         if (dryRun || !failures.length) await noteHold(head, here.map((r) => r.facts));
-        // The backfill does not read the suites, so it keeps a hold the head already names (keepHeldNote),
+        // The run held to the allowance does not read the suites, so it keeps a hold the head already names (keepHeldNote),
         // in what it prints as in what it posts.
         const shownNow = here[0].statuses.status === 'fulfilled' ? latestByContext(here[0].statuses.value) : new Map();
         const computed = sharedLanes(here.map((r) => laneStatuses(r.facts)));
@@ -723,8 +723,8 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         if (dryRun) continue;
         // What the head shows could not be read for one of its PRs: nothing is posted there.
         if (failures.length) { next.delete(head); continue; }
-        const { statuses, url } = here[0];
-        const todo = statusesToPost(want, latestByContext(statuses.value));
+        const { url } = here[0];
+        const todo = statusesToPost(want, shownNow);
         if (!todo.length) continue;
         if (pass > 1) console.log(`pass ${pass}: correcting ${todo.map((s) => s.context).join(', ')}`);
         // A head's lanes are sent together or not at all: short of the reserve by fewer requests
