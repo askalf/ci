@@ -39,8 +39,9 @@
 # Dispatch mode: a caller's redline.yml also takes workflow_dispatch, and the ops tick dispatches it on the
 # default branch with the PR, the head to review and whether this is a re-read of a head already
 # reviewed. The run then executes the default branch's workflow files, not the PR's, so its verdict
-# holds even for a PR that changes CI definitions. For a self-hosted caller it is the only mode: the
-# ops tick dispatches every head of every same-repo PR there, re-reads included.
+# holds even for a PR that changes CI definitions. For an askalf caller with a self-hosted runner-label
+# it is the only mode: the ops tick dispatches every head of every same-repo PR there, re-reads
+# included. A self-hosted caller in another org keeps its pull_request review as well.
 # Fork PRs come here only in dispatch mode (operator, 2026-10-18). The pull_request path still refuses
 # a fork head before anything is fetched. On a dispatch the default branch's workflow files run, the
 # PR is read from the API, and the fork head is fetched by the repository's own pull ref, compared

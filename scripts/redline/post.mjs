@@ -658,11 +658,13 @@ export async function postRun(ctx) {
   if (LENS && run.conclusion !== 'success') return none('skipped', `run ${run.id} concluded ${run.conclusion}: the second lens reads only a head the first review approved`);
 
   if (run.event === 'pull_request') {
-    // A self-hosted caller's pull_request run skips the review job (redline-review.yml): its review is
-    // the ops tick's dispatch, posted from that run. A run whose every job was skipped reviewed nothing.
+    // An askalf self-hosted caller's pull_request run skips the review job (redline-review.yml): its
+    // review is the ops tick's dispatch, posted from that run. A run that ended skipped or green with
+    // every job skipped reviewed nothing; a run that failed before any job ran (a workflow GitHub could
+    // not start, say) is not that, and is read as before.
     // Every page is read until a job that ran is found: a run with more than 100 jobs lists them on
     // several. total_count tells an exhausted listing from one cut off at the limit of ten pages.
-    let ran = false;
+    let ran = !(run.conclusion === 'skipped' || run.conclusion === 'success');
     for (let page = 1; page <= 10 && !ran; page++) {
       const jobs = await read(ctx, `/repos/${ctx.repo}/actions/runs/${run.id}/jobs?per_page=100&page=${page}`);
       if (!jobs || !Array.isArray(jobs.jobs)) return none('failed', `could not list the jobs of run ${run.id}`);
