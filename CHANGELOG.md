@@ -13,6 +13,13 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- `fleet/verify` names GitHub's hold on an outside contributor's workflow runs as a fact, beside the
+  wait on required CI, not as its cause: a held suite can belong to another event, and a required
+  check from outside Actions that already reported no longer hides it. `fleet/review` no longer says
+  Redline starts once the runs are approved, which a draft or the dispatch Redline needs does not
+  bear out. The head's check suites are read only for a code head with pending required CI, and only
+  while that read leaves room above the request reserve for the head's lanes, so the read never costs
+  a verdict its post.
 - On a self-hosted caller of askalf's, Redline reviews by dispatch only. A pull_request call of
   `redline-review.yml` from an askalf caller with a `runner-label` skips its job (a caller in another
   org, where the ops tick dispatches no review, keeps its pull_request review). A dispatch is scheduled

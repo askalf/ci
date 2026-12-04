@@ -11,7 +11,7 @@ import {
   verifiedAtHead,
   CONTEXTS,
   requiredCiState,
-  heldForApproval,
+  actionsRunHeld,
   REDLINE_LOGIN,
   VERIFIER_LOGIN,
   collectPages,
@@ -212,28 +212,13 @@ console.log('\n  required CI is the verification where the base branch requires 
   // GitHub's hold on an outside contributor's workflow runs: a github-actions suite completed as
   // action_required at the head.
   const heldSuite = { app: 'github-actions', status: 'completed', conclusion: 'action_required' };
-  check('heldForApproval: a held suite and no required check reported',
-    heldForApproval(['test'], [], [], [heldSuite]) === true && heldForApproval(['lint', 'test'], [], [], [heldSuite]) === true);
-  check('heldForApproval: one required check reported means the runs were approved, or that check comes from elsewhere',
-    heldForApproval(['lint', 'test'], [{ name: 'lint', app: null }], [], [heldSuite]) === false
-    && heldForApproval(['lint', 'test'], [], [{ name: 'test' }], [heldSuite]) === false);
-  check('heldForApproval: no held suite is no hold, the check missing or not',
-    heldForApproval(['test'], [], [], []) === false
-    && heldForApproval(['test'], [], [], [{ app: 'github-actions', status: 'completed', conclusion: 'success' }]) === false
-    && heldForApproval(['test'], [], [], [{ app: 'github-actions', status: 'queued', conclusion: 'action_required' }]) === false
-    && heldForApproval(['test'], [], [], [{ ...heldSuite, app: 'another-app' }]) === false);
-  check('heldForApproval: a suite still held for a review event after the PR\'s runs were approved and reported is no hold',
-    heldForApproval(['test'], [{ name: 'test', app: null }], [], [heldSuite]) === false
-    && heldForApproval(['test'], [{ name: 'test', app: null }], [], [heldSuite, { app: 'github-actions', status: 'completed', conclusion: 'success' }]) === false);
-  check('heldForApproval: a commit status of the name is a report',
-    heldForApproval(['test'], [], [{ name: 'test' }], [heldSuite]) === false);
-  check('heldForApproval: a check that names its app counts only that app\'s check runs',
-    heldForApproval([{ name: 'test', app: 5 }], [{ name: 'test', app: 6 }], [], [heldSuite]) === true
-    && heldForApproval([{ name: 'test', app: 5 }], [{ name: 'test', app: 5 }], [], [heldSuite]) === false
-    && heldForApproval([{ name: 'test', app: 5 }], [], [{ name: 'test' }], [heldSuite]) === true);
-  check('heldForApproval: the lanes this script posts are never what it waits on',
-    heldForApproval(['fleet/verify'], [], [], [heldSuite]) === false
-    && heldForApproval(['fleet/verify', 'test'], [{ name: 'test', app: null }], [], [heldSuite]) === false);
+  check('actionsRunHeld: a github-actions suite completed as action_required is a hold',
+    actionsRunHeld([heldSuite]) === true && actionsRunHeld([{ app: 'github-actions', status: 'completed', conclusion: 'success' }, heldSuite]) === true);
+  check('actionsRunHeld: no such suite is no hold',
+    actionsRunHeld([]) === false
+    && actionsRunHeld([{ app: 'github-actions', status: 'completed', conclusion: 'success' }]) === false
+    && actionsRunHeld([{ app: 'github-actions', status: 'queued', conclusion: 'action_required' }]) === false
+    && actionsRunHeld([{ ...heldSuite, app: 'another-app' }]) === false);
 
   const lanes = (over) => by(laneStatuses(base(over)));
   const passed = lanes({ requiredCi: 'passed' });
@@ -393,14 +378,21 @@ console.log('\n  required CI is the verification where the base branch requires 
     const actionsHeld = { id: 9, app: { slug: 'github-actions' }, status: 'completed', conclusion: 'action_required' };
     const h7 = HEAD.slice(0, 7);
     const held = run(fixture({ pr: forkPr, rules: requireTest, checkSuites: [actionsHeld] }), '--dry-run');
-    check('a fork head whose runs GitHub holds for approval: both lanes name the hold',
-      held.status === 0 && held.lane(CONTEXTS.verify).join(' ') === `pending Workflow runs at ${h7} wait on a maintainer's approval to run`
-      && held.lane(CONTEXTS.review).join(' ') === `pending Redline starts once a maintainer approves the workflow runs at ${h7}`);
+    check('a fork head where GitHub holds a workflow run for approval: verify names the hold beside the wait, review promises nothing',
+      held.status === 0 && held.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${h7}; a workflow run there is held for a maintainer's approval`
+      && held.lane(CONTEXTS.review).join(' ') === `pending Waiting on Redline at ${h7}`);
     const approved = run(fixture({ pr: forkPr, rules: requireTest, checkSuites: [actionsHeld],
       checkRuns: [{ id: 1, name: 'test', status: 'in_progress', conclusion: null }] }), '--dry-run');
-    check('a held suite left from a review event, with the PR\'s required check running: waiting on CI and Redline',
-      approved.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${h7}`
+    check('a held suite with the PR\'s required check running: the hold is still only named as seen, not as the cause',
+      approved.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${h7}; a workflow run there is held for a maintainer's approval`
       && approved.lane(CONTEXTS.review).join(' ') === `pending Waiting on Redline at ${h7}`);
+    const requireTwo = [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }, { context: 'ext' }] } }];
+    const external = run(fixture({ pr: forkPr, rules: requireTwo, checkSuites: [actionsHeld], statuses: [[{ context: 'ext', state: 'success' }]] }), '--dry-run');
+    check('a required check from outside Actions that already reported does not hide a hold on the Actions runs',
+      external.status === 0 && external.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${h7}; a workflow run there is held for a maintainer's approval`);
+    const docsOnly = run(fixture({ pr: forkPr, rules: requireTest, checkSuites: [actionsHeld], files: [{ filename: 'README.md' }] }), '--dry-run');
+    check('a head whose verify lane does not wait on CI (no code) is not asked for its suites',
+      docsOnly.status === 0 && docsOnly.lane(CONTEXTS.verify)[0] === 'success' && docsOnly.gets === held.gets - 1);
     const unread = run(fixture({ pr: forkPr, rules: requireTest, checkSuites: null }), '--dry-run');
     check('check suites that cannot be read leave the lanes as they were',
       unread.status === 0 && unread.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${h7}`);
@@ -548,11 +540,11 @@ console.log('\n  fork PRs: an outside contributor\'s PR');
     fork({ requiredCi: 'passed', reviews: [review(REDLINE_LOGIN, 'APPROVED', OLD)] })[CONTEXTS.review].state === 'pending');
   check('fork, required CI failed: verify red', fork({ requiredCi: 'failed' })[CONTEXTS.verify].state === 'failure');
   const heldFork = fork({ requiredCi: 'pending', approvalHeld: true });
-  check('fork, runs held for a maintainer: verify and review name the hold, both pending',
-    heldFork[CONTEXTS.verify].state === 'pending' && heldFork[CONTEXTS.verify].description === 'Workflow runs at 4753643 wait on a maintainer\'s approval to run'
-    && heldFork[CONTEXTS.review].state === 'pending' && heldFork[CONTEXTS.review].description === 'Redline starts once a maintainer approves the workflow runs at 4753643');
-  check('fork, runs held: the last verdict on an older head is still named',
-    /^Redline starts once a maintainer approves the workflow runs at 4753643 \(its last verdict was on [0-9a-f]{7}\)$/.test(
+  check('fork, a run held for a maintainer: verify names it beside the wait, review only waits on Redline',
+    heldFork[CONTEXTS.verify].state === 'pending' && heldFork[CONTEXTS.verify].description === 'Waiting on required CI at 4753643; a workflow run there is held for a maintainer\'s approval'
+    && heldFork[CONTEXTS.review].state === 'pending' && heldFork[CONTEXTS.review].description === 'Waiting on Redline at 4753643');
+  check('fork, a run held: the last verdict on an older head is still named',
+    /^Waiting on Redline at 4753643 \(its last verdict was on [0-9a-f]{7}\)$/.test(
       fork({ requiredCi: 'pending', approvalHeld: true, reviews: [review(REDLINE_LOGIN, 'APPROVED', OLD)] })[CONTEXTS.review].description));
   check('fork, a hold counts only while required CI is pending',
     fork({ requiredCi: 'passed', approvalHeld: true })[CONTEXTS.review].description === 'Waiting on Redline at 4753643'
@@ -949,12 +941,18 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
     cutAtChecks.status === 0 && cutAtChecks.posted.length === 0 && cutAtChecks.left === FLOOR && cutAtChecks.refused === 0
     && /1 of the 1 heads of pass 1 cut short or not started/.test(cutAtChecks.out));
   // One more above the reserve and the check runs are read; the required check has not reported,
-  // so the head's check suites are asked for (heldForApproval), and that is the request the reserve
-  // stops. It is a stop as any read of the head is, not suites that could not be read.
-  const cutAtSuites = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, checkRuns: [], seed: waiting, quota: { limit: 1000, remaining: FLOOR + 9 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
-  check('CLI: a stop on the check suites read is a stop too: the head is not done, and the run says so',
-    cutAtSuites.status === 0 && cutAtSuites.posted.length === 0 && cutAtSuites.left === FLOOR && cutAtSuites.refused === 0
-    && /1 of the 1 heads of pass 1 cut short or not started/.test(cutAtSuites.out));
+  // but reading the head's check suites would leave no room for its lanes, so they are not asked
+  // for: the head is computed without the note, which changes nothing here, and is done.
+  const noRoomForSuites = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, checkRuns: [], seed: waiting, quota: { limit: 1000, remaining: FLOOR + 9 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: the check suites are not read when that read would leave no room for the head\'s lanes: the head is done without the note',
+    noRoomForSuites.status === 0 && noRoomForSuites.posted.length === 0 && noRoomForSuites.left === FLOOR && noRoomForSuites.refused === 0
+    && !/heads of pass 1 cut short or not started/.test(noRoomForSuites.out));
+  // A current-head Redline approval waiting to be posted, with one request left above the reserve
+  // after the head's reads: the suites read would take it, so it is skipped, and the approval is posted.
+  const verdictAtEdge = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [{ user: { login: REDLINE_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: 'ok' }] }, checkRuns: [], seed: waiting, quota: { limit: 1000, remaining: FLOOR + 10 } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
+  check('CLI: at the reserve\'s edge the optional suites read gives way: an approval at the head is still posted',
+    verdictAtEdge.status === 0 && verdictAtEdge.refused === 0 && verdictAtEdge.left === FLOOR
+    && verdictAtEdge.posted.length === 1 && verdictAtEdge.posted[0].context === CONTEXTS.review && verdictAtEdge.posted[0].state === 'success');
   for (const short of [1, 2, 3, 4, 5, 6, 7]) {
     const r = run(fixture({ several: true, pulls: [lone], reviewsOf: { 20: [] }, seed: waiting, quota: { limit: 1000, remaining: FLOOR + short } }), { ALL_OPEN: 'true', RUN_NUMBER: '0' });
     check(`CLI: ${short} above the reserve: the head is not done, nothing is posted, and nothing is spent below the reserve`,
