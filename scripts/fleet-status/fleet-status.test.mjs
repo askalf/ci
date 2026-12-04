@@ -993,6 +993,14 @@ console.log('\n  fork PRs through the CLI, against a stubbed GitHub');
   const twoBases = run(fixture({ several: true, pulls: split, reviewsOf: { 20: [], 21: [] }, rules: null, rulesThen: splitRules, checkRuns: [], checkSuites: heldSuites }), { ...sweep }, '--dry-run');
   check('CLI: a hold seen through one PR at a commit is shown on the shared lane, whichever PR\'s reads led to it',
     twoBases.status === 0 && twoBases.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${HEAD.slice(0, 7)}; a workflow run there is held for a maintainer's approval`);
+  // A run that computes each PR on its own (PER_COMMIT unset) looks the hold up for the PR it reads,
+  // posts it beside the wait, and its correction pass finds it posted and posts nothing more.
+  const perPrRules = [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }] } }];
+  const perPr = run(fixture({ rules: perPrRules, checkRuns: [], checkSuites: heldSuites }), { PR: '7', PER_COMMIT: '' });
+  const perPrVerify = perPr.posted.filter((s) => s.context === CONTEXTS.verify);
+  check('CLI: a run per PR posts the hold beside the wait on fleet/verify, once',
+    perPr.status === 0 && perPrVerify.length === 1 && perPrVerify[0].state === 'pending'
+    && perPrVerify[0].description === `Waiting on required CI at ${HEAD.slice(0, 7)}; a workflow run there is held for a maintainer's approval`);
   check('CLI: two PRs at one head with pending CI: one check suites lookup for the head, and both read the hold',
     twinsPending.status === 0 && twinsPassed.status === 0 && twinsPending.left === twinsPassed.left - 1
     && twinsPending.lane(CONTEXTS.verify).join(' ') === `pending Waiting on required CI at ${HEAD.slice(0, 7)}; a workflow run there is held for a maintainer's approval`);

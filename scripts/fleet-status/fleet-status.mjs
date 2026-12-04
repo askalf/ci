@@ -708,7 +708,8 @@ export async function main(env = process.env, args = process.argv.slice(2)) {
         const here = reads.filter((r) => r && r.facts.head === head);
         if (here.length !== members.length) next.add(head);
         if (!here.length) continue;
-        // Once per head, after all of its reads; not for a head that will not be posted to.
+        // Once per head, after all of its other reads. A live run skips it when a failed status read
+        // already keeps the head from being posted to; a dry run, which posts nothing, still looks.
         if (dryRun || !failures.length) await noteHold(head, here.map((r) => r.facts));
         // The run held to the allowance does not read the suites, so it keeps a hold the head already names (keepHeldNote),
         // in what it prints as in what it posts.
