@@ -138,6 +138,10 @@ function world(o = {}) {
     const [p, q = ''] = path.split('?');
     const params = new URLSearchParams(q);
     if (p === `/repos/${REPO}/actions/runs/${RUN_ID}`) return json(200, s.run);
+    if (p === `/repos/${REPO}/actions/runs/${RUN_ID}/jobs`) {
+      const pages = s.jobPages ?? [s.jobs ?? [{ name: 'review / redline', conclusion: s.run.conclusion }]];
+      return json(200, { total_count: s.jobsTotal ?? pages.flat().length, jobs: pages[Number(params.get('page') ?? '1') - 1] ?? [] });
+    }
     if (p === `/repos/${REPO}`) return json(200, { default_branch: 'main' });
     if (p === `/repos/${REPO}/pulls/5`) return json(200, s.prs ? s.prs[Math.min(prReads++, s.prs.length - 1)] : s.pr);
     if (p === `/repos/${REPO}/commits` && params.get('path') === CALLER_PATH) {
@@ -299,6 +303,33 @@ console.log('\n  zipEntry');
   check('an absent entry', zipEntry(makeZip('other.json', '{}'), 'verdict.json') === null);
   check('an entry over the cap', zipEntry(makeZip('verdict.json', 'x'.repeat(100)), 'verdict.json', 50) === null);
   check('not a zip', zipEntry(Buffer.from('nope'), 'verdict.json') === null);
+}
+
+console.log('\n  postRun, a pull_request run that reviewed nothing');
+{
+  // A self-hosted caller's pull_request run skips the review job (redline-review.yml): green, no verdict.
+  const w = world({ jobs: [{ name: 'review / redline', conclusion: 'skipped' }] });
+  const out = await postRun(w.ctx);
+  check('is skipped, not failed, and nothing is posted', out.length === 1 && out[0].outcome === 'skipped' && /reviewed nothing/.test(out[0].reason) && w.posts().length === 0);
+  check('exit 0', exitCode(out) === 0);
+  const empty = world({ jobs: [] });
+  check('a run that lists no job at all is the same', (await postRun(empty.ctx))[0].outcome === 'skipped' && empty.posts().length === 0);
+  const broken = world({ run: { ...prRunRaw(), conclusion: 'failure' }, jobs: [], artifact: null });
+  const brokenOut = await postRun(broken.ctx);
+  check('a run that failed with no job (a workflow GitHub could not start) is not taken for a skip', brokenOut[0].outcome === 'refused' && /has no redline-verdict artifact/.test(brokenOut[0].reason));
+  const ran = world({ jobs: [{ name: 'review / redline', conclusion: 'skipped' }, { name: 'review / other', conclusion: 'success' }] });
+  check('a run with one job that ran is read as before', (await postRun(ran.ctx))[0].outcome === 'posted');
+  const skipped100 = Array.from({ length: 100 }, (_, i) => ({ name: `other / ${i}`, conclusion: 'skipped' }));
+  const second = world({ jobPages: [skipped100, [{ name: 'review / redline', conclusion: 'success' }]] });
+  check('a review job that ran on the second page of jobs is read, not skipped', (await postRun(second.ctx))[0].outcome === 'posted');
+  const allSkipped = world({ jobPages: [skipped100, [{ name: 'review / redline', conclusion: 'skipped' }]] });
+  check('every page skipped is skipped', (await postRun(allSkipped.ctx))[0].outcome === 'skipped');
+  const ten = Array.from({ length: 10 }, () => skipped100);
+  check('exactly 1000 skipped jobs is skipped, not failed', (await postRun(world({ jobPages: ten }).ctx))[0].outcome === 'skipped');
+  const over = (await postRun(world({ jobPages: ten, jobsTotal: 1001 }).ctx))[0];
+  check('more than 1000, none of the first 1000 run, fails and says the rest were not checked', over.outcome === 'failed' && /the first 1000 were skipped and the rest were not checked/.test(over.reason));
+  const unread = world({ failRead: /\/runs\/\d+\/jobs/ });
+  check('jobs that cannot be listed fail the post', (await postRun(unread.ctx))[0].outcome === 'failed');
 }
 
 console.log('\n  postRun, pull_request');

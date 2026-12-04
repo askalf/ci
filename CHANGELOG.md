@@ -13,6 +13,18 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- On a self-hosted caller of askalf's, Redline reviews by dispatch only. A pull_request call of
+  `redline-review.yml` from an askalf caller with a `runner-label` skips its job (a caller in another
+  org, where the ops tick dispatches no review, keeps its pull_request review). A dispatch is scheduled
+  only when its branch matches the default branch, which Actions compares without case, so a branch
+  `Main` beside `main` is still scheduled; the dispatched PR check then requires the exact default ref
+  before anything is checked out. The ops tick dispatches every head of a same-repo PR on the default
+  branch's `redline.yml`, so no review is lost. Refusing every other job on that runner, a pull request
+  that replaces the caller included, is the runner host's own guard, not this
+  workflow's. A hosted caller keeps its pull_request review. `redline-post` skips a pull_request run
+  that ended green with every job skipped as an intentional skip (it reviewed nothing),
+  instead of refusing it, with a warning, for its missing verdict; it reads the run's jobs page by page until one that ran, up to ten pages, and
+  fails a run with more than that whose first thousand were skipped. A run that failed is read as before.
 - The text the fix brief carries from a review keeps the line ends it was posted with. Fields are
   still read from a copy with LF line ends, but the whole-body finding and the review as posted come
   from the body as it came, its closing head marker taken off with an LF or a CRLF blank line before

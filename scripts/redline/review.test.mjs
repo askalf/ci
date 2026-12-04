@@ -1659,8 +1659,8 @@ console.log('\n  the reusable workflow');
     /\n      pr:\n(?:        .*\n)*?        required: false\n        default: ''\n        type: string\n/.test(wf)
     && /\n      head:\n(?:        .*\n)*?        required: false\n        default: ''\n        type: string\n/.test(wf)
     && /\n      reread:\n(?:        .*\n)*?        required: false\n        default: false\n        type: boolean\n/.test(wf));
-  check('the job runs for a dispatch or a same-repo non-draft PR',
-    wf.includes("if: inputs.pr != '' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)"));
+  check('the job is scheduled for a dispatch on the default branch, or for a same-repo non-draft PR with no self-hosted label or outside askalf (an askalf self-hosted caller is reviewed by dispatch alone)',
+    wf.includes("if: (github.event_name == 'workflow_dispatch' && inputs.pr != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'pull_request' && (inputs.runner-label == '' || github.repository_owner != 'askalf') && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)"));
   const dispatchAt = stepNamed('Check the dispatched PR');
   const checkoutAt = stepNamed('Check out the PR head to read');
   const ds = steps[dispatchAt] ?? '';
