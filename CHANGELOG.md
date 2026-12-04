@@ -15,8 +15,10 @@ names the commit's date and the pull request it came from.
 
 - On a self-hosted caller of askalf's, Redline reviews by dispatch only. A pull_request call of
   `redline-review.yml` from an askalf caller with a `runner-label` skips its job (a caller in another
-  org, where the ops tick dispatches no review, keeps its pull_request review), and a dispatch is scheduled
-  only on the default branch; the ops tick dispatches every head of a same-repo PR on the default
+  org, where the ops tick dispatches no review, keeps its pull_request review). A dispatch is scheduled
+  only when its branch matches the default branch, which Actions compares without case, so a branch
+  `Main` beside `main` is still scheduled; the dispatched PR check then requires the exact default ref
+  before anything is checked out. The ops tick dispatches every head of a same-repo PR on the default
   branch's `redline.yml`, so no review is lost. Refusing every other job on that runner, a pull request
   that replaces the caller included, is the runner host's own guard, not this
   workflow's. A hosted caller keeps its pull_request review. `redline-post` skips a pull_request run
