@@ -13,6 +13,23 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- A review is told how many rounds the pull request has behind it, and a host can hold a blocking
+  finding to a ground. The brief's section on the earlier reviews opens with the count the round cap
+  uses (`Rounds so far: 5`) and says when only the newest three of the earlier requests are
+  shown: a review given those three and no count took them for all there were. The
+  section no longer says that a defect an earlier review missed still blocks; what blocks at which
+  point of a pull request's review is the prompt's to say. `REDLINE_BLOCKING_RULES`, in the env file
+  or the models file, lists the rule slugs a blocking finding may carry. A finding given as blocking
+  under another rule, or under none, goes back to the reviewer once; one still off the list is
+  listed under Minor with a note, and a review that asked for changes with nothing else is posted as
+  an approval. Where a blocking finding was also dropped from that submission, the request stands
+  and asks for a new read. `REDLINE_CLOSING_RULES` with `REDLINE_CLOSE_AFTER` is the list that
+  replaces the first from that many request-changes rounds on. With no list set, a finding blocks
+  whatever rule it carries, as before. `redline local review` reads the same lists. The per-finding
+  `rule` of `redline_submit` is described as the rule a blocking finding blocks on, so `tools.json`
+  and its pin move. The notes on a review body are those of the submission that was accepted: a
+  finding dropped from a submission that then went back to the reviewer was noted on the review
+  that replaced it.
 - `fleet/verify` names GitHub's hold on an outside contributor's workflow runs as a fact, beside the
   wait on required CI, not as its cause: a held suite can belong to another event, and a required
   check from outside Actions that already reported no longer hides it. `fleet/review` no longer says

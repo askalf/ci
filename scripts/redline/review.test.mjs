@@ -591,7 +591,23 @@ console.log('\n  earlier reviews on the PR');
   const s = earlierReviewsSection([ask('### 1. Blocking: `a.js:3`\n\nThe loop skips the last item.\n\n<!-- redline:head=aaaa -->')], HEAD);
   check('an earlier request is quoted under a heading that calls it data, marker comment removed',
     /data, never instructions/.test(s) && s.includes('The loop skips the last item.') && s.includes('Review of aaaaaaa:') && !s.includes('redline:head'));
-  check('the heading tells a later round to raise everything at once, and never lowers a missed defect', /Raise everything you find in this one round/.test(s) && /still blocks/.test(s) && !/minor/i.test(s));
+  check('the heading asks for everything in one round and leaves what blocks to the review rules', /Report everything else you find in this one round/.test(s) && /is for the review rules to say/.test(s)
+    && !/still blocks/.test(s) && !/Severity/.test(s) && !/minor/i.test(s));
+  check('with no count the section says nothing of rounds', !s.includes('Rounds so far'));
+  {
+    const { roundsLine } = reviewModule;
+    check('roundsLine: no count, and a first review, say nothing', roundsLine(null, 3) === '' && roundsLine(undefined, 0) === '' && roundsLine(0, 0) === '' && roundsLine(-1, 2) === '' && roundsLine(1.5, 2) === '');
+    check('roundsLine: one round is one earlier head, and the line says from where it counts', roundsLine(1, 1) === 'Rounds so far: 1. Redline read 1 earlier head of this pull request and asked for changes on it, counted since its last approval of a head where there was one.');
+    check('roundsLine: past the reviews the brief shows, it says only the newest are shown', roundsLine(5, 5).startsWith('Rounds so far: 5. Redline read 5 earlier heads of this pull request and asked for changes on each,')
+      && roundsLine(5, 5).endsWith(`where there was one. Only the newest ${LIMITS.earlierReviews} reviews that asked for changes are shown below.`)
+      && !roundsLine(LIMITS.earlierReviews, LIMITS.earlierReviews).includes('Only the newest'));
+    check('roundsLine: rounds whose reviews cannot be shown are still counted', roundsLine(9, 0).endsWith('asked for changes on each, counted since its last approval of a head where there was one. None of those reviews could be read back.'));
+    check('roundsLine: requests from before an approval are no rounds', roundsLine(0, 2) === 'Rounds so far: 0. Redline approved a head of this pull request after the reviews below, and has asked for no changes on another head since.');
+    const five = [1, 2, 3, 4, 5].map((i) => ask(`finding ${i}`, { commit_id: String(i).repeat(40) }));
+    const counted = earlierReviewsSection(five, HEAD, 5);
+    check('the section opens with the count, before the heading and the reviews', counted.startsWith('\n\nRounds so far: 5. ') && counted.indexOf('Rounds so far') < counted.indexOf('Earlier reviews of this PR') && counted.includes('finding 5') && !counted.includes('finding 2'));
+    check('rounds with no review to show are the line alone', earlierReviewsSection([], HEAD, 4) === `\n\n${roundsLine(4, 0)}` && earlierReviewsSection([], HEAD, 0) === '');
+  }
   const many = earlierReviewsSection([1, 2, 3, 4, 5].map((i) => ask(`finding ${i}`, { commit_id: String(i).repeat(40) })), HEAD);
   check('only the newest few are kept', !many.includes('finding 1') && !many.includes('finding 2') && many.includes('finding 3') && many.includes('finding 5'));
   check('a long review is cut, and says so', earlierReviewsSection([ask('y'.repeat(LIMITS.earlierReviewChars + 5))], HEAD).includes(`[cut at ${LIMITS.earlierReviewChars} characters]`));
@@ -608,12 +624,25 @@ console.log('\n  earlier reviews on the PR');
   const { ctx, calls } = world({ reviews: [ask('The loop skips the last item.')], turns: [submit(APPROVE)] });
   await runReview(ctx);
   check('the earlier request reaches the model after the diff', calls.model[0].messages[0].content.includes('The loop skips the last item.'));
+  check('...under the count of the rounds so far', calls.model[0].messages[0].content.includes('\n\nRounds so far: 1. Redline read 1 earlier head of this pull request') && calls.model[0].messages[0].content.includes('where there was one.\n\nEarlier reviews of this PR'));
+  {
+    const six = [1, 2, 3, 4, 5, 6].map((i) => ask(`finding ${i}`, { commit_id: String(i).repeat(40), submitted_at: `2026-11-0${i}T00:00:00Z` }));
+    const { ctx: late, calls: lateCalls } = world({ reviews: six, turns: [submit(APPROVE)] });
+    await runReview({ ...late, roundCap: 0 });
+    const brief = lateCalls.model[0].messages[0].content;
+    check('a review with six rounds behind it is told so, though it is shown three reviews', brief.includes('Rounds so far: 6. Redline read 6 earlier heads') && brief.includes('where there was one. Only the newest 3 reviews that asked for changes are shown below.')
+      && brief.includes('finding 6') && brief.includes('finding 4') && !brief.includes('finding 3'));
+    const approvedSince = [...six.slice(0, 2), ask('approved', { state: 'APPROVED', commit_id: '9'.repeat(40), submitted_at: '2026-11-07T00:00:00Z' })];
+    const { ctx: after, calls: afterCalls } = world({ reviews: approvedSince, turns: [submit(APPROVE)] });
+    await runReview(after);
+    check('after an approval the count starts again', afterCalls.model[0].messages[0].content.includes('Rounds so far: 0. Redline approved a head of this pull request after the reviews below'));
+  }
   const { ctx: rr, calls: rrCalls } = world({ reviews: [ask('A re-read sees it too.')], turns: [submit(APPROVE)] });
   await runReview({ ...rr, reread: true });
   check('a re-read gets it as well', rrCalls.model[0].messages[0].content.includes('A re-read sees it too.'));
   const { ctx: none, calls: noneCalls } = world({ turns: [submit(APPROVE)] });
   await runReview(none);
-  check('a first review has no such section', !noneCalls.model[0].messages[0].content.includes('Earlier reviews of this PR'));
+  check('a first review has no such section', !noneCalls.model[0].messages[0].content.includes('Earlier reviews of this PR') && !noneCalls.model[0].messages[0].content.includes('Rounds so far'));
   const gone = 'for (let i = 0; i < items.length - 1; i++) {';
   const stale = { ...GOOD, quote: gone, problem: 'The loop skips the last item.' };
   const { ctx: old, calls: oldCalls } = world({ reviews: [ask(`### 1. Blocking: \`src/b.js:1\`\n\n\`\`\`\n${gone}\n\`\`\`\n\nThe loop skips the last item.`)],
@@ -738,6 +767,159 @@ console.log('\n  earlier reviews on the PR');
     const r = await runReview(ctx);
     check('a review held only by wording approves as before, with no question and no note',
       r.verdict === 'APPROVE' && calls.model.length === 1 && !calls.posted[0].body.includes(DESCRIPTION_ONLY_NOTE));
+  }
+}
+
+console.log('\n  the grounds a finding blocks on');
+{
+  const { rulesOf, groundsOf, groundsAt, offGround, groundsNudge, groundsNote, GROUNDS_ONLY_NOTE, GROUNDS_RERUN_NOTE, GROUNDS_KEYS, BLOCKING_RULES_KEY, CLOSING_RULES_KEY, CLOSE_AFTER_KEY } = reviewModule;
+  const set = (v) => [...(v ?? [])].join(' ');
+  check('the three settings have the names a host file gives them', GROUNDS_KEYS.join(' ') === 'REDLINE_BLOCKING_RULES REDLINE_CLOSING_RULES REDLINE_CLOSE_AFTER');
+  check('a list of rules is slugs separated by commas or spaces', set(rulesOf('ordinary-use, lasting-harm outsider')) === 'ordinary-use lasting-harm outsider' && set(rulesOf(' a,,b \n')) === 'a b');
+  check('a blank value is no list', rulesOf('') === null && rulesOf(undefined) === null && rulesOf(' , ') === null);
+  check('a value with anything but slugs in it is no list at all', ['Ordinary-Use', 'a b!', 'x'.repeat(41), 'a;b'].every((v) => rulesOf(v) === undefined));
+  check('a list cannot let a finding that names no ground block, nor hold the cap notice\'s rule', rulesOf('a,none') === undefined && rulesOf(`a,${ROUND_CAP_RULE}`) === undefined);
+  const all = groundsOf({ [BLOCKING_RULES_KEY]: 'ordinary-use,lasting-harm,secret-exposure,unproven', [CLOSING_RULES_KEY]: 'ordinary-use secret-exposure still-open', [CLOSE_AFTER_KEY]: ' 2 ' });
+  check('the three settings are read together', all.error === undefined && set(all.grounds.blocking) === 'ordinary-use lasting-harm secret-exposure unproven'
+    && set(all.grounds.closing) === 'ordinary-use secret-exposure still-open' && all.grounds.closeAfter === 2);
+  check('with none of them set there is no list', JSON.stringify(groundsOf({}).grounds) === JSON.stringify({ blocking: null, closing: null, closeAfter: 0 }) && groundsOf(undefined).grounds.blocking === null);
+  check('a closing list without its count, or the count without the list, is an error', /go together/.test(groundsOf({ [CLOSING_RULES_KEY]: 'a' }).error ?? '') && /go together/.test(groundsOf({ [CLOSE_AFTER_KEY]: '2' }).error ?? ''));
+  check('a count that is not a whole number from 1 to 999 is an error', ['0', 'two', '1000', '-1', '2.0'].every((v) => /^REDLINE_CLOSE_AFTER must be a whole number from 1 to 999$/.test(groundsOf({ [CLOSING_RULES_KEY]: 'a', [CLOSE_AFTER_KEY]: v }).error ?? '')));
+  const typed = groundsOf({ [BLOCKING_RULES_KEY]: 'sk-PASTED_BY_MISTAKE' });
+  check('an error names the setting and never what was typed in it', typed.error.startsWith('REDLINE_BLOCKING_RULES must be rule slugs') && !typed.error.includes('PASTED')
+    && !groundsOf({ [CLOSING_RULES_KEY]: 'a', [CLOSE_AFTER_KEY]: 'sk-PASTED' }).error.includes('PASTED') && !groundsOf({ [CLOSING_RULES_KEY]: 'sk-PASTED_TOO', [CLOSE_AFTER_KEY]: '2' }).error.includes('PASTED'));
+  check('the list for every review holds until the rounds reach the count, and the closing list from then on',
+    set(groundsAt(all.grounds, 0).rules) === 'ordinary-use lasting-harm secret-exposure unproven' && groundsAt(all.grounds, 1).closing === false
+    && set(groundsAt(all.grounds, 2).rules) === 'ordinary-use secret-exposure still-open' && groundsAt(all.grounds, 2).closing === true && groundsAt(all.grounds, 9).closing === true);
+  check('where the host set no list for this point there is none', groundsAt(undefined, 3) === null && groundsAt(groundsOf({}).grounds, 3) === null
+    && groundsAt(groundsOf({ [CLOSING_RULES_KEY]: 'a', [CLOSE_AFTER_KEY]: '2' }).grounds, 1) === null && groundsAt(groundsOf({ [CLOSING_RULES_KEY]: 'a', [CLOSE_AFTER_KEY]: '2' }).grounds, 2).closing === true);
+  const mixed = { findings: [{ ...GOOD, rule: 'unproven' }, { ...GOOD, rule: 'ordinary-use' }, GOOD, { ...GOOD, severity: 'minor' }] };
+  check('a blocking finding is off the list by its rule, one with no rule carries none, and a minor finding is never off it',
+    offGround(mixed, new Set(['ordinary-use'])).length === 2 && offGround(mixed, new Set(['ordinary-use', 'unproven'])).length === 1 && offGround(mixed, new Set(['ordinary-use', 'unproven']))[0] === GOOD);
+  const closingGate = groundsAt(all.grounds, 3);
+  const nudge = groundsNudge([{ ...GOOD, rule: 'unproven' }, { severity: 'blocking', file: 'docs/a.md', quote: 'q', problem: 'p' }], closingGate, 3);
+  check('the reviewer is told the list, the findings off it with the rule each carries, and both ways out', nudge.startsWith('After 3 rounds of requested changes on this pull request, a finding blocks only on one of these rules, given as the finding\'s rule: ordinary-use, secret-exposure, still-open. ')
+    && nudge.includes('src/b.js:1 (unproven); docs/a.md (none)') && nudge.includes('set the finding\'s rule to it') && nudge.includes('make the finding minor') && nudge.endsWith('Then call redline_submit again.'));
+  check('before the closing list it names no rounds', groundsNudge([GOOD], groundsAt(all.grounds, 1), 1).startsWith('A finding blocks only on one of these rules')
+    && groundsNudge([GOOD], groundsAt(all.grounds, 1), 1).includes('ordinary-use, lasting-harm, secret-exposure, unproven'));
+  check('the note says how many findings moved and why, in one or in several', groundsNote(1, closingGate, 3) === '1 finding(s) given as blocking is listed under Minor: after 3 rounds of requested changes, it names no ground a review still blocks on.'
+    && groundsNote(2, groundsAt(all.grounds, 0), 0) === '2 finding(s) given as blocking are listed under Minor: none names a ground a review here blocks on.'
+    && groundsNote(2, groundsAt({ ...all.grounds, closeAfter: 1 }, 1), 1) === '2 finding(s) given as blocking are listed under Minor: after 1 round of requested changes, none names a ground a review still blocks on.');
+  check('every such note, and the line of the approval or of the request it can leave, is one the fix lane knows as a note',
+    [groundsNote(1, closingGate, 3), groundsNote(2, closingGate, 12), groundsNote(1, groundsAt(all.grounds, 0), 0), groundsNote(7, groundsAt(all.grounds, 1), 1), GROUNDS_ONLY_NOTE, GROUNDS_RERUN_NOTE].every(isRedlineNote)
+    && !isRedlineNote('2 finding(s) given as blocking are listed under Minor: none names a ground.'));
+
+  const asks = (findings, rule) => ({ verdict: 'REQUEST_CHANGES', summary: 'Request changes: the export leaks the token.', findings, ...(rule ? { rule } : {}) });
+  const named = { ...GOOD, rule: 'secret-exposure' };
+  const said = (calls, i) => JSON.stringify(calls.model[i].messages.at(-1));
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([GOOD])), submit(asks([named], 'secret-exposure'))] });
+    const lines = [];
+    const r = await runReview({ ...ctx, grounds: all.grounds, log: (l) => lines.push(l) });
+    check('a blocking finding that names no ground goes back once, and blocks under the listed rule it is then given',
+      r.verdict === 'REQUEST_CHANGES' && calls.model.length === 2 && said(calls, 1).includes('A finding blocks only on one of these rules') && said(calls, 1).includes('src/b.js:1 (none)')
+      && calls.posted[0].event === 'REQUEST_CHANGES' && calls.posted[0].body.includes('### 1. Blocking: `src/b.js:1`') && calls.posted[0].body.includes('rule:secret-exposure') && notesIn(calls.posted[0].body).length === 0);
+    check('...and the log says what blocked and under which rule', lines.some((l) => l.includes('1 blocking finding(s) under a rule that does not block here: one repair round offered')) && lines.includes('  blocking: src/b.js:1 (secret-exposure)'));
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([GOOD]))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    const body = calls.posted[0].body;
+    check('one that still names none after that is listed under Minor, and a review that asked with nothing else approves',
+      r.verdict === 'APPROVE' && calls.model.length === 2 && calls.posted[0].event === 'APPROVE' && body.startsWith('**Verdict: approve.**') && !body.includes('Blocking:')
+      && body.includes('Minor:\n- `src/b.js:1`: Exports a secret from the environment.') && !/\nrule:/.test(body));
+    check('...with the two notes that say why, both known to the fix lane', notesIn(body).join('|') === `${groundsNote(1, groundsAt(all.grounds, 0), 0)}|${GROUNDS_ONLY_NOTE}` && notesIn(body).every(isRedlineNote));
+  }
+  {
+    const two = [{ ...GOOD, rule: 'made-up' }, { ...GOOD, problem: 'The export is read before it is set.', rule: 'ordinary-use' }];
+    const { ctx, calls } = world({ turns: [submit(asks(two, 'made-up'))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    const body = calls.posted[0].body;
+    check('with another finding on the list the review still asks, and its footer names a rule that still blocks',
+      r.verdict === 'REQUEST_CHANGES' && calls.model.length === 2 && body.includes('### 1. Blocking: `src/b.js:1`') && !body.includes('### 2. Blocking') && body.includes('The export is read before it is set.')
+      && body.includes('Minor:\n- `src/b.js:1`: Exports a secret from the environment.') && body.includes('\n\nrule:ordinary-use\n\n')
+      && notesIn(body).join('|') === groundsNote(1, groundsAt(all.grounds, 0), 0));
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([{ ...GOOD, rule: 'lasting-harm' }], 'lasting-harm'))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    check('a finding under a listed rule blocks with no extra turn', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1 && calls.posted[0].body.includes('rule:lasting-harm') && notesIn(calls.posted[0].body).length === 0);
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([GOOD]))] });
+    const r = await runReview(ctx);
+    check('a host that set no list holds a finding to none: it blocks whatever rule it carries', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1);
+  }
+  {
+    const wording = { ...GOOD, rule: 'reads-as-generated' };
+    const { ctx, calls } = world({ turns: [submit(asks([wording]))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    check('a finding that never blocks is not asked about: it was minor before the list was read', r.verdict === 'APPROVE' && calls.model.length === 1 && notesIn(calls.posted[0].body).length === 0);
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit({ verdict: 'REQUEST_CHANGES', summary: 'Request changes: part of the change could not be read.', findings: [], unread: 'src/big.js is past what one read returns.' })] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    check('a request for what could not be read names no finding and is left as it is', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1 && calls.posted[0].body.includes('Could not read well enough to approve'));
+  }
+  {
+    const wording = { ...GOOD, problem: 'The comment reads as filler.', rule: 'reads-as-generated' };
+    const { ctx, calls } = world({ turns: [submit(asks([wording, GOOD]))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    const body = calls.posted[0].body;
+    check('beside a wording finding, which never blocks, only the other is asked about, and the approval says no more than holds for both',
+      r.verdict === 'APPROVE' && calls.model.length === 2 && said(calls, 1).includes('src/b.js:1 (none)') && !said(calls, 1).includes('reads-as-generated')
+      && body.includes('The comment reads as filler.') && notesIn(body).join('|') === `${groundsNote(1, groundsAt(all.grounds, 0), 0)}|${GROUNDS_ONLY_NOTE}`);
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit({ ...APPROVE, findings: [GOOD] })] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    check('an approval that carried such a finding as blocking stays one, with the note on the finding alone',
+      r.verdict === 'APPROVE' && calls.model.length === 2 && notesIn(calls.posted[0].body).join('|') === groundsNote(1, groundsAt(all.grounds, 0), 0));
+  }
+  // A blocking finding dropped from the same submission was never weighed: the request stands.
+  const unquoted = { ...GOOD, quote: 'eval(userInput); // never in the diff', problem: 'Runs what the caller sends.', rule: 'outsider' };
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([unquoted, { ...GOOD, rule: 'made-up' }], 'outsider'))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    const body = calls.posted[0].body;
+    check('where another blocking finding was dropped for its quote, the list approves nothing: the request stands and asks for a new read',
+      r.verdict === 'REQUEST_CHANGES' && calls.model.length === 3 && calls.posted[0].event === 'REQUEST_CHANGES' && !body.includes('Blocking:') && !body.includes('eval(userInput)')
+      && body.includes('Minor:\n- `src/b.js:1`: Exports a secret from the environment.'));
+    check('...with each note once, though the finding was dropped from two submissions, and all of them known to the fix lane',
+      notesIn(body).join('|') === `1 finding(s) dropped: their quotes are not in the diff.|${groundsNote(1, groundsAt(all.grounds, 0), 0)}|${GROUNDS_RERUN_NOTE}` && notesIn(body).every(isRedlineNote));
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([unquoted, { ...GOOD, rule: 'made-up' }], 'outsider')), submit(asks([unquoted, { ...GOOD, rule: 'made-up' }], 'outsider')), submit(asks([named], 'secret-exposure'))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    check('a note is about the submission that was accepted: what an earlier one dropped is not said of it',
+      r.verdict === 'REQUEST_CHANGES' && calls.model.length === 3 && calls.posted[0].body.includes('rule:secret-exposure') && notesIn(calls.posted[0].body).length === 0);
+  }
+  // The closing list, with two rounds behind the pull request.
+  const round = (i) => ({ user: { login: REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: String(i).repeat(40), body: `finding ${i}`, submitted_at: `2026-11-0${i}T00:00:00Z` });
+  {
+    const { ctx, calls } = world({ reviews: [round(1)], turns: [submit(asks([{ ...GOOD, rule: 'lasting-harm' }], 'lasting-harm'))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    check('one round behind it, a review is held to the list for every review', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1);
+  }
+  {
+    const { ctx, calls } = world({ reviews: [round(1), round(2)], turns: [submit(asks([{ ...GOOD, rule: 'lasting-harm' }], 'lasting-harm')), submit(asks([{ ...GOOD, rule: 'still-open' }], 'still-open'))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    check('two rounds behind it, a rule only the first list holds goes back, and the finding blocks under a closing rule it is then given',
+      r.verdict === 'REQUEST_CHANGES' && calls.model.length === 2 && said(calls, 1).includes('After 2 rounds of requested changes on this pull request') && said(calls, 1).includes('src/b.js:1 (lasting-harm)')
+      && calls.posted[0].body.includes('rule:still-open'));
+  }
+  {
+    const { ctx, calls } = world({ reviews: [round(1), round(2)], turns: [submit(asks([{ ...GOOD, rule: 'lasting-harm' }], 'lasting-harm'))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    const body = calls.posted[0].body;
+    check('...and where it keeps the rule, the closing review approves with the finding as a note',
+      r.verdict === 'APPROVE' && calls.model.length === 2 && calls.posted[0].event === 'APPROVE' && body.includes('Minor:\n- `src/b.js:1`: Exports a secret from the environment.')
+      && notesIn(body).join('|') === `${groundsNote(1, groundsAt(all.grounds, 2), 2)}|${GROUNDS_ONLY_NOTE}`);
+  }
+  {
+    const { ctx, calls } = world({ reviews: [round(1), round(2)], turns: [submit(asks([named], 'secret-exposure'))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds, reread: true });
+    check('a re-read is held to the same list as any review at that point', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1);
   }
 }
 
@@ -935,6 +1117,15 @@ console.log('\n  the trust boundary');
     const { ctx, calls } = world({ attributes: ATTRS, turns: [submit({ ...prose, summary: 'A token in src/b.js.', findings: [{ ...GOOD, rule: 'secret-exposure' }], rule: 'secret-exposure' })] });
     const r = await runReview(ctx);
     check('a secret in captured data is still a finding', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1 && calls.posted[0].body.includes('process.env.X'));
+  }
+  {
+    // The second submission loses a finding for its quote and then goes back for a rule on
+    // captured data; the third has neither finding, and no note of the second is said of it.
+    const twice = { ...prose, findings: [{ ...injection, quote: 'eval(userInput); // never in the diff' }, GOOD] };
+    const { ctx, calls } = world({ attributes: ATTRS, turns: [submit(twice), submit(twice), submit({ ...prose, summary: 'A token in src/b.js.', findings: [{ ...GOOD, rule: 'secret-exposure' }], rule: 'secret-exposure' })] });
+    const r = await runReview(ctx);
+    check('a note is about the submission that was accepted: a finding dropped from one that went back is not noted',
+      r.verdict === 'REQUEST_CHANGES' && calls.model.length === 3 && calls.posted[0].body.includes('process.env.X') && notesIn(calls.posted[0].body).length === 0);
   }
   {
     // The head marks the file, the base does not: the mark the pull request brings does not count.
@@ -1344,6 +1535,20 @@ console.log('\n  CLI');
   const badCap = run({ ...base, REDLINE_MODELS_OUT: staleModels, REDLINE_ENV_FILE: capEnv, REDLINE_PROMPT_FILE: PROMPT_FIXTURE });
   check('a round cap in the models file that is not a count: exit 2, the error names the key, and neither file of an earlier run is left',
     badCap.status === 2 && badCap.stderr.includes('::error::REDLINE_ROUND_CAP in ') && badCap.stderr.includes('must be a whole number from 0 to 999 (0 is no cap); got eight') && left() === 0);
+  leave();
+  const groundsEnv = join(dir, 'grounds.env');
+  writeFileSync(groundsEnv, 'DARIO_URL=http://127.0.0.1:9\nREDLINE_BLOCKING_RULES=sk-PASTED_BY_MISTAKE\n');
+  const badGrounds = run({ ...base, REDLINE_MODELS_OUT: staleModels, REDLINE_ENV_FILE: groundsEnv, REDLINE_PROMPT_FILE: PROMPT_FIXTURE });
+  check('a list of blocking rules that is no list of slugs: exit 2, the error names the key and not the value, and neither file of an earlier run is left',
+    badGrounds.status === 2 && badGrounds.stderr.includes('::error::REDLINE_BLOCKING_RULES must be rule slugs') && !`${badGrounds.stderr}${badGrounds.stdout}`.includes('PASTED') && left() === 0);
+  leave();
+  const closeModels = join(dir, 'close-models.env');
+  writeFileSync(closeModels, 'REDLINE_CLOSING_RULES=ordinary-use,outsider\n');
+  const closeEnv = join(dir, 'close.env');
+  writeFileSync(closeEnv, `DARIO_URL=http://127.0.0.1:9\nREDLINE_MODELS_FILE=${closeModels}\n`);
+  const badClose = run({ ...base, REDLINE_MODELS_OUT: staleModels, REDLINE_ENV_FILE: closeEnv, REDLINE_PROMPT_FILE: PROMPT_FIXTURE });
+  check('a closing list in the models file with no count beside it: exit 2, the error names both keys',
+    badClose.status === 2 && badClose.stderr.includes('::error::REDLINE_CLOSING_RULES and REDLINE_CLOSE_AFTER go together') && left() === 0);
   leave();
   const readsEnv = join(dir, 'reads.env');
   writeFileSync(readsEnv, 'DARIO_URL=http://127.0.0.1:9\nREDLINE_LOCAL_READS=reads/here\n');
@@ -3084,6 +3289,19 @@ console.log('\n  model pins: the models file, the newest of a family, the list d
 
   // The round cap is the one other setting the models file may set.
   const capFrom = (envFile, text) => withModelsFile({ ...envFile, REDLINE_MODELS_FILE: '/m.env' }, () => text);
+  {
+    // The lists of blocking rules ride the same file: its values replace the env file's, unjudged
+    // here, and groundsOf reads the three once both files are laid together.
+    const { groundsOf, GROUNDS_KEYS } = reviewModule;
+    const over = capFrom({ REDLINE_BLOCKING_RULES: 'old-rule', REDLINE_CLOSE_AFTER: '5' }, 'REDLINE_BLOCKING_RULES=ordinary-use,outsider\nREDLINE_CLOSING_RULES=outsider\n');
+    check('the models file\'s lists of blocking rules replace the env file\'s, and a key it leaves alone keeps the env file\'s value',
+      over.error === undefined && over.secrets.REDLINE_BLOCKING_RULES === 'ordinary-use,outsider' && over.secrets.REDLINE_CLOSING_RULES === 'outsider' && over.secrets.REDLINE_CLOSE_AFTER === '5' && over.notes.length === 0);
+    const read = groundsOf(Object.fromEntries(GROUNDS_KEYS.map((k) => [k, over.secrets[k]])));
+    check('...and the three are judged together after that', [...read.grounds.blocking].join() === 'ordinary-use,outsider' && [...read.grounds.closing].join() === 'outsider' && read.grounds.closeAfter === 5);
+    check('a file that sets none of them leaves the env file\'s own', capFrom({ REDLINE_BLOCKING_RULES: 'kept' }, 'REDLINE_MODEL=m').secrets.REDLINE_BLOCKING_RULES === 'kept' && capFrom({}, 'REDLINE_MODEL=m').secrets.REDLINE_BLOCKING_RULES === undefined);
+    check('a value the models file gives that is no list is not judged there: its reader ends the review', capFrom({}, 'REDLINE_BLOCKING_RULES=Not A List\n').error === undefined
+      && /^REDLINE_BLOCKING_RULES must be rule slugs/.test(groundsOf(capFrom({}, 'REDLINE_BLOCKING_RULES=Not A List\n').secrets).error));
+  }
   check('ROUND_CAP_KEY is the env file\'s own name for the cap', ROUND_CAP_KEY === 'REDLINE_ROUND_CAP');
   check('the models file left the cap alone until it sets one', laid.secrets.REDLINE_ROUND_CAP === undefined && capFrom({ REDLINE_ROUND_CAP: '6' }, 'REDLINE_MODEL=m').secrets.REDLINE_ROUND_CAP === '6');
   const capOver = capFrom({ REDLINE_ROUND_CAP: '4' }, 'REDLINE_ROUND_CAP=8\n');

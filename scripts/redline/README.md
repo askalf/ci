@@ -73,7 +73,12 @@ Rounds. A round after an earlier verdict reads the delta first: the brief's diff
 compare of the head Redline last judged and this one, and the whole change against the base is one
 `redline_diff` call away (every file, or one path); a finding may quote either, since both are in
 the corpus. A first review, or a delta that cannot be read, shows the whole change. The brief asks
-for every blocking finding the diff grounds in the one review, and
+for every blocking finding the diff grounds in the one review. Its section on the earlier reviews
+opens with the count of the rounds so far, the count the round cap uses: it shows only the newest
+three of the earlier requests, and a review given those and no count took them for all there
+were. It asks the review to check each earlier finding against the
+head and to report whatever else it finds in the one round; which of that blocks at this point of
+the pull request's review is the prompt's to say, and the brief says nothing of it.
 Redline's earlier verdicts on the PR go to the model as data: the posted reviews, and, for a head
 nothing was posted at (every head on a private repository, where the post never runs), the
 `redline-verdict` artifact of the PR's earlier dispatched runs, read with the job's own token: the
@@ -102,6 +107,26 @@ exactly what; the body then says it under "Could not read well enough to approve
 changes with neither goes back to the reviewer as an error, to name what blocks or approve: every
 request for changes is a round, which the round cap and the hold count, and one that names nothing
 would spend a round on nothing.
+
+A blocking finding can be held to a ground. The prompt says on which grounds a finding blocks and
+names a rule slug for each; a host that sets `REDLINE_BLOCKING_RULES` to those slugs (separated by
+commas or spaces) has the review check that each blocking finding carries one of them as its
+`rule`. A finding given as blocking under another rule, or under none, goes back to the reviewer
+once: it gives the finding the listed rule that holds for it and says why, or makes it minor. A
+finding still off the list after that is listed under Minor, the body says so in a note, and the
+footer's `rule:` is one a finding still blocks on. A review that asked for changes with nothing
+else is posted as an approval, with a second note saying that it is one. Where a blocking finding
+was also dropped from that submission (a quote that is not in the diff, the wording of captured
+data), nothing weighed it, so the request stands with a note that asks for a new read, as it does
+when every blocking finding was dropped. `REDLINE_CLOSING_RULES` is a second list for a pull
+request with rounds behind it, and `REDLINE_CLOSE_AFTER` (1 to 999) the count of request-changes
+rounds from which it replaces the first, for a prompt that lets a late review block on less; the
+two are set together. A re-read is held to the list of its round like any review, and a request
+that names what could not be read (`unread`) carries no finding and is not touched. With no list
+set, a finding blocks whatever rule it carries. The list holds slugs only, never `none` or
+`round-cap`; a value that is not such a list, a count out of range, or one of the closing pair
+without the other ends the run before a model is called, with an error that names the setting and
+not its value. The run's log lists each blocking finding of the verdict with the rule it carries.
 
 An approval the reviewer submits says what it checked. Its summary has at least 8 words holding a
 letter or a digit, what the change does and why it holds; a shorter one goes back to the reviewer as
@@ -247,6 +272,11 @@ that is set and is not an absolute path, a review in CI ends, and a local review
 leaves its approval off the record (below). A relative path in the env file that the models
 file replaces with an absolute one is never judged.
 
+The file may set `REDLINE_BLOCKING_RULES`, `REDLINE_CLOSING_RULES` and `REDLINE_CLOSE_AFTER` too
+(the grounds a blocking finding is held to, above), so the lists come from the repository the
+prompt that defines them comes from. Each replaces the env file's, with no note in the log, and
+the three are judged together once both files are read.
+
 Every run lists the models dario serves on `GET /v1/models` (its Claude catalog and the ChatGPT
 seat's models, whatever the key), prints them in the log, and writes `models.json`: the pins, their
 families, the newest of each family in the list, the pins behind it, the whole list, and the model
@@ -321,7 +351,8 @@ it the title is the last commit's subject (`--title` and `--body-file` set them)
 review` runs on the runner host, where the env file and the prompt are, and calls the same
 `reviewChange()` with the same model routing and grounding. It reads on the models the review in
 CI reads on: the env file's, with the pins of its `REDLINE_MODELS_FILE` laid over them, and it
-prints which. It posts nothing; it exits 0 on APPROVE, 1 on REQUEST_CHANGES and 2 when no review
+prints which. It holds a blocking finding to the same lists of rules, read from the same two
+files. It posts nothing; it exits 0 on APPROVE, 1 on REQUEST_CHANGES and 2 when no review
 finished.
 
 The trust boundary in a pack is carried only for the repository `--repo owner/name` names. Neither
