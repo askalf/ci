@@ -136,7 +136,7 @@
                 },
                 "rule": {
                   "type": "string",
-                  "description": "This finding's rule slug (reads-as-generated, ai-attribution, secret-exposure, or none for a code finding). Required on a file the brief lists as captured data."
+                  "description": "This finding's rule slug, as the review rules name it: on a blocking finding, the rule it blocks on (none where they name none for it). Required on a file the brief lists as captured data."
                 }
               }
             }

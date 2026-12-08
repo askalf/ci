@@ -873,6 +873,18 @@ console.log('\n  an approval goes on record where the host keeps them');
   check('...and so when the models file is where it is written: the review is not stopped by a setting it only records with',
     relModels.status === 0 && relModels.out.includes('(nothing posted): APPROVE') && readdirSync(reads).length === 0
     && relModels.err.includes(`redline local: the approval of ${head.slice(0, 7)} is not on record (REDLINE_LOCAL_READS must be an absolute path)\n`));
+  // The lists a blocking finding's rule is held to are the host's, read as the review in CI reads
+  // them. The model here gives its finding no rule, twice: under a list it is a note.
+  const listed = await review(`${host}REDLINE_BLOCKING_RULES=ordinary-use,outsider\n`, 'REQUEST_CHANGES');
+  check('with a list of blocking rules in the host\'s settings, a finding that names none of them is a note here as in CI',
+    listed.status === 0 && listed.out.includes('(nothing posted): APPROVE') && listed.out.includes('Minor:\n- `src/keep.js:2`: Keeps the token in a module constant.')
+    && listed.out.includes('_1 finding(s) given as blocking is listed under Minor: it names no ground a review here blocks on._'));
+  writeFileSync(models, 'REDLINE_BLOCKING_RULES=ordinary-use,outsider\n');
+  const listedModels = await review(`${host}REDLINE_MODELS_FILE=${models}\n`, 'REQUEST_CHANGES');
+  check('...and so when the models file is where the list is written', listedModels.status === 0 && listedModels.out.includes('(nothing posted): APPROVE'));
+  const badList = await review(`${host}REDLINE_BLOCKING_RULES=sk-PASTED_BY_MISTAKE\n`);
+  check('a list that is no list of rule slugs ends the review, exit 2, naming the setting and not its value',
+    badList.status === 2 && badList.err.includes('redline local: REDLINE_BLOCKING_RULES must be rule slugs') && !`${badList.err}${badList.out}`.includes('PASTED'));
   server.close();
   rmSync(dir, { recursive: true, force: true });
 }

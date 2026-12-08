@@ -52,7 +52,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
-  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, TRUST_PATH, TRUST_QUERY, trustVariables, trustFromAnswer, trustWithin, withModelsFile, localReadsDir, localReadFile, localReadRecord, LOCAL_READS_KEY, REVIEWER_LOGIN, lastJudged,
+  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, TRUST_PATH, TRUST_QUERY, trustVariables, trustFromAnswer, trustWithin, withModelsFile, localReadsDir, localReadFile, localReadRecord, LOCAL_READS_KEY, REVIEWER_LOGIN, lastJudged, groundsOf, GROUNDS_KEYS,
 } from './review.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -809,7 +809,10 @@ async function main() {
     } catch (e) { console.error(`redline local: ${e.message}`); process.exit(2); }
     const dario = darioAccess(secrets);
     if (dario.error) { console.error(`redline local: ${dario.error}`); process.exit(2); }
-    const ctx = { ...modelContext(secrets, dario), system, context: '', log: (line) => console.log(line), expectRepo };
+    // The lists a blocking finding's rule is held to, as the review in CI reads them.
+    const grounds = groundsOf(Object.fromEntries(GROUNDS_KEYS.map((k) => [k, secrets[k] ?? env[k]])));
+    if (grounds.error) { console.error(`redline local: ${grounds.error}`); process.exit(2); }
+    const ctx = { ...modelContext(secrets, dario), system, context: '', log: (line) => console.log(line), expectRepo, grounds: grounds.grounds };
     console.log(`models: routine ${ctx.model || '-'}, deep ${ctx.deepModel || '-'}${secrets.REDLINE_MODELS_FILE ? ` (pins from ${secrets.REDLINE_MODELS_FILE})` : ''}`);
     let result;
     try { result = await reviewLocal(ctx, dir); } catch (e) {
