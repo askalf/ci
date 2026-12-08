@@ -819,7 +819,7 @@ console.log('\n  the grounds a finding blocks on');
     check('a blocking finding that names no ground goes back once, and blocks under the listed rule it is then given',
       r.verdict === 'REQUEST_CHANGES' && calls.model.length === 2 && said(calls, 1).includes('A finding blocks only on one of these rules') && said(calls, 1).includes('src/b.js:1 (none)')
       && calls.posted[0].event === 'REQUEST_CHANGES' && calls.posted[0].body.includes('### 1. Blocking: `src/b.js:1`') && calls.posted[0].body.includes('rule:secret-exposure') && notesIn(calls.posted[0].body).length === 0);
-    check('...and the log says what blocked and under which rule', lines.some((l) => l.includes('1 blocking finding(s) under a rule that does not block here: one repair round offered')) && lines.includes('  blocking: "src/b.js:1" (secret-exposure)'));
+    check('...and the log says what blocked and under which rule', lines.some((l) => l.includes('1 blocking finding(s) under a rule that does not block here: one repair round offered')) && lines.includes('  blocking: 1 (secret-exposure)'));
   }
   {
     const { ctx, calls } = world({ turns: [submit(asks([GOOD]))] });
@@ -862,16 +862,17 @@ console.log('\n  the grounds a finding blocks on');
       && notesIn(body).join('|') === '1 finding(s) dropped: their quotes are not in the diff.');
   }
   {
-    const odd = { ...GOOD, file: 'src/b.js\n::error::x', line: undefined, rule: 'secret-exposure' };
-    const { ctx } = world({ turns: [submit(asks([odd], 'secret-exposure'))] });
+    const odd = { ...GOOD, file: 'src/##[error]x\n::error::y', line: undefined, rule: 'secret-exposure' };
+    const { ctx } = world({ turns: [submit(asks([odd, named], 'secret-exposure'))] });
     const lines = [];
     await runReview({ ...ctx, log: (l) => lines.push(l) });
-    check('a finding whose place holds a line break is logged on one line', lines.includes('  blocking: "src/b.js\\n::error::x" (secret-exposure)') && !lines.some((l) => /[\r\n]/.test(l) && l.includes('blocking:')));
+    check('the log names each blocking finding by number and rule, and nothing of its place', lines.includes('  blocking: 1 (secret-exposure); 2 (secret-exposure)')
+      && !lines.some((l) => l.includes('##[') || l.includes('::error::') || /[\r\n]/.test(l)));
   }
   {
     const { ctx, calls } = world({ turns: [submit(asks([GOOD]))] });
     const r = await runReview(ctx);
-    check('a host that set no list holds a finding to none: it blocks whatever rule it carries', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1);
+    check('a host that set no list holds a finding to none: one with no rule blocks as before', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1);
   }
   {
     const wording = { ...GOOD, rule: 'reads-as-generated' };

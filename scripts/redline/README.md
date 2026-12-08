@@ -114,10 +114,10 @@ commas or spaces) has the review check that each blocking finding carries one of
 `rule`. A finding given as blocking under another rule, or under none, goes back to the reviewer
 once, where the review has a turn left: it gives the finding the listed rule that holds for it and
 says why, or makes it minor. A finding still off the list after that, or one submitted on the
-review's last turn, is listed under Minor, and the body says so in a note. Under a list the
-footer's `rule:` is one a finding still blocks on, whatever rule the reviewer gave the review. A
-review that asked for changes with nothing else is posted as an approval, with a second note saying
-that it is one. Where a blocking finding
+review's last turn, is listed under Minor, and the body says so in a note. Under a list, where a
+blocking finding is left, the footer's `rule:` is the rule of one of them, whatever rule the
+reviewer gave the review. A review that asked for changes with nothing else is posted as an
+approval, with a second note saying that it is one. Where a blocking finding
 was also dropped from that submission (a quote that is not in the diff, the wording of captured
 data), nothing weighed it, so the request stands with a note that asks for a new read, as it does
 when every blocking finding was dropped. `REDLINE_CLOSING_RULES` is a second list for a pull
@@ -125,11 +125,12 @@ request with rounds behind it, and `REDLINE_CLOSE_AFTER` (1 to 999) the count of
 rounds from which it replaces the first, for a prompt that lets a late review block on less; the
 two are set together. A re-read is held to the list of its round like any review, and a request
 that names what could not be read (`unread`) carries no finding and is not touched. With no list
-set, a finding blocks whatever rule it carries. The list holds slugs only, never `none` or
-`round-cap`; a value that is not such a list, a count out of range, or one of the closing pair
-without the other ends the run before a model is called, with an error that names the setting and
-not its value. The run's log lists each blocking finding of the verdict, list or no list, with
-the rule it carries; its place is written as a JSON string, on one line whatever it holds.
+set, this check is not made and a review is weighed as it was without it: a wording finding still
+never blocks. The list holds slugs only, never `none` or `round-cap`; a value that is not such a
+list, a count out of range, or one of the closing pair without the other ends the run before a
+model is called, with an error that names the setting and not its value. The run's log lists each
+blocking finding of the verdict, list or no list, by its number among them (the number its
+heading has in the review body) and the rule it carries, and no text of the finding.
 
 An approval the reviewer submits says what it checked. Its summary has at least 8 words holding a
 letter or a digit, what the change does and why it holds; a shorter one goes back to the reviewer as

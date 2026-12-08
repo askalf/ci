@@ -116,8 +116,8 @@
 // own, REDLINE_ROUND_CAP and REDLINE_LOCAL_READS among them when the file sets them; a set name
 // whose file cannot be read ends the run. REDLINE_BLOCKING_RULES, in either file, lists the rule
 // slugs a blocking finding may carry (groundsOf), and REDLINE_CLOSING_RULES with REDLINE_CLOSE_AFTER
-// the list that replaces it from that many request-changes rounds on; unset, a finding blocks
-// whatever rule it carries. REDLINE_CONTEXT_FILE, when set,
+// the list that replaces it from that many request-changes rounds on; unset, no finding is held
+// to a list. REDLINE_CONTEXT_FILE, when set,
 // names facts a workflow gathered before the review (files at another ref, search results, a rule
 // list) that the checkout and the PR cannot show; they go into the brief after the diff, as data, and
 // a set variable whose file cannot be read ends the run.
@@ -467,8 +467,8 @@ export const isRedlineNote = (text) => [DESCRIPTION_ONLY_NOTE, GROUNDS_ONLY_NOTE
  * finding blocks and gives each a rule slug; these settings hold the same slugs, so a review that
  * blocks names its ground or does not block. BLOCKING_RULES_KEY is the list for every review;
  * CLOSING_RULES_KEY is the list from CLOSE_AFTER_KEY rounds of requested changes on (roundsAsked),
- * where the prompt lets a late review block on less. Unset, there is no list and any finding
- * given as blocking blocks, as before.
+ * where the prompt lets a late review block on less. Unset, there is no list and a finding is
+ * weighed as it is without this check (checkSubmission still eases a wording finding).
  */
 export const BLOCKING_RULES_KEY = 'REDLINE_BLOCKING_RULES';
 export const CLOSING_RULES_KEY = 'REDLINE_CLOSING_RULES';
@@ -2335,9 +2335,10 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
   }
   if (!review) throw new Error(`no review submitted within ${LIMITS.turns} turns`);
   const blocking = review.findings.filter((f) => f.severity === 'blocking');
-  // A finding's place is the reviewer's text and can repeat a file name from a fork: it is logged
-  // as a JSON string, so no line break in it starts a line of its own in the Actions log.
-  if (blocking.length) ctx.log?.(`  blocking: ${blocking.map((f) => `${JSON.stringify(whereOf(f).slice(0, 200))} (${f.rule ?? 'none'})`).join('; ')}`);
+  // By its number in the posted body and its rule, a slug checkSubmission checked. No text of a
+  // finding is logged: its place can repeat a file name from a fork, and the runner reads a
+  // command in a log line.
+  if (blocking.length) ctx.log?.(`  blocking: ${blocking.map((f, i) => `${i + 1} (${f.rule ?? 'none'})`).join('; ')}`);
 
   return { review, verdict: finalVerdict(review), notes };
 }
