@@ -20,9 +20,9 @@ names the commit's date and the pull request it came from.
   section no longer says that a defect an earlier review missed still blocks; what blocks at which
   point of a pull request's review is the prompt's to say. `REDLINE_BLOCKING_RULES`, in the env file
   or the models file, lists the rule slugs a blocking finding may carry. A finding given as blocking
-  under another rule, or under none, goes back to the reviewer once; one still off the list is
-  listed under Minor with a note, and a review that asked for changes with nothing else is posted as
-  an approval. Where a blocking finding was also dropped from that submission, the request stands
+  under another rule, or under none, goes back to the reviewer once, where the review has a turn
+  left; one still off the list is listed under Minor with a note, the footer names a rule a finding
+  still blocks on, and a review that asked for changes with nothing else is posted as an approval. Where a blocking finding was also dropped from that submission, the request stands
   and asks for a new read. `REDLINE_CLOSING_RULES` with `REDLINE_CLOSE_AFTER` is the list that
   replaces the first from that many request-changes rounds on. With no list set, a finding blocks
   whatever rule it carries, as before. `redline local review` reads the same lists. The per-finding

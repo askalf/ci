@@ -819,7 +819,7 @@ console.log('\n  the grounds a finding blocks on');
     check('a blocking finding that names no ground goes back once, and blocks under the listed rule it is then given',
       r.verdict === 'REQUEST_CHANGES' && calls.model.length === 2 && said(calls, 1).includes('A finding blocks only on one of these rules') && said(calls, 1).includes('src/b.js:1 (none)')
       && calls.posted[0].event === 'REQUEST_CHANGES' && calls.posted[0].body.includes('### 1. Blocking: `src/b.js:1`') && calls.posted[0].body.includes('rule:secret-exposure') && notesIn(calls.posted[0].body).length === 0);
-    check('...and the log says what blocked and under which rule', lines.some((l) => l.includes('1 blocking finding(s) under a rule that does not block here: one repair round offered')) && lines.includes('  blocking: src/b.js:1 (secret-exposure)'));
+    check('...and the log says what blocked and under which rule', lines.some((l) => l.includes('1 blocking finding(s) under a rule that does not block here: one repair round offered')) && lines.includes('  blocking: "src/b.js:1" (secret-exposure)'));
   }
   {
     const { ctx, calls } = world({ turns: [submit(asks([GOOD]))] });
@@ -844,6 +844,29 @@ console.log('\n  the grounds a finding blocks on');
     const { ctx, calls } = world({ turns: [submit(asks([{ ...GOOD, rule: 'lasting-harm' }], 'lasting-harm'))] });
     const r = await runReview({ ...ctx, grounds: all.grounds });
     check('a finding under a listed rule blocks with no extra turn', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1 && calls.posted[0].body.includes('rule:lasting-harm') && notesIn(calls.posted[0].body).length === 0);
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([{ ...GOOD, rule: 'lasting-harm' }]))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    check('under a list the footer names the rule the finding blocks on, though the review gave none', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1 && calls.posted[0].body.includes('\n\nrule:lasting-harm\n\n'));
+    const plain = world({ turns: [submit(asks([{ ...GOOD, rule: 'lasting-harm' }]))] });
+    await runReview(plain.ctx);
+    check('...and with no list the footer is the review\'s own, as before', plain.calls.posted[0].body.includes('\n\nrule:none\n\n'));
+  }
+  {
+    const gone = { ...GOOD, quote: 'eval(userInput); // never in the diff', problem: 'Runs what the caller sends.', rule: 'ordinary-use' };
+    const { ctx, calls } = world({ turns: [submit(asks([gone, named], 'ordinary-use'))] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    const body = calls.posted[0].body;
+    check('...nor does it name the rule of a finding that was dropped for its quote', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 2 && body.includes('\n\nrule:secret-exposure\n\n')
+      && notesIn(body).join('|') === '1 finding(s) dropped: their quotes are not in the diff.');
+  }
+  {
+    const odd = { ...GOOD, file: 'src/b.js\n::error::x', line: undefined, rule: 'secret-exposure' };
+    const { ctx } = world({ turns: [submit(asks([odd], 'secret-exposure'))] });
+    const lines = [];
+    await runReview({ ...ctx, log: (l) => lines.push(l) });
+    check('a finding whose place holds a line break is logged on one line', lines.includes('  blocking: "src/b.js\\n::error::x" (secret-exposure)') && !lines.some((l) => /[\r\n]/.test(l) && l.includes('blocking:')));
   }
   {
     const { ctx, calls } = world({ turns: [submit(asks([GOOD]))] });
@@ -894,6 +917,14 @@ console.log('\n  the grounds a finding blocks on');
     check('a note is about the submission that was accepted: what an earlier one dropped is not said of it',
       r.verdict === 'REQUEST_CHANGES' && calls.model.length === 3 && calls.posted[0].body.includes('rule:secret-exposure') && notesIn(calls.posted[0].body).length === 0);
   }
+  {
+    // The submission arrives on the last turn the review has: there is no turn to send it back on.
+    const lastTurnOnly = (b) => (b.messages.length > 2 * (LIMITS.turns - 1) ? submit(asks([GOOD])) : use('redline_read', { path: 'src/b.js' }));
+    const { ctx, calls } = world({ turns: [lastTurnOnly] });
+    const r = await runReview({ ...ctx, grounds: all.grounds });
+    check('on the review\'s last turn nothing goes back: the finding is listed under Minor at once, with the same two notes',
+      r.verdict === 'APPROVE' && calls.model.length === LIMITS.turns && notesIn(calls.posted[0].body).join('|') === `${groundsNote(1, groundsAt(all.grounds, 0), 0)}|${GROUNDS_ONLY_NOTE}`);
+  }
   // The closing list, with two rounds behind the pull request.
   const round = (i) => ({ user: { login: REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: String(i).repeat(40), body: `finding ${i}`, submitted_at: `2026-11-0${i}T00:00:00Z` });
   {
@@ -917,9 +948,11 @@ console.log('\n  the grounds a finding blocks on');
       && notesIn(body).join('|') === `${groundsNote(1, groundsAt(all.grounds, 2), 2)}|${GROUNDS_ONLY_NOTE}`);
   }
   {
-    const { ctx, calls } = world({ reviews: [round(1), round(2)], turns: [submit(asks([named], 'secret-exposure'))] });
+    const { ctx, calls } = world({ reviews: [round(1), round(2)], turns: [submit(asks([{ ...GOOD, rule: 'lasting-harm' }], 'lasting-harm')), submit(asks([{ ...GOOD, rule: 'still-open' }], 'still-open'))] });
     const r = await runReview({ ...ctx, grounds: all.grounds, reread: true });
-    check('a re-read is held to the same list as any review at that point', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1);
+    check('a re-read is held to the list of its round: a rule only the first list holds goes back there too',
+      r.verdict === 'REQUEST_CHANGES' && calls.model.length === 2 && said(calls, 1).includes('After 2 rounds of requested changes on this pull request') && said(calls, 1).includes('src/b.js:1 (lasting-harm)')
+      && calls.posted[0].body.includes('rule:still-open'));
   }
 }
 

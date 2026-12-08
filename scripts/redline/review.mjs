@@ -816,10 +816,8 @@ const EARLIER_HEADING = 'Earlier reviews of this PR that asked for changes (post
 /**
  * The brief's line on the rounds so far: how many earlier heads Redline read and asked to change
  * (roundsAsked). `asked` is how many requests for changes the brief has to show, from before an
- * approval too. A review shown only its newest few earlier reviews, with no count, took
- * them for all there were: of the 27 reviews from 2026-11-26 to 2026-12-06 that had four to
- * eleven rounds behind them and said how many, 26 said three. '' for no count, and for a first
- * review. Pure.
+ * approval too. A review shown only its newest few earlier reviews, with no count, takes them
+ * for all there were. '' for no count, and for a first review. Pure.
  */
 export function roundsLine(rounds, asked = 0) {
   if (!Number.isInteger(rounds) || rounds < 0) return '';
@@ -2312,19 +2310,21 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
       if (off.length) {
         checked.review.findings = checked.review.findings.map((f) => (off.includes(f) ? { ...f, severity: 'minor' } : f));
         said.push(groundsNote(off.length, gate, rounds));
-        const left = checked.review.findings.filter((f) => f.severity === 'blocking');
-        if (left.length) {
-          // The footer names a rule a finding still blocks on.
-          if (!left.some((f) => (f.rule ?? 'none') === checked.review.rule)) checked.review.rule = left[0].rule ?? 'none';
-        } else if (checked.review.verdict === 'REQUEST_CHANGES' && droppedBlocking) {
+        const asksWithNone = checked.review.verdict === 'REQUEST_CHANGES' && !checked.review.findings.some((f) => f.severity === 'blocking');
+        if (asksWithNone && droppedBlocking) {
           said.push(GROUNDS_RERUN_NOTE);
-        } else if (checked.review.verdict === 'REQUEST_CHANGES') {
+        } else if (asksWithNone) {
           // Its summary was written for a request for changes, so the approval says why it is one.
           checked.review.verdict = 'APPROVE';
           checked.review.rule = 'none';
           said.push(GROUNDS_ONLY_NOTE);
         }
       }
+      // Under a list every blocking finding left carries a listed rule, and the footer names one
+      // of them: the rule the reviewer gave the review may be none, or that of a finding that was
+      // dropped or moved above.
+      const left = gate ? checked.review.findings.filter((f) => f.severity === 'blocking') : [];
+      if (left.length && !left.some((f) => f.rule === checked.review.rule)) checked.review.rule = left[0].rule;
       // Its summary was written for a request for changes, so the approval says why it is one.
       if (checked.descriptionOnly) said.push(DESCRIPTION_ONLY_NOTE);
       notes.push(...said);
@@ -2335,7 +2335,9 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
   }
   if (!review) throw new Error(`no review submitted within ${LIMITS.turns} turns`);
   const blocking = review.findings.filter((f) => f.severity === 'blocking');
-  if (blocking.length) ctx.log?.(`  blocking: ${blocking.map((f) => `${whereOf(f)} (${f.rule ?? 'none'})`).join('; ')}`);
+  // A finding's place is the reviewer's text and can repeat a file name from a fork: it is logged
+  // as a JSON string, so no line break in it starts a line of its own in the Actions log.
+  if (blocking.length) ctx.log?.(`  blocking: ${blocking.map((f) => `${JSON.stringify(whereOf(f).slice(0, 200))} (${f.rule ?? 'none'})`).join('; ')}`);
 
   return { review, verdict: finalVerdict(review), notes };
 }
