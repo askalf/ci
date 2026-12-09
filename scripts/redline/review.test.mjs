@@ -772,9 +772,10 @@ console.log('\n  earlier reviews on the PR');
 
 console.log('\n  the grounds a finding blocks on');
 {
-  const { rulesOf, groundsOf, groundsAt, offGround, groundsNudge, groundsNote, GROUNDS_ONLY_NOTE, GROUNDS_RERUN_NOTE, GROUNDS_KEYS, BLOCKING_RULES_KEY, CLOSING_RULES_KEY, CLOSE_AFTER_KEY } = reviewModule;
+  const { rulesOf, groundsOf, groundsAt, offGround, groundsNudge, groundsNote, GROUNDS_ONLY_NOTE, GROUNDS_RERUN_NOTE, GROUNDS_KEYS, BLOCKING_RULES_KEY, CLOSING_RULES_KEY, CLOSE_AFTER_KEY,
+    countsOf, overCount, countNudge, countNote, COUNTED_RULES_KEY } = reviewModule;
   const set = (v) => [...(v ?? [])].join(' ');
-  check('the three settings have the names a host file gives them', GROUNDS_KEYS.join(' ') === 'REDLINE_BLOCKING_RULES REDLINE_CLOSING_RULES REDLINE_CLOSE_AFTER');
+  check('the four settings have the names a host file gives them', GROUNDS_KEYS.join(' ') === 'REDLINE_BLOCKING_RULES REDLINE_CLOSING_RULES REDLINE_CLOSE_AFTER REDLINE_COUNTED_RULES');
   check('a list of rules is slugs separated by commas or spaces', set(rulesOf('ordinary-use, lasting-harm outsider')) === 'ordinary-use lasting-harm outsider' && set(rulesOf(' a,,b \n')) === 'a b');
   check('a blank value is no list', rulesOf('') === null && rulesOf(undefined) === null && rulesOf(null) === null && rulesOf(' \n\t') === null);
   check('separators with no slug among them are no list at all, and the setting that holds them is an error',
@@ -786,7 +787,7 @@ console.log('\n  the grounds a finding blocks on');
   const all = groundsOf({ [BLOCKING_RULES_KEY]: 'ordinary-use,lasting-harm,secret-exposure,unproven', [CLOSING_RULES_KEY]: 'ordinary-use secret-exposure still-open', [CLOSE_AFTER_KEY]: ' 2 ' });
   check('the three settings are read together', all.error === undefined && set(all.grounds.blocking) === 'ordinary-use lasting-harm secret-exposure unproven'
     && set(all.grounds.closing) === 'ordinary-use secret-exposure still-open' && all.grounds.closeAfter === 2);
-  check('with none of them set there is no list', JSON.stringify(groundsOf({}).grounds) === JSON.stringify({ blocking: null, closing: null, closeAfter: 0 }) && groundsOf(undefined).grounds.blocking === null);
+  check('with none of them set there is no list', JSON.stringify(groundsOf({}).grounds) === JSON.stringify({ blocking: null, closing: null, closeAfter: 0, counted: null }) && groundsOf(undefined).grounds.blocking === null);
   check('a closing list without its count, or the count without the list, is an error', /go together/.test(groundsOf({ [CLOSING_RULES_KEY]: 'a' }).error ?? '') && /go together/.test(groundsOf({ [CLOSE_AFTER_KEY]: '2' }).error ?? ''));
   check('a count that is not a whole number from 1 to 999 is an error', ['0', 'two', '1000', '-1', '2.0'].every((v) => /^REDLINE_CLOSE_AFTER must be a whole number from 1 to 999$/.test(groundsOf({ [CLOSING_RULES_KEY]: 'a', [CLOSE_AFTER_KEY]: v }).error ?? '')));
   const typed = groundsOf({ [BLOCKING_RULES_KEY]: 'sk-PASTED_BY_MISTAKE' });
@@ -958,6 +959,99 @@ console.log('\n  the grounds a finding blocks on');
     check('a re-read is held to the list of its round: a rule only the first list holds goes back there too',
       r.verdict === 'REQUEST_CHANGES' && calls.model.length === 2 && said(calls, 1).includes('After 2 rounds of requested changes on this pull request') && said(calls, 1).includes('src/b.js:1 (lasting-harm)')
       && calls.posted[0].body.includes('rule:still-open'));
+  }
+
+  // The counted rules: a blocking finding under one lists what has to go wrong, no more than it allows.
+  const counted = countsOf(' ordinary-use=0, lasting-harm=1 ');
+  check('countsOf: rule=count pairs separated by commas or spaces', counted instanceof Map && counted.size === 2 && counted.get('ordinary-use') === 0 && counted.get('lasting-harm') === 1
+    && countsOf('a=9').get('a') === 9);
+  check('countsOf: a blank value is no list', countsOf('') === null && countsOf('  ') === null && countsOf(undefined) === null);
+  check('countsOf: anything else is no such list',
+    [',', ' , ', 'ordinary-use', 'ordinary-use=', '=1', 'ordinary-use=10', 'ordinary-use=-1', 'Ordinary-use=0', 'none=0', 'round-cap=1', 'a=1 a=2', 'a=1;b=2', 'a = 1'].every((v) => countsOf(v) === undefined));
+  check('groundsOf reads the counts beside the lists, with or without them',
+    groundsOf({ [COUNTED_RULES_KEY]: 'ordinary-use=0' }).grounds.counted.get('ordinary-use') === 0 && groundsOf({ [COUNTED_RULES_KEY]: 'ordinary-use=0' }).grounds.blocking === null
+    && groundsOf({ [BLOCKING_RULES_KEY]: 'ordinary-use' }).grounds.counted === null);
+  check('...and a value that is no such list is an error that names the setting and never the value',
+    /^REDLINE_COUNTED_RULES must be rule=count pairs/.test(groundsOf({ [COUNTED_RULES_KEY]: 'sk-PASTED_BY_MISTAKE' }).error ?? '')
+    && !groundsOf({ [COUNTED_RULES_KEY]: 'sk-PASTED_BY_MISTAKE' }).error.includes('PASTED') && /^REDLINE_COUNTED_RULES/.test(groundsOf({ [COUNTED_RULES_KEY]: ',' }).error ?? ''));
+  const cf = (rule, wrong, severity = 'blocking') => ({ ...GOOD, rule, severity, ...(wrong === undefined ? {} : { wrong }) });
+  {
+    const fs = [cf('ordinary-use', []), cf('ordinary-use', ['a']), cf('lasting-harm', ['a']), cf('lasting-harm', ['a', 'b']), cf('lasting-harm'), cf('outsider', ['a', 'b', 'c']), cf('ordinary-use', ['a', 'b'], 'minor'), cf(undefined, ['a'])];
+    const o = overCount({ findings: fs }, counted);
+    check('overCount: a blocking finding under a counted rule that lists more than the rule allows, or gives no list, and no other',
+      o.length === 3 && o[0] === fs[1] && o[1] === fs[3] && o[2] === fs[4]);
+    const n = countNudge(o, counted);
+    check('countNudge names the counts and each finding with what it listed',
+      n.includes('ordinary-use 0, lasting-harm 1') && n.includes('src/b.js:1 (ordinary-use, 1 listed); src/b.js:1 (lasting-harm, 2 listed); src/b.js:1 (lasting-harm, no list)') && n.endsWith('Then call redline_submit again.'));
+  }
+  check('countNote says how many moved, in one or in several, and the fix lane knows it as a note',
+    countNote(1) === '1 finding(s) given as blocking is listed under Minor: it lists more things that have to go wrong than its rule allows, or no list.'
+    && countNote(2) === '2 finding(s) given as blocking are listed under Minor: they list more things that have to go wrong than their rules allow, or no list.'
+    && [countNote(1), countNote(4)].every(isRedlineNote) && !isRedlineNote('2 finding(s) given as blocking are listed under Minor: they list more things.'));
+  check('checkSubmission: wrong is a list of phrases or an empty list',
+    !checkSubmission(asks([cf('ordinary-use', [])])).error && !checkSubmission(asks([cf('lasting-harm', ['a deploy between two runs'])])).error
+    && [['a', ' '], 'a', [1], {}].every((w) => /^finding 1: wrong must be a list/.test(checkSubmission(asks([cf('lasting-harm', w)])).error ?? '')));
+  check('...and its phrases are public text, held to the same words as the problem',
+    /^finding 1 wrong 1 says "/.test(checkSubmission(asks([cf('lasting-harm', ['The README reads as generated.'])])).error ?? ''));
+  {
+    const r = (wrong) => renderBody({ verdict: 'REQUEST_CHANGES', summary: 's', rule: 'lasting-harm', findings: [cf('lasting-harm', wrong)] }, 'REQUEST_CHANGES', 'f'.repeat(40));
+    check('renderBody prints what a blocking finding lists under its problem, and nothing where it gives no list',
+      r(['a restart  between\ntwo runs', 'a full disk']).includes('Exports a secret from the environment.\n\nWhat has to go wrong (2): a restart between two runs; a full disk.')
+      && r([]).includes('Exports a secret from the environment.\n\nWhat has to go wrong: nothing beyond ordinary use.') && !r(undefined).includes('What has to go wrong'));
+  }
+  const withCounts = { ...all.grounds, counted };
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([cf('ordinary-use', ['the repository is renamed', 'its old name is taken'])], 'ordinary-use')),
+      submit(asks([cf('lasting-harm', ['the repository is renamed'])], 'lasting-harm'))] });
+    const lines = [];
+    const r = await runReview({ ...ctx, grounds: withCounts, log: (l) => lines.push(l) });
+    const body = calls.posted[0].body;
+    check('a blocking finding that lists more than its rule allows goes back once, and blocks under the rule its count then fits',
+      r.verdict === 'REQUEST_CHANGES' && calls.model.length === 2 && said(calls, 1).includes('src/b.js:1 (ordinary-use, 2 listed)') && !said(calls, 1).includes('A finding blocks only on one of these rules')
+      && body.includes('What has to go wrong (1): the repository is renamed.') && body.includes('rule:lasting-harm') && notesIn(body).length === 0);
+    check('...and the log says why it went back', lines.includes('  1 blocking finding(s) listing more than their rule allows, or no list: one repair round offered'));
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([cf('ordinary-use', ['the repository is renamed', 'its old name is taken'])], 'ordinary-use'))] });
+    const r = await runReview({ ...ctx, grounds: withCounts });
+    const body = calls.posted[0].body;
+    check('one that still lists more after that is listed under Minor, and a review that asked with nothing else approves, with the notes that say why',
+      r.verdict === 'APPROVE' && calls.model.length === 2 && calls.posted[0].event === 'APPROVE' && !body.includes('Blocking:') && body.includes('Minor:\n- `src/b.js:1`: Exports a secret from the environment.')
+      && notesIn(body).join('|') === `${countNote(1)}|${GROUNDS_ONLY_NOTE}`);
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([cf('lasting-harm')], 'lasting-harm'))] });
+    const r = await runReview({ ...ctx, grounds: withCounts });
+    check('one that gives no list goes back too, and is under Minor when it still gives none', r.verdict === 'APPROVE' && calls.model.length === 2 && said(calls, 1).includes('src/b.js:1 (lasting-harm, no list)'));
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([cf('ordinary-use', []), cf('lasting-harm', ['a process killed between two steps']), cf('secret-exposure')], 'ordinary-use'))] });
+    const r = await runReview({ ...ctx, grounds: withCounts });
+    check('findings within their counts, and one under a rule that is not counted, block with no extra turn', r.verdict === 'REQUEST_CHANGES' && calls.model.length === 1
+      && calls.posted[0].body.includes('### 3. Blocking') && notesIn(calls.posted[0].body).length === 0);
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([{ ...GOOD, rule: 'made-up' }, cf('ordinary-use', ['a'])], 'ordinary-use'))] });
+    const r = await runReview({ ...ctx, grounds: withCounts });
+    const body = calls.posted[0].body;
+    check('a finding off the list and one over its count go back in the same one round, and each is under Minor with its own note',
+      r.verdict === 'APPROVE' && calls.model.length === 2 && said(calls, 1).includes('A finding blocks only on one of these rules') && said(calls, 1).includes('(ordinary-use, 1 listed)')
+      && notesIn(body).join('|') === `${groundsNote(1, groundsAt(all.grounds, 0), 0)}|${countNote(1)}|${GROUNDS_ONLY_NOTE}`);
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([cf('ordinary-use', ['a']), cf('lasting-harm', ['b'])], 'ordinary-use'))] });
+    const r = await runReview({ ...ctx, grounds: withCounts });
+    check('where another finding still blocks, the review asks and its footer names that finding\'s rule',
+      r.verdict === 'REQUEST_CHANGES' && calls.model.length === 2 && calls.posted[0].body.includes('\n\nrule:lasting-harm\n\n') && notesIn(calls.posted[0].body).join('|') === countNote(1));
+  }
+  {
+    const { ctx, calls } = world({ turns: [submit(asks([cf('ordinary-use', ['a', 'b'])], 'ordinary-use'))] });
+    const r = await runReview({ ...ctx, grounds: { ...groundsOf({}).grounds, counted } });
+    check('the counts hold with no list of grounds set', r.verdict === 'APPROVE' && calls.model.length === 2 && notesIn(calls.posted[0].body).join('|') === `${countNote(1)}|${GROUNDS_ONLY_NOTE}`);
+    const plain = world({ turns: [submit(asks([cf('ordinary-use', ['a', 'b'])], 'ordinary-use'))] });
+    const p = await runReview({ ...plain.ctx, grounds: all.grounds });
+    check('...and with no counts set a list is not counted: the finding blocks, and its list is printed', p.verdict === 'REQUEST_CHANGES' && plain.calls.model.length === 1
+      && plain.calls.posted[0].body.includes('What has to go wrong (2): a; b.'));
   }
 }
 

@@ -13,6 +13,11 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- A blocking finding can be held to a count of what has to go wrong. A finding lists, in `wrong`,
+  each thing that has to go wrong before its wrong result appears, and the body prints the list
+  under its problem. `REDLINE_COUNTED_RULES` (such as `ordinary-use=0 lasting-harm=1`) gives rules
+  the most their blocking findings may list: one that lists more, or gives no list, goes back in the
+  grounds repair round, and is listed under Minor if it still does. Unset, nothing is counted.
 - A rule list of commas with no slug among them is an error. `REDLINE_BLOCKING_RULES=,` read as no
   list, so a review ran with no finding held to a ground and nothing said the setting was mistyped.
   It now ends the run before a model is called, like any other value that is not a list of slugs;

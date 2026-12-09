@@ -134,6 +134,24 @@ model is called, with an error that names the setting and not its value. The run
 blocking finding of the verdict, list or no list, by its number among them (the number its
 heading has in the review body) and the rule it carries, and no text of the finding.
 
+A blocking finding can also be held to a count. The prompt counts the things that have to go wrong
+before a wrong result appears (none is ordinary use, one with harm that stays is lasting harm), and
+a finding may list them in `wrong`, one short phrase each, an empty list where nothing has to; the
+body prints a blocking finding's list under its problem, as "What has to go wrong". A host that sets
+`REDLINE_COUNTED_RULES` to rule=count pairs (separated by commas or spaces, each rule once, a count
+from 0 to 9, such as `ordinary-use=0 lasting-harm=1`) has the review check that each blocking
+finding under one of those rules lists no more than its count, and lists at all. One that lists
+more, or gives no list, goes back in the same one repair round as a finding off the grounds list:
+the reviewer counts again and gives it the rule its count fits, or makes it minor. Still over after
+that, or submitted on the review's last turn, it is listed under Minor with a note, and a review
+left with nothing else approves as it does under the grounds list (or still asks, with a note to
+re-read, where a blocking finding was dropped from the same submission). The count is the
+reviewer's: the check holds a finding to the list it gives, not to whether the list is right.
+Unset, nothing is counted and a list a finding gives is printed and not checked. A value that is no
+such list ends the run before a model is called, with an error that names the setting and not its
+value, and `wrong` that is not a list of phrases goes back to the reviewer as an error; its phrases
+are review text and held to the same words as a finding's problem.
+
 An approval the reviewer submits says what it checked. Its summary has at least 8 words holding a
 letter or a digit, what the change does and why it holds; a shorter one goes back to the reviewer as
 an error. (A request for changes held only by wording findings is posted as an approval with the
@@ -278,10 +296,10 @@ that is set and is not an absolute path, a review in CI ends, and a local review
 leaves its approval off the record (below). A relative path in the env file that the models
 file replaces with an absolute one is never judged.
 
-The file may set `REDLINE_BLOCKING_RULES`, `REDLINE_CLOSING_RULES` and `REDLINE_CLOSE_AFTER` too
-(the grounds a blocking finding is held to, above), so the lists come from the repository the
-prompt that defines them comes from. Each replaces the env file's, with no note in the log, and
-the three are judged together once both files are read.
+The file may set `REDLINE_BLOCKING_RULES`, `REDLINE_CLOSING_RULES`, `REDLINE_CLOSE_AFTER` and
+`REDLINE_COUNTED_RULES` too (the grounds and counts a blocking finding is held to, above), so the
+lists come from the repository the prompt that defines them comes from. Each replaces the env
+file's, with no note in the log, and the four are judged together once both files are read.
 
 Every run lists the models dario serves on `GET /v1/models` (its Claude catalog and the ChatGPT
 seat's models, whatever the key), prints them in the log, and writes `models.json`: the pins, their

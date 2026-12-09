@@ -117,7 +117,9 @@
 // whose file cannot be read ends the run. REDLINE_BLOCKING_RULES, in either file, lists the rule
 // slugs a blocking finding may carry (groundsOf), and REDLINE_CLOSING_RULES with REDLINE_CLOSE_AFTER
 // the list that replaces it from that many request-changes rounds on; unset, no finding is held
-// to a list. REDLINE_CONTEXT_FILE, when set,
+// to a list. REDLINE_COUNTED_RULES, in either file, gives rules with the most things a blocking
+// finding under each may name as having to go wrong (countsOf); unset, nothing is counted.
+// REDLINE_CONTEXT_FILE, when set,
 // names facts a workflow gathered before the review (files at another ref, search results, a rule
 // list) that the checkout and the PR cannot show; they go into the brief after the diff, as data, and
 // a set variable whose file cannot be read ends the run.
@@ -457,6 +459,7 @@ const NOTE_FORMS = [
   /^\d+ finding\(s\) dropped: they are about the wording of captured data \([^\n]*\), which is copied in and never written by hand\.$/,
   /^The review asked for changes but every blocking finding was about the wording of captured data\. Re-run the check\.$/,
   /^\d+ finding\(s\) given as blocking (?:is|are) listed under Minor: (?:after \d+ rounds? of requested changes, )?(?:it names no|none names a) ground a review (?:here|still) blocks on\.$/,
+  /^\d+ finding\(s\) given as blocking (?:is|are) listed under Minor: (?:it lists|they list) more things that have to go wrong than (?:its rule allows|their rules allow), or no list\.$/,
 ];
 export const isRedlineNote = (text) => [DESCRIPTION_ONLY_NOTE, GROUNDS_ONLY_NOTE, GROUNDS_RERUN_NOTE].includes(text) || NOTE_FORMS.some((re) => re.test(String(text)));
 
@@ -473,8 +476,14 @@ export const isRedlineNote = (text) => [DESCRIPTION_ONLY_NOTE, GROUNDS_ONLY_NOTE
 export const BLOCKING_RULES_KEY = 'REDLINE_BLOCKING_RULES';
 export const CLOSING_RULES_KEY = 'REDLINE_CLOSING_RULES';
 export const CLOSE_AFTER_KEY = 'REDLINE_CLOSE_AFTER';
+/**
+ * Rules whose blocking findings name what has to go wrong, each with the most it allows: the
+ * prompt's count of things that must go wrong before the wrong result appears (none for
+ * ordinary use, one for lasting harm). Unset, nothing is counted.
+ */
+export const COUNTED_RULES_KEY = 'REDLINE_COUNTED_RULES';
 /** The settings REDLINE_MODELS_FILE may set for them, each replacing the env file's own. */
-export const GROUNDS_KEYS = [BLOCKING_RULES_KEY, CLOSING_RULES_KEY, CLOSE_AFTER_KEY];
+export const GROUNDS_KEYS = [BLOCKING_RULES_KEY, CLOSING_RULES_KEY, CLOSE_AFTER_KEY, COUNTED_RULES_KEY];
 
 const RULE_SLUG = /^[a-z0-9-]{1,40}$/;
 const CLOSE_AFTER_VALUE = /^[1-9]\d{0,2}$/;
@@ -494,10 +503,30 @@ export function rulesOf(value) {
 }
 
 /**
- * The grounds settings as a review reads them: { grounds: { blocking, closing, closeAfter } }
- * (each list a Set or null, closeAfter 0 for none) or { error }. `settings` holds the three keys
- * as the host's files give them. An error names the setting and never its value: the env file
- * holds the host's secrets, and whatever was typed on that line stays out of the log. Pure.
+ * The counted rules as a setting holds them: rule=count pairs separated by commas or spaces, each
+ * rule once, a count from 0 to 9 (`ordinary-use=0 lasting-harm=1`). Returns a Map from rule to
+ * count, null for a blank value, or undefined for a value that is no such list. none and
+ * round-cap are never rules a blocking finding is held to, as in rulesOf. Pure.
+ */
+export function countsOf(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const parts = text.split(/[\s,]+/).filter(Boolean);
+  const out = new Map();
+  for (const p of parts) {
+    const m = /^([a-z0-9-]{1,40})=([0-9])$/.exec(p);
+    if (!m || m[1] === ROUND_CAP_RULE || m[1] === 'none' || out.has(m[1])) return undefined;
+    out.set(m[1], Number(m[2]));
+  }
+  return out.size ? out : undefined;
+}
+
+/**
+ * The grounds settings as a review reads them: { grounds: { blocking, closing, closeAfter, counted } }
+ * (each list a Set or null, closeAfter 0 for none, counted a Map or null) or { error }. `settings`
+ * holds the GROUNDS_KEYS as the host's files give them. An error names the setting and never its
+ * value: the env file holds the host's secrets, and whatever was typed on that line stays out of
+ * the log. Pure.
  */
 export function groundsOf(settings) {
   const lists = {};
@@ -508,7 +537,9 @@ export function groundsOf(settings) {
   const after = String(settings?.[CLOSE_AFTER_KEY] ?? '').trim();
   if (after && !CLOSE_AFTER_VALUE.test(after)) return { error: `${CLOSE_AFTER_KEY} must be a whole number from 1 to 999` };
   if (!!lists[CLOSING_RULES_KEY] !== !!after) return { error: `${CLOSING_RULES_KEY} and ${CLOSE_AFTER_KEY} go together: one is set and the other is not` };
-  return { grounds: { blocking: lists[BLOCKING_RULES_KEY], closing: lists[CLOSING_RULES_KEY], closeAfter: after ? Number(after) : 0 } };
+  const counted = countsOf(settings?.[COUNTED_RULES_KEY]);
+  if (counted === undefined) return { error: `${COUNTED_RULES_KEY} must be rule=count pairs (a rule slug, never none or ${ROUND_CAP_RULE}, then = and a count from 0 to 9) separated by commas or spaces, each rule once` };
+  return { grounds: { blocking: lists[BLOCKING_RULES_KEY], closing: lists[CLOSING_RULES_KEY], closeAfter: after ? Number(after) : 0, counted } };
 }
 
 /**
@@ -556,6 +587,33 @@ export const GROUNDS_ONLY_NOTE = 'The review asked for changes only for findings
  * read, as it does when every blocking finding was dropped.
  */
 export const GROUNDS_RERUN_NOTE = 'The review asked for changes but every blocking finding was dropped or is listed under Minor. Re-run the check.';
+
+/**
+ * The blocking findings under a counted rule that name more things that have to go wrong than the
+ * rule allows, or give no list of them. Pure.
+ */
+export const overCount = (review, counted) => review.findings.filter((f) => f.severity === 'blocking' && counted.has(f.rule)
+  && !(Array.isArray(f.wrong) && f.wrong.length <= counted.get(f.rule)));
+
+/**
+ * What the reviewer is told, once, when a blocking finding under a counted rule names more things
+ * that have to go wrong than its rule allows, or none: it counts again, and the finding takes the
+ * rule its count fits or is minor. The counts are the host's and the meaning of each rule is the
+ * prompt's.
+ */
+export function countNudge(over, counted) {
+  return `A blocking finding under ${[...counted.keys()].join(', ')} lists in wrong each thing that has to go wrong before the wrong result appears, as the review rules count them, `
+    + `and blocks only while the list is no longer than its rule allows: ${[...counted].map(([r, n]) => `${r} ${n}`).join(', ')}. `
+    + `These blocking findings list more, or give no list: ${over.map((f) => `${whereOf(f)} (${f.rule}, ${Array.isArray(f.wrong) ? `${f.wrong.length} listed` : 'no list'})`).join('; ')}. `
+    + 'Count each of them again by the review rules and give the list. Where the count fits a rule that holds for the finding as the review rules define it, '
+    + 'set the finding\'s rule to it. Where none does, make the finding minor. '
+    + 'A review left with no blocking finding approves, with the rest as minor findings and a summary that matches. Then call redline_submit again.';
+}
+
+/** The note a body carries for the findings the counts moved to Minor after that one round. */
+export function countNote(count) {
+  return `${count} finding(s) given as blocking ${count === 1 ? 'is' : 'are'} listed under Minor: ${count === 1 ? 'it lists' : 'they list'} more things that have to go wrong than ${count === 1 ? 'its rule allows' : 'their rules allow'}, or no list.`;
+}
 
 /**
  * The root .gitattributes of the pull request's base commit, '' when the base has none. The marks
@@ -734,6 +792,7 @@ export function checkSubmission(input) {
     if (!f || (f.severity !== 'blocking' && f.severity !== 'minor')) return { error: `finding ${i + 1}: severity must be blocking or minor` };
     for (const k of ['file', 'quote', 'problem']) if (typeof f[k] !== 'string' || !f[k].trim()) return { error: `finding ${i + 1}: ${k} is required` };
     if (f.rule !== undefined && !(typeof f.rule === 'string' && /^[a-z0-9-]{1,40}$/.test(f.rule))) return { error: `finding ${i + 1}: rule must be a slug such as reads-as-generated or none` };
+    if (f.wrong !== undefined && !(Array.isArray(f.wrong) && f.wrong.every((w) => typeof w === 'string' && w.trim()))) return { error: `finding ${i + 1}: wrong must be a list of short phrases, one for each thing that has to go wrong, or an empty list` };
   }
   if (input.unread !== undefined && typeof input.unread !== 'string') return { error: 'unread must be a string' };
   const unread = typeof input.unread === 'string' ? input.unread.trim() : '';
@@ -742,7 +801,11 @@ export function checkSubmission(input) {
   if (unread && (input.verdict === 'APPROVE' || findings.some((f) => f?.severity === 'blocking'))) return { error: UNREAD_ONLY };
   // Prose only: the quote is copied from the diff and the rule slug is a machine field.
   const prose = [['summary', input.summary]];
-  findings.forEach((f, i) => { prose.push([`finding ${i + 1} problem`, f.problem]); if (f.suggestion) prose.push([`finding ${i + 1} suggestion`, f.suggestion]); });
+  findings.forEach((f, i) => {
+    prose.push([`finding ${i + 1} problem`, f.problem]);
+    if (f.suggestion) prose.push([`finding ${i + 1} suggestion`, f.suggestion]);
+    (f.wrong ?? []).forEach((w, j) => prose.push([`finding ${i + 1} wrong ${j + 1}`, w]));
+  });
   if (unread) prose.push(['unread', unread]);
   for (const [where, text] of prose) {
     const hit = metaPhrase(text);
@@ -790,6 +853,7 @@ export function renderBody(review, verdict, headSha, notes = []) {
   blocking.forEach((f, i) => {
     const where = f.line ? `${f.file}:${f.line}` : f.file;
     let s = `### ${i + 1}. Blocking: \`${where}\`\n\n${String(f.quote).split('\n').map((l) => `> ${l}`).join('\n')}\n\n${f.problem.trim()}`;
+    if (Array.isArray(f.wrong)) s += f.wrong.length ? `\n\nWhat has to go wrong (${f.wrong.length}): ${f.wrong.map(norm).join('; ')}.` : '\n\nWhat has to go wrong: nothing beyond ordinary use.';
     if (f.suggestion && String(f.suggestion).trim()) { const fc = fence(f.suggestion); s += `\n\nSuggested fix:\n\n${fc}\n${String(f.suggestion).trim()}\n${fc}`; }
     parts.push(s);
   });
@@ -1399,7 +1463,8 @@ export const TOOLS = [
         quote: { type: 'string', description: 'The exact lines, copied from the diff, PR text or a commit message.' },
         problem: { type: 'string', description: 'What is wrong: the input or state, and the wrong result.' },
         suggestion: { type: 'string' },
-        rule: { type: 'string', description: 'This finding\'s rule slug, as the review rules name it: on a blocking finding, the rule it blocks on (none where they name none for it). Required on a file the brief lists as captured data.' } } } } } } },
+        rule: { type: 'string', description: 'This finding\'s rule slug, as the review rules name it: on a blocking finding, the rule it blocks on (none where they name none for it). Required on a file the brief lists as captured data.' },
+        wrong: { type: 'array', items: { type: 'string' }, description: 'On a blocking finding: each thing that has to go wrong before the wrong result appears, beyond ordinary use, as the review rules count them, one short phrase each; an empty list where nothing has to.' } } } } } } },
 ];
 
 export function runTool(root, name, input = {}, extra = {}) {
@@ -2303,15 +2368,22 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
       // under Minor, and a review that asked for changes with nothing else approves, unless a
       // blocking finding was dropped above: that one was never weighed, so the request stands.
       const off = gate ? offGround(checked.review, gate.rules) : [];
-      if (off.length && !repairedGrounds && turn < LIMITS.turns) {
+      // A blocking finding under a counted rule lists what has to go wrong, no more than the rule
+      // allows. One that lists more, or none, goes back in the same repair round: the reviewer
+      // counts again and gives it the rule its count fits, or makes it minor.
+      const counted = ctx.grounds?.counted;
+      const over = counted ? overCount(checked.review, counted).filter((f) => !off.includes(f)) : [];
+      if ((off.length || over.length) && !repairedGrounds && turn < LIMITS.turns) {
         repairedGrounds = true;
-        ctx.log?.(`  ${off.length} blocking finding(s) under a rule that does not block ${gate.closing ? `after ${rounds} round(s)` : 'here'}: one repair round offered`);
-        results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: groundsNudge(off, gate, rounds) });
+        if (off.length) ctx.log?.(`  ${off.length} blocking finding(s) under a rule that does not block ${gate.closing ? `after ${rounds} round(s)` : 'here'}: one repair round offered`);
+        if (over.length) ctx.log?.(`  ${over.length} blocking finding(s) listing more than their rule allows, or no list: one repair round offered`);
+        results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: [off.length ? groundsNudge(off, gate, rounds) : '', over.length ? countNudge(over, counted) : ''].filter(Boolean).join('\n\n') });
         continue;
       }
-      if (off.length) {
-        checked.review.findings = checked.review.findings.map((f) => (off.includes(f) ? { ...f, severity: 'minor' } : f));
-        said.push(groundsNote(off.length, gate, rounds));
+      if (off.length || over.length) {
+        checked.review.findings = checked.review.findings.map((f) => (off.includes(f) || over.includes(f) ? { ...f, severity: 'minor' } : f));
+        if (off.length) said.push(groundsNote(off.length, gate, rounds));
+        if (over.length) said.push(countNote(over.length));
         const asksWithNone = checked.review.verdict === 'REQUEST_CHANGES' && !checked.review.findings.some((f) => f.severity === 'blocking');
         if (asksWithNone && droppedBlocking) {
           said.push(GROUNDS_RERUN_NOTE);
@@ -2325,7 +2397,7 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
       // Under a list every blocking finding left carries a listed rule, and the footer names one
       // of them: the rule the reviewer gave the review may be none, or that of a finding that was
       // dropped or moved above.
-      const left = gate ? checked.review.findings.filter((f) => f.severity === 'blocking') : [];
+      const left = gate || over.length ? checked.review.findings.filter((f) => f.severity === 'blocking') : [];
       if (left.length && !left.some((f) => f.rule === checked.review.rule)) checked.review.rule = left[0].rule;
       // Its summary was written for a request for changes, so the approval says why it is one.
       if (checked.descriptionOnly) said.push(DESCRIPTION_ONLY_NOTE);
