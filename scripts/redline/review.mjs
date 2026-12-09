@@ -481,14 +481,16 @@ const CLOSE_AFTER_VALUE = /^[1-9]\d{0,2}$/;
 
 /**
  * A list of rule slugs as a setting holds one: slugs separated by commas or spaces. Returns the
- * Set, null for a blank value (no list), or undefined for a value that is no such list. round-cap
- * is renderCapBody's own, and none is the rule of a finding that names no ground: a list cannot
- * let either block. Pure.
+ * Set, null for a blank value (no list), or undefined for a value that is no such list. A value of
+ * separators with no slug among them is not blank: somebody set it, so it is no list and never the
+ * absence of one. round-cap is renderCapBody's own, and none is the rule of a finding that names
+ * no ground: a list cannot let either block. Pure.
  */
 export function rulesOf(value) {
-  const parts = String(value ?? '').split(/[\s,]+/).filter(Boolean);
-  if (!parts.length) return null;
-  return parts.every((p) => RULE_SLUG.test(p) && p !== ROUND_CAP_RULE && p !== 'none') ? new Set(parts) : undefined;
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const parts = text.split(/[\s,]+/).filter(Boolean);
+  return parts.length && parts.every((p) => RULE_SLUG.test(p) && p !== ROUND_CAP_RULE && p !== 'none') ? new Set(parts) : undefined;
 }
 
 /**
