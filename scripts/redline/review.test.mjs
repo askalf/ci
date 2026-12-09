@@ -776,7 +776,11 @@ console.log('\n  the grounds a finding blocks on');
   const set = (v) => [...(v ?? [])].join(' ');
   check('the three settings have the names a host file gives them', GROUNDS_KEYS.join(' ') === 'REDLINE_BLOCKING_RULES REDLINE_CLOSING_RULES REDLINE_CLOSE_AFTER');
   check('a list of rules is slugs separated by commas or spaces', set(rulesOf('ordinary-use, lasting-harm outsider')) === 'ordinary-use lasting-harm outsider' && set(rulesOf(' a,,b \n')) === 'a b');
-  check('a blank value is no list', rulesOf('') === null && rulesOf(undefined) === null && rulesOf(' , ') === null);
+  check('a blank value is no list', rulesOf('') === null && rulesOf(undefined) === null && rulesOf(null) === null && rulesOf(' \n\t') === null);
+  check('separators with no slug among them are no list at all, and the setting that holds them is an error',
+    [',', ' , ', ',,', ' ,\n, '].every((v) => rulesOf(v) === undefined)
+    && /^REDLINE_BLOCKING_RULES must be rule slugs/.test(groundsOf({ [BLOCKING_RULES_KEY]: ',' }).error)
+    && /^REDLINE_CLOSING_RULES must be rule slugs/.test(groundsOf({ [CLOSING_RULES_KEY]: ' , ', [CLOSE_AFTER_KEY]: '2' }).error));
   check('a value with anything but slugs in it is no list at all', ['Ordinary-Use', 'a b!', 'x'.repeat(41), 'a;b'].every((v) => rulesOf(v) === undefined));
   check('a list cannot let a finding that names no ground block, nor hold the cap notice\'s rule', rulesOf('a,none') === undefined && rulesOf(`a,${ROUND_CAP_RULE}`) === undefined);
   const all = groundsOf({ [BLOCKING_RULES_KEY]: 'ordinary-use,lasting-harm,secret-exposure,unproven', [CLOSING_RULES_KEY]: 'ordinary-use secret-exposure still-open', [CLOSE_AFTER_KEY]: ' 2 ' });

@@ -13,6 +13,12 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- A rule list of commas with no slug among them is an error. `REDLINE_BLOCKING_RULES=,` read as no
+  list, so a review ran with no finding held to a ground and nothing said the setting was mistyped.
+  It now ends the run before a model is called, like any other value that is not a list of slugs;
+  the same holds for `REDLINE_CLOSING_RULES`. A blank value is still no list. The README said a
+  request that names what could not be read carries no finding; it carries no blocking finding and
+  may carry minor ones.
 - A review is told how many rounds the pull request has behind it, and a host can hold a blocking
   finding to a ground. The brief's section on the earlier reviews opens with the count the round cap
   uses (`Rounds so far: 5`) and says when only the newest three of the earlier requests are shown: a

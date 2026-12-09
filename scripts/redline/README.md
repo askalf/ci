@@ -124,10 +124,12 @@ when every blocking finding was dropped. `REDLINE_CLOSING_RULES` is a second lis
 request with rounds behind it, and `REDLINE_CLOSE_AFTER` (1 to 999) the count of request-changes
 rounds from which it replaces the first, for a prompt that lets a late review block on less; the
 two are set together. A re-read is held to the list of its round like any review, and a request
-that names what could not be read (`unread`) carries no finding and is not touched. With no list
+that names what could not be read (`unread`) carries no blocking finding, only minor ones if any,
+and is not touched. With no list
 set, this check is not made and a review is weighed as it was without it: a wording finding still
 never blocks. The list holds slugs only, never `none` or `round-cap`; a value that is not such a
-list, a count out of range, or one of the closing pair without the other ends the run before a
+list (commas with no slug among them are one such value; only a blank value is no list), a count
+out of range, or one of the closing pair without the other ends the run before a
 model is called, with an error that names the setting and not its value. The run's log lists each
 blocking finding of the verdict, list or no list, by its number among them (the number its
 heading has in the review body) and the rule it carries, and no text of the finding.
