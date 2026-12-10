@@ -92,6 +92,11 @@
 //     another vendor's model reads them, so the reviewer does not share the author's blind spots.
 //     A parked or unroutable model must not undo that choice, so a REDLINE_FALLBACK_MODEL of
 //     another family is not used: the run says why and fails as it does with no fallback.
+//   - The same holds for the model that answers. dario names it in the response (`model`, and
+//     `x-dario-pool-fallback` on a pool or credits fallback); when either is of another family
+//     than the model asked for, a provider fallback in dario served the turn, and the run fails
+//     before that answer is read. On 2026-12-01 a GPT reviewer was answered by a Claude model for
+//     a day while every log named the GPT one.
 //
 // CLI (the workflow's review step):
 //   REPO=owner/name PR=<n> HEAD_SHA=<sha> CHECKOUT=<dir> GH_READ_TOKEN=... [REDLINE_REREAD=1] \
@@ -1629,6 +1634,19 @@ export function darioAccess(secrets) {
 }
 
 /**
+ * The models dario says answered a call: the response's `model` (dario passes the upstream's
+ * answer through, so after a fallback it names the model that answered) and the
+ * `x-dario-pool-fallback` header dario sets on a pool or credits fallback (`credits:<model>` for
+ * the credits one). Empty when neither names a model.
+ */
+export function servedModels(res, body) {
+  const named = [body?.model, res?.headers?.get?.('x-dario-pool-fallback')]
+    .map((m) => (typeof m === 'string' ? m.trim().replace(/^credits:/i, '').trim() : ''))
+    .filter(Boolean);
+  return [...new Set(named)];
+}
+
+/**
  * One Messages call through dario. The key travels in a header, never in argv or a URL; over a
  * key socket there is no key to send.
  *
@@ -1655,6 +1673,8 @@ export async function callModelWith(ctx, { system, messages, tools, toolChoice, 
   const body = await res.json();
   // The model the review is read on, after any routing or fallback: models.json records it.
   ctx.answeredBy = ctx.model;
+  // What dario says answered, which reviewChange holds to the reviewer's family.
+  ctx.servedBy = servedModels(res, body);
   return body;
 }
 
@@ -2214,6 +2234,13 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
       ctx.model = ctx.fallbackModel;
       turn--;
       continue;
+    }
+    // The family holds for the model that answered too, not only for the fallback chosen here.
+    const foreign = (ctx.servedBy ?? []).find((m) => !sameModelFamily(m, ctx.model));
+    if (foreign) {
+      const why = `dario answered ${ctx.model} with ${foreign}, a model of another family, so the answer is not read and the review stops`;
+      ctx.log?.(why);
+      throw new Error(why);
     }
     if (!Array.isArray(res?.content)) {
       throw new Error(`the model returned no message content: ${JSON.stringify(res ?? null).slice(0, 300)}`);
