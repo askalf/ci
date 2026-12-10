@@ -1312,11 +1312,12 @@ console.log('\n  the trust boundary');
       lines.some((l) => l.includes('dario answered gpt-6.2-sol with claude-sonnet-5, a model of another family, so the answer is not read and the review stops')));
   }
   {
-    const { ctx, calls } = world({ served: (n) => (n < 3 ? { model: 'gpt-6.2-sol' } : { model: 'claude-sonnet-5' }), turns: [use('redline_list', {}), use('redline_list', {}), submit(APPROVE)] });
+    // Only the second turn, a tool call, is of another family: a check made only on the verdict turn would approve.
+    const { ctx, calls } = world({ served: (n) => (n === 2 ? { model: 'claude-sonnet-5' } : { model: 'gpt-6.2-sol' }), turns: [use('redline_list', {}), use('redline_list', {}), submit(APPROVE)] });
     ctx.model = 'gpt-6.2-sol';
     const e = await throws(() => runReview(ctx));
-    check('a turn answered by another family mid-review stops the review there, with nothing posted',
-      e instanceof Error && /a model of another family/.test(e.message) && calls.model.length === 3 && calls.posted.length === 0);
+    check('a tool turn answered by another family mid-review stops the review there, with nothing posted',
+      e instanceof Error && /a model of another family/.test(e.message) && calls.model.length === 2 && calls.posted.length === 0);
   }
   {
     const { ctx, calls } = world({ served: { model: 'gpt-6.2-sol', headers: { 'x-dario-pool-fallback': 'credits:claude-opus-5-5' } }, turns: [submit(APPROVE)] });
