@@ -449,7 +449,7 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
-function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null } = {}) {
+function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null } = {}) {
   const calls = { posted: [], model: [], keys: [], sleeps: 0 };
   let headReads = 0;
   const json = (body, status = 200, headers = {}) => ({ ok: status < 300, status, headers: new Headers(headers), json: async () => body, text: async () => JSON.stringify(body) });
@@ -466,7 +466,9 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
         if (s !== 200) return json({ error: 'busy' }, s, h);
       }
       const step = turns[Math.min(calls.model.length - 1, turns.length - 1)];
-      return json({ content: typeof step === 'function' ? step(body) : step });
+      // served: what dario says answered this call, { model, headers }, or a function of the call's number.
+      const s = typeof served === 'function' ? served(calls.model.length) : served;
+      return json({ content: typeof step === 'function' ? step(body) : step, ...(s?.model ? { model: s.model } : {}) }, 200, s?.headers ?? {});
     }
     const p = u.pathname;
     if (init.method === 'POST' && p.endsWith('/reviews')) { const b = JSON.parse(init.body); calls.posted.push({ ...b, auth: init.headers.authorization }); return json({ html_url: 'https://x/review/1' }); }
@@ -1288,6 +1290,58 @@ console.log('\n  the trust boundary');
       const e = await throws(() => runReview(ctx));
       check('a plain 400 is not a fallback: it fails the run on the same model', !(e instanceof reviewModule.ModelUnroutable) && /HTTP 400/.test(e.message) && calls.model.length === 1);
     }
+  }
+  {
+    const sm = reviewModule.servedModels;
+    const res = (h) => ({ headers: new Headers(h) });
+    check('servedModels reads the answer\'s model and dario\'s pool fallback header, a credits one without its prefix',
+      sm(res({}), { model: 'gpt-6.2-sol' }).join() === 'gpt-6.2-sol'
+        && sm(res({ 'x-dario-pool-fallback': 'claude-sonnet-5' }), { model: 'claude-sonnet-5' }).join() === 'claude-sonnet-5'
+        && sm(res({ 'x-dario-pool-fallback': 'credits:claude-opus-5-5' }), { model: 'gpt-6.2-sol' }).join() === 'gpt-6.2-sol,claude-opus-5-5');
+    check('servedModels names nothing when neither does', sm(res({}), {}).length === 0 && sm(undefined, null).length === 0 && sm(res({}), { model: ' ' }).length === 0);
+  }
+  {
+    const { ctx, calls } = world({ served: { model: 'claude-sonnet-5', headers: { 'x-dario-pool-fallback': 'claude-sonnet-5' } }, turns: [submit(APPROVE)] });
+    ctx.model = 'gpt-6.2-sol';
+    const lines = [];
+    ctx.log = (l) => lines.push(l);
+    const e = await throws(() => runReview(ctx));
+    check('an answer from a model of another family is not read: the run fails and nothing is posted',
+      e instanceof Error && /a model of another family/.test(e.message) && calls.model.length === 1 && calls.posted.length === 0);
+    check('the refusal names both models',
+      lines.some((l) => l.includes('dario answered gpt-6.2-sol with claude-sonnet-5, a model of another family, so the answer is not read and the review stops')));
+  }
+  {
+    // Only the second turn, a tool call, is of another family: a check made only on the verdict turn would approve.
+    const { ctx, calls } = world({ served: (n) => (n === 2 ? { model: 'claude-sonnet-5' } : { model: 'gpt-6.2-sol' }), turns: [use('redline_list', {}), use('redline_list', {}), submit(APPROVE)] });
+    ctx.model = 'gpt-6.2-sol';
+    const e = await throws(() => runReview(ctx));
+    check('a tool turn answered by another family mid-review stops the review there, with nothing posted',
+      e instanceof Error && /a model of another family/.test(e.message) && calls.model.length === 2 && calls.posted.length === 0);
+  }
+  {
+    const { ctx, calls } = world({ served: { model: 'gpt-6.2-sol', headers: { 'x-dario-pool-fallback': 'credits:claude-opus-5-5' } }, turns: [submit(APPROVE)] });
+    ctx.model = 'gpt-6.2-sol';
+    const e = await throws(() => runReview(ctx));
+    check('the fallback header alone is enough to refuse, a credits one included', e instanceof Error && /with claude-opus-5-5, a model of another family/.test(e.message) && calls.posted.length === 0);
+  }
+  {
+    const { ctx } = world({ served: { model: 'gpt-6.1-terra', headers: { 'x-dario-pool-fallback': 'gpt-6.1-terra' } }, turns: [submit(APPROVE)] });
+    ctx.model = 'gpt-6.2-sol';
+    const r = await runReview(ctx);
+    check('an answer from another model of the same family is read', r.verdict === 'APPROVE');
+  }
+  {
+    const { ctx } = world({ served: { model: 'claude-opus-5-5' }, turns: [submit(APPROVE)] });
+    ctx.model = 'claude-fable-5-2';
+    const r = await runReview(ctx);
+    check('the rule holds whatever the family: a Claude reviewer answered by a Claude model is read', r.verdict === 'APPROVE');
+  }
+  {
+    const { ctx, calls } = world({ served: { model: 'gpt-6-astra' }, turns: [submit(APPROVE)] });
+    ctx.model = 'claude-opus-5-5';
+    const e = await throws(() => runReview(ctx));
+    check('and a Claude reviewer answered by a GPT model is refused', e instanceof Error && /a model of another family/.test(e.message) && calls.posted.length === 0);
   }
   {
     const { ctx, calls } = world({ modelStatus: [parked(10)], turns: [submit(APPROVE)] });

@@ -13,6 +13,12 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- A review answered by a model of another family than the one asked for is not read. A fallback
+  inside the model gateway could answer a GPT reviewer with a Claude model, and the review was read
+  on it while every log named the model asked for. The model the gateway names in its answer (the
+  response's `model`, and `x-dario-pool-fallback` on a pool or credits fallback) is now held to the
+  reviewer's family on every turn, and the run fails before reading an answer of another family.
+
 - A rule list of commas with no slug among them is an error. `REDLINE_BLOCKING_RULES=,` read as no
   list, so a review ran with no finding held to a ground and nothing said the setting was mistyped.
   It now ends the run before a model is called, like any other value that is not a list of slugs;
