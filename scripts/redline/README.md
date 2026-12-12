@@ -75,7 +75,9 @@ compare of the head Redline last judged and this one, and the whole change again
 the corpus. A first review, or a delta that cannot be read, shows the whole change. The delta
 holds only files the pull request changes, at this head or at the head last judged: a merge of the
 base branch puts the base's own files in the compare, and those were reviewed where they landed.
-When nothing of the pull request's moved, the whole change is shown. A head that only merges the
+When the files the pull request changed at the head last judged cannot be read whole (that compare
+fails or lists 300 files), the delta keeps every file. When nothing of the pull request's moved,
+the whole change is shown. A head that only merges the
 base into the head Redline last approved is not read at all: when every commit since is a merge
 commit and the pull request's own change is the one approved (the same files, each with the same
 patch apart from its line numbers, and in Markdown the same added and removed lines), the approval

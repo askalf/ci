@@ -24,7 +24,9 @@ names the commit's date and the pull request it came from.
   gained, and the brief showed them all as what moved. A compared file is now kept only when the
   pull request changes it, at this head or at the head last judged (by its name or its name before
   a rename); when nothing of the pull request's moved, the whole change is shown. The local
-  pre-push read does the same. (#303)
+  pre-push read does the same. In the gate, when the files the pull request changed at the head
+  last judged cannot be read whole (that compare fails or lists 300 files), the delta keeps every
+  file. (#303)
 
 - A caller can take Redline pin bumps less often. `CALLER_INTERVALS` in the pin bump
   (`owner/name=days`, or the repository variable `REDLINE_CALLER_INTERVALS` in a fork) holds a
