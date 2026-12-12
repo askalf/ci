@@ -13,6 +13,13 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- A round's delta holds only the pull request's own files. After the base was merged into a pull
+  request, the compare of the head Redline last judged and the new head listed every file the base
+  gained, and the brief showed them all as what moved. A compared file is now kept only when the
+  pull request changes it, at this head or at the head last judged (by its name or its name before
+  a rename); when nothing of the pull request's moved, the whole change is shown. The local
+  pre-push read does the same. (#303)
+
 - A caller can take Redline pin bumps less often. `CALLER_INTERVALS` in the pin bump
   (`owner/name=days`, or the repository variable `REDLINE_CALLER_INTERVALS` in a fork) holds a
   caller for that many days after its last bump PR merged: the hourly run and a `wait-for-quiet`
