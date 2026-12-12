@@ -337,6 +337,12 @@ Each bump is a review in every caller, so bumps are batched. The hourly run bump
 once it has been quiet for an hour, so a burst of merges is one wave, and opens or updates at most
 three pull requests per run, leaving the rest of the list for the next run; a dispatch without
 `wait-for-quiet` bumps every caller at once, for a fix that cannot wait.
+A caller can also take bumps less often: `CALLER_INTERVALS` (`owner/name=days`; a fork sets
+`REDLINE_CALLER_INTERVALS`) holds a caller for that many days after its last bump PR merged, on the
+hourly run and on a `wait-for-quiet` dispatch, and a held caller takes no place in the run's three.
+The list names a repository in any case, as GitHub does.
+`askalf/dario` takes one a week; every other caller has no interval. A dispatch without
+`wait-for-quiet` ignores the intervals.
 An open bump that already proposes the picked commit is left alone, so its review and checks are not
 restarted. A repository whose bump fails is reported and the job goes on to the next one, then fails
 at the end. A repository found with every pin at the commit is noted with its `.github/workflows`
