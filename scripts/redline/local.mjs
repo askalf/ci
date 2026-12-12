@@ -52,7 +52,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
-  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, TRUST_QUERY, trustVariables, trustFromAnswer, trustWithin, withModelsFile, localReadsDir, localReadFile, localReadRecord, LOCAL_READS_KEY, REVIEWER_LOGIN, lastJudged, groundsOf, GROUNDS_KEYS,
+  parseEnvFile, readPrompt, darioAccess, modelContext, routeModel, reviewChange, renderBody, protectedIn, PROTECTED_ATTR, TRUST_QUERY, trustVariables, trustFromAnswer, trustWithin, withModelsFile, localReadsDir, localReadFile, localReadRecord, LOCAL_READS_KEY, REVIEWER_LOGIN, lastJudged, groundsOf, GROUNDS_KEYS, ownFiles,
 } from './review.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -270,7 +270,10 @@ export function earlierReview(text, name = 'the file') {
  * `since` is what a round after a verdict reads first: { head, files } for the head last judged
  * (review.mjs lastJudged over the PR's reviews and then the kept ones) and the files that differ
  * between that commit's tree and HEAD's, or null when there is no such verdict, its commit is not
- * in this repository, or the two trees are the same.
+ * in this repository, or the two trees are the same. As the gate's deltaSince does, it leaves out
+ * a file the change does not touch, at HEAD or at that commit (from its merge base with the base
+ * branch): a merge of the base branch brought it. When that commit has no merge base with the
+ * base branch here, every file is kept; when nothing is left, there is no delta.
  */
 export function buildChange(cwd, opts = {}) {
   // The commit reviewed: HEAD, or opts.head, a full sha (the fix lane packs a commit it has not
@@ -321,7 +324,16 @@ export function buildChange(cwd, opts = {}) {
   const judged = lastJudged([...reviews, ...(opts.earlier ?? []).map((e) => ({ ...e, user: { login: REVIEWER_LOGIN } }))], head);
   let since = null;
   if (judged && git(cwd, ['cat-file', '-e', `${judged.commit_id}^{commit}`], { allowFail: true }) !== null) {
-    const moved = changedFiles(cwd, judged.commit_id, head);
+    let moved = changedFiles(cwd, judged.commit_id, head);
+    if (ownFiles(moved, files).length < moved.length) {
+      const from = git(cwd, ['merge-base', ref, judged.commit_id], { allowFail: true })?.trim();
+      if (from) {
+        // Names only, both sides of a rename apart: ownFiles matches either name.
+        const before = git(cwd, ['diff', '-z', '--name-only', '--no-renames', '--no-ext-diff', '--no-relative', '--ignore-submodules=none', from, judged.commit_id])
+          .split('\0').filter(Boolean).map((filename) => ({ filename }));
+        moved = ownFiles(moved, files, before);
+      }
+    }
     if (moved.length) since = { head: judged.commit_id, files: moved };
   }
   const last = commits.at(-1)?.commit.message ?? '';

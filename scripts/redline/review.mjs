@@ -46,7 +46,9 @@
 //     before. So does a branch rewritten since that head (a rebase, a squash, an amend): GitHub
 //     compares from the two heads' merge base, so that compare is the whole pull request, not
 //     what moved. The earlier findings are checked against what moved, not found again in what
-//     did not.
+//     did not. A file the pull request does not change, at this head or at the head last judged,
+//     is left out of the delta: it came in with a merge of the base branch, whose work was
+//     reviewed where it landed, and shown as the delta it would read as new work in this one.
 //   - Redline's earlier verdicts on the PR reach the model whether or not they were posted: they
 //     are read from the PR's earlier dispatched runs' redline-verdict artifacts as well as from
 //     the posted reviews. On a private repository nothing is ever posted (the post runs on public
@@ -1888,6 +1890,13 @@ export function buildBrief(pr, files, commits, diff, protectedFiles = [], since 
  * that cannot be read, one that shows nothing new, or one whose status is `diverged`. A read
  * that fails is logged; the review then shows the whole change, as a first review does.
  *
+ * `own` is { files, baseSha }: the pull request's files (GitHub's rows) and its base's sha. With
+ * it, a file of the compare that the PR changes neither at this head nor at the head last judged
+ * is left out (ownFiles): a merge of the base branch brings the base's own files into the
+ * compare. The PR's files at that head are one more compare (the base's sha and that head),
+ * read only when some file of the delta is not one of the PR's files now. When that read fails or
+ * may be cut, the delta keeps every file; when nothing is left, there is no delta.
+ *
  * `diverged` is a branch rewritten since the head last judged (a rebase, a squash, an amend), so
  * that head is no ancestor of this one. GitHub compares `base...head` from the two commits' merge
  * base: the files it lists are then the whole pull request, and whatever the base branch gained
@@ -1907,7 +1916,21 @@ export function lastJudged(reviews, headSha) {
   return judged.sort((a, b) => at(a) - at(b)).at(-1) ?? null;
 }
 
-export async function deltaSince(ctx, reviews, headSha) {
+/** The names a list of GitHub's file rows carries: each file's name and, for a rename, its old one. Pure. */
+function fileNames(rows) {
+  return (rows ?? []).flatMap((f) => [f?.filename, f?.previous_filename]).filter((x) => typeof x === 'string' && x !== '');
+}
+
+/**
+ * The rows of `moved` (a compare's files) that name a file of any of `lists` (each GitHub's file
+ * rows, as a pull request lists them), by either name of a rename on either side. Pure.
+ */
+export function ownFiles(moved, ...lists) {
+  const own = new Set(lists.flatMap(fileNames));
+  return (moved ?? []).filter((f) => fileNames([f]).some((x) => own.has(x)));
+}
+
+export async function deltaSince(ctx, reviews, headSha, own = null) {
   const last = lastJudged(reviews, headSha);
   if (!last) return null;
   try {
@@ -1922,6 +1945,23 @@ export async function deltaSince(ctx, reviews, headSha) {
     if (cmp.files.length >= COMPARE_FILES_MAX) {
       ctx.log?.(`the change since ${last.commit_id.slice(0, 7)} lists ${cmp.files.length} files, the compare endpoint's cap, so the whole change is shown`);
       return null;
+    }
+    if (own && ownFiles(cmp.files, own.files).length < cmp.files.length) {
+      let before = null;
+      try {
+        const was = await gh(ctx, `/repos/${ctx.repo}/compare/${own.baseSha}...${last.commit_id}`);
+        if (Array.isArray(was?.files) && was.files.length < COMPARE_FILES_MAX) before = was.files;
+      } catch (e) {
+        ctx.log?.(`the files of ${last.commit_id.slice(0, 7)} could not be read: ${e.message}`);
+      }
+      if (before === null) {
+        ctx.log?.(`the files this pull request changed at ${last.commit_id.slice(0, 7)} are not known whole, so the delta keeps every file`);
+        return { head: last.commit_id, files: cmp.files };
+      }
+      const kept = ownFiles(cmp.files, own.files, before);
+      ctx.log?.(`${cmp.files.length - kept.length} file(s) of the change since ${last.commit_id.slice(0, 7)} are not this pull request's (a merge of its base brought them), so the delta leaves them out`);
+      if (!kept.length) return null;
+      return { head: last.commit_id, files: kept };
     }
     return { head: last.commit_id, files: cmp.files };
   } catch (e) {
@@ -2468,7 +2508,7 @@ export async function runReview(ctx) {
   } catch (e) {
     ctx.log?.(`no trust boundary is given: ${e.message}`);
   }
-  const since = await deltaSince(ctx, reviews, headSha);
+  const since = await deltaSince(ctx, reviews, headSha, { files, baseSha: pr.base.sha });
   const { review, verdict, notes } = await reviewChange(ctx, { pr, files, commits, reviews, protectedSet, deadline, since, trust });
   if (ctx.dryRun) return { outcome: 'dry-run', verdict, body: renderBody(review, verdict, headSha, notes) };
   const now = await gh(ctx, `/repos/${repo}/pulls/${n}`);
