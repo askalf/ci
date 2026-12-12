@@ -15,6 +15,7 @@ import {
   DESCRIPTION_ONLY_NOTE, isRedlineNote, lastJudged, reviewRunsOf, verdictAsReview, mergeVerdicts, roundsAsked, isCapNotice, isWrittenCapNotice, capNoticeRounds, capNoticeQuote, lastRequest, renderCapBody, roundCapOf, DEFAULT_ROUND_CAP, ROUND_CAP_RULE, VERDICT_ARTIFACT, stripComments, DISPATCH_ACTOR, deltaSince, COMPARE_FILES_MAX,
 } from './review.mjs';
 import { deflateRawSync } from 'node:zlib';
+import { carriedApproval, changeDiffers, comparablePatch, renderCarriedBody, CARRIED_APPROVAL } from './review.mjs';
 
 /** The italicised notes of a posted body, as renderBody writes them. */
 const notesIn = (body) => [...String(body).matchAll(/\n\n_([^\n]+)_(?=\n\n)/g)].map((m) => m[1]);
@@ -449,7 +450,7 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
-function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null } = {}) {
+function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null } = {}) {
   const calls = { posted: [], model: [], keys: [], sleeps: 0 };
   let headReads = 0;
   const json = (body, status = 200, headers = {}) => ({ ok: status < 300, status, headers: new Headers(headers), json: async () => body, text: async () => JSON.stringify(body) });
@@ -486,7 +487,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     }
     if (p.endsWith('/contents/.gitattributes')) return attributes === null ? json({ message: 'Not Found' }, 404) : json({ type: 'file', encoding: 'base64', content: Buffer.from(attributes).toString('base64') });
     if (p.endsWith('/files')) return json(u.searchParams.get('page') === '1' ? (files ?? [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: PATCH }]) : []);
-    if (p.endsWith('/commits')) return json(u.searchParams.get('page') === '1' ? [{ sha: HEAD, commit: { message: 'feat: add token' } }] : []);
+    if (p.endsWith('/commits')) return json(u.searchParams.get('page') === '1' ? (commits ?? [{ sha: HEAD, commit: { message: 'feat: add token' } }]) : []);
     if (p.endsWith('/actions/workflows/redline.yml/runs') && runs) {
       const s = u.searchParams;
       (calls.lists ??= []).push(s.toString());
@@ -3520,6 +3521,88 @@ console.log('\n  model pins: the models file, the newest of a family, the list d
   const ctx = { darioUrl: 'http://d', darioKey: '', model: 'gpt-6.2-sol', fetch: async () => new Response(JSON.stringify({ content: [] }), { status: 200 }), sleep: async () => {}, now: () => Date.now() };
   await callModelWith(ctx, { system: 's', messages: [{ role: 'user', content: 'hi' }], tools: [] });
   check('a model call that answers notes the model it was read on', ctx.answeredBy === 'gpt-6.2-sol');
+}
+
+console.log('\n  carried approval');
+{
+  const A = 'a'.repeat(40);
+  const OLDER = 'b'.repeat(40);
+  const approved = { user: { login: REVIEWER_LOGIN }, state: 'APPROVED', commit_id: A, body: 'Approved.', submitted_at: '2026-11-08T02:00:00Z' };
+  const asked = (sha, at) => ({ user: { login: REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: sha, body: 'Fix it.', submitted_at: at });
+  const merge = { sha: HEAD, parents: [{ sha: A }, { sha: BASE }], commit: { message: "Merge branch 'main' into feat/x" } };
+  const plain = { sha: HEAD, parents: [{ sha: A }], commit: { message: 'fix: one more thing' } };
+  const atA = { sha: A, parents: [{ sha: OLDER }], commit: { message: 'feat: add token' } };
+  const row = (filename, patch, more = {}) => ({ filename, status: 'modified', additions: 1, deletions: 0, patch, ...more });
+  const NOW = [row('src/b.js', PATCH)];
+  const THEN = [row('src/b.js', PATCH.replace('@@ -1 +1,2 @@', '@@ -40 +40,2 @@ function x() {'))];
+  const routes = (before) => (p) => (p.includes(`/compare/${BASE}...${A}`) ? before : NOW);
+  const CAPPED = Array.from({ length: COMPARE_FILES_MAX }, (_, i) => row(`f${i}.js`, '+x'));
+
+  check('comparablePatch: a hunk header loses its line numbers and its text',
+    comparablePatch('a.js', '@@ -1 +1 @@ f()\n-a\n+b') === '@@\n-a\n+b');
+  check('comparablePatch: in Markdown only the added and removed lines are kept, in order',
+    comparablePatch('CHANGELOG.md', '@@ -1,3 +1,4 @@\n # Log\n+## 2\n line\n-old') === '+## 2\n-old');
+  check('changeDiffers: the same change moved down the file is the same', changeDiffers(THEN, NOW) === '');
+  check('changeDiffers: another context line in code is another patch',
+    changeDiffers([row('src/b.js', PATCH.replace(' const y = 2;', ' const y = 3;'))], NOW) === 'src/b.js has another patch');
+  check('changeDiffers: in Markdown other lines around the same entry are the same change',
+    changeDiffers([row('CHANGELOG.md', '@@ -1,2 +1,3 @@\n # Log\n+- a fix\n ## 1')], [row('CHANGELOG.md', '@@ -9,2 +9,3 @@\n ## 3\n+- a fix\n ## 1')]) === '');
+  check('changeDiffers: another added line in Markdown is another change',
+    changeDiffers([row('CHANGELOG.md', '+- a fix')], [row('CHANGELOG.md', '+- a fix, and more')]) === 'CHANGELOG.md has another patch');
+  check('changeDiffers: a file in one change only, a file with no patch, another status: each is another change',
+    changeDiffers(THEN, [...NOW, row('src/c.js', '+x')]) === 'src/c.js is in one change and not the other'
+      && changeDiffers([row('logo.png', undefined)], [row('logo.png', undefined)]) === 'logo.png has no patch to compare'
+      && changeDiffers([row('a.js', '+x', { status: 'added' })], [row('a.js', '+x')]) === 'a.js changed in another way');
+
+  {
+    const { ctx, calls } = world({ reviews: [approved], commits: [atA, merge], compare: routes(THEN), turns: [submit(APPROVE)] });
+    const logged = [];
+    ctx.log = (l) => logged.push(l);
+    const r = await runReview(ctx);
+    check('a head that only merges the base into the approved head: the approval carries, posted at the head, with no model call',
+      r.outcome === 'carried' && r.verdict === 'APPROVE' && calls.model.length === 0 && calls.posted.length === 1
+        && calls.posted[0].commit_id === HEAD && calls.posted[0].event === 'APPROVE' && calls.posted[0].body.startsWith(CARRIED_APPROVAL)
+        && calls.posted[0].body.includes(`<!-- redline:head=${HEAD} -->`) && r.record?.event === 'APPROVE'
+        && logged.some((l) => l.startsWith(`${HEAD.slice(0, 7)} only merges main into aaaaaaa`)));
+    const carried = { user: { login: REVIEWER_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: calls.posted[0].body, submitted_at: '2026-11-08T03:00:00Z' };
+    check('...and it stands as Redline\'s verdict at that head, and as the head a later round reads its delta from',
+      verdictAtHead([approved, carried], HEAD) === carried && !isDeterministicApproval(carried) && lastJudged([approved, carried], 'c'.repeat(40)) === carried);
+  }
+  for (const [name, over] of [
+    ['a commit after the approved head that is not a merge', { commits: [atA, plain] }],
+    ['a change that is not the one approved', { compare: routes([row('src/b.js', PATCH.replace('process.env.X', 'process.env.Y'))]) }],
+    ['the approved head not among the commits listed', { commits: [merge] }],
+    ['a commit list that does not reach the head', { commits: [atA, { ...merge, sha: 'e'.repeat(40) }] }],
+    ['the approved change at the compare cap, though the same', { files: CAPPED, compare: routes(CAPPED) }],
+    ['a head last judged that was not approved', { reviews: [asked(A, '2026-11-08T02:00:00Z')] }],
+  ]) {
+    const { ctx, calls } = world({ reviews: [approved], commits: [atA, merge], compare: routes(THEN), turns: [submit(APPROVE)], ...over });
+    const logged = [];
+    ctx.log = (l) => logged.push(l);
+    const r = await runReview(ctx);
+    check(`no carry for ${name}: the head is read`, r.outcome === 'posted' && calls.model.length === 1 && !calls.posted[0].body.startsWith(CARRIED_APPROVAL)
+      && (name.startsWith('a head last judged') ? !logged.some((l) => l.startsWith('no approval carried')) : logged.some((l) => l.startsWith('no approval carried: '))));
+  }
+  {
+    const { ctx, calls } = world({ reviews: [approved], commits: [atA, merge], compare: routes(THEN), turns: [submit(APPROVE)] });
+    ctx.reread = true;
+    const r = await runReview(ctx);
+    check('a re-read reads a merge of the base, as any other head', r.outcome === 'posted' && calls.model.length === 1);
+  }
+  {
+    const { ctx, calls } = world({ reviews: [approved], commits: [atA, merge], compare: routes(THEN), turns: [submit(APPROVE)] });
+    ctx.dryRun = true;
+    const r = await runReview(ctx);
+    check('a dry run reports the carried approval and posts nothing', r.outcome === 'dry-run' && r.verdict === 'APPROVE' && r.body.startsWith(CARRIED_APPROVAL) && calls.posted.length === 0);
+  }
+  {
+    const { ctx } = world({ reviews: [approved], commits: [atA, merge], compare: () => { throw new Error('unused'); } });
+    ctx.fetch = async () => ({ ok: false, status: 500, headers: new Headers(), json: async () => ({ message: 'down' }), text: async () => 'down' });
+    const r = await carriedApproval(ctx, { head: { sha: HEAD }, base: { sha: BASE } }, NOW, [atA, merge], [approved]);
+    check('the approved change unread: nothing carries, and why says so', r.ok === false && /^the change at aaaaaaa could not be read/.test(r.why));
+  }
+  check('renderCarriedBody names the base, the approved head and the head it stands at',
+    renderCarriedBody(A, 'main', HEAD).startsWith(`${CARRIED_APPROVAL}.** This head only merges main into \`aaaaaaa\``) && renderCarriedBody(A, 'main', HEAD).endsWith(`<!-- redline:head=${HEAD} -->`));
 }
 
 rmSync(root, { recursive: true, force: true });

@@ -30,6 +30,9 @@
 //     except in a re-read (REDLINE_REREAD=1, the ops tick's dispatch after a description-only finding
 //     was answered by an edit), which reviews the head again.
 //   - A draft is not reviewed.
+//   - A head that only merges the base into the head last approved keeps that approval, with no
+//     model call (carriedApproval): every commit since is a merge commit and the pull request's
+//     own change is the one approved. A re-read reads it.
 //   - The head is re-read before posting; a head that moved gets no review (the newer run owns it).
 //   - Every path a tool touches must resolve inside the checkout, symlinks included.
 //   - Findings must quote text that is in the diff, the PR text or a commit message, or, for a
@@ -1906,6 +1909,81 @@ export function buildBrief(pr, files, commits, diff, protectedFiles = [], since 
 export const COMPARE_FILES_MAX = 300;
 
 /**
+ * How an approval carried to a merge of the base opens. It is not a deterministic approval: a
+ * model read the change it carries, so it stands as Redline's verdict at its head, and later
+ * rounds read their delta from it.
+ */
+export const CARRIED_APPROVAL = '**Approval carried';
+
+/**
+ * A patch as compared for a carried approval. Hunk headers lose their line numbers and the text
+ * after them, since a merge of the base moves a change without changing it. In a Markdown file
+ * only the added and removed lines are kept, in order: a merge of the base changes the lines
+ * around a changelog entry, and where a line of prose sits is not compared. Pure.
+ */
+export function comparablePatch(filename, patch) {
+  const lines = String(patch).split('\n');
+  if (/\.md$/i.test(filename)) return lines.filter((l) => l.startsWith('+') || l.startsWith('-')).join('\n');
+  return lines.map((l) => (l.startsWith('@@') ? '@@' : l)).join('\n');
+}
+
+/**
+ * Why two lists of GitHub's file rows are not the same change, or '' when they are: the same
+ * files, each with the same status, old name and patch (comparablePatch). A file with no patch
+ * (binary, or too large for GitHub to show) is never the same. Pure.
+ */
+export function changeDiffers(before, after) {
+  const a = new Map(before.map((f) => [f.filename, f]));
+  const b = new Map(after.map((f) => [f.filename, f]));
+  for (const name of new Set([...a.keys(), ...b.keys()])) {
+    const x = a.get(name);
+    const y = b.get(name);
+    if (!x || !y) return `${name} is in one change and not the other`;
+    if (x.status !== y.status || (x.previous_filename ?? '') !== (y.previous_filename ?? '')) return `${name} changed in another way`;
+    if (typeof x.patch !== 'string' || typeof y.patch !== 'string') return `${name} has no patch to compare`;
+    if (comparablePatch(name, x.patch) !== comparablePatch(name, y.patch)) return `${name} has another patch`;
+  }
+  return '';
+}
+
+/**
+ * Whether the approval of the head Redline last judged carries to this head, as { ok, from, why }.
+ * It does when that verdict is an approval, the pull request's commits (listed through this head,
+ * so not cut short) hold that head, every commit after it is a merge commit, and the pull
+ * request's own change is the same at both heads (changeDiffers): its files now, against the
+ * files a compare of the base and that head lists. A list at the compare cap may be cut, and
+ * carries nothing.
+ */
+export async function carriedApproval(ctx, pr, files, commits, reviews) {
+  const last = lastJudged(reviews, pr.head.sha);
+  if (!last || last.state !== 'APPROVED') return { ok: false, why: 'the head last judged was not approved' };
+  const from = last.commit_id;
+  const at = commits.findIndex((c) => c?.sha === from);
+  if (at < 0 || commits.at(-1)?.sha !== pr.head.sha) return { ok: false, why: `the commits listed do not run from ${from.slice(0, 7)} to this head` };
+  const other = commits.slice(at + 1).find((c) => (c?.parents?.length ?? 0) < 2);
+  if (other) return { ok: false, why: `${String(other?.sha).slice(0, 7)} is not a merge commit` };
+  let before;
+  try {
+    before = (await gh(ctx, `/repos/${ctx.repo}/compare/${pr.base.sha}...${from}`))?.files;
+  } catch (e) {
+    return { ok: false, why: `the change at ${from.slice(0, 7)} could not be read: ${e.message}` };
+  }
+  if (!Array.isArray(before) || before.length >= COMPARE_FILES_MAX) return { ok: false, why: `the change at ${from.slice(0, 7)} is not known whole` };
+  const differs = changeDiffers(before, files);
+  if (differs) return { ok: false, why: `the change is not the one approved at ${from.slice(0, 7)}: ${differs}` };
+  return { ok: true, from, why: '' };
+}
+
+/** The approval carriedApproval earns. Pure. */
+export function renderCarriedBody(from, baseRef, headSha) {
+  const at = from.slice(0, 7);
+  return [
+    `${CARRIED_APPROVAL}.** This head only merges ${baseRef} into \`${at}\`, which Redline approved. Every commit since is a merge commit, and the pull request's own change is the one approved at \`${at}\`: the same files, each with the same patch apart from its line numbers (in Markdown, the same added and removed lines). No model read this head; a re-read reads it.`,
+    `<!-- redline:head=${headSha} -->`,
+  ].join('\n\n');
+}
+
+/**
  * The review a later round reads the delta from: Redline's newest approve or request that a model
  * read (a cap notice is none), at a full sha other than this head, or null. Newest by
  * submitted_at; reviews with no time, or one time, keep the order given. Pure.
@@ -2415,7 +2493,7 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
 /**
  * Review one PR head. ctx: { repo, pr, headSha, checkout, readToken, reviewToken, darioUrl, darioKey,
  * model, fallbackModel, pinModel?, deepModel?, pinApproval?, system, context?, fetch, sleep, now, log }. With no reviewToken the review is built but not posted.
- * Returns { outcome: 'posted'|'unposted'|'existing'|'skipped'|'capped'|'pin-approved'|'dry-run', verdict?, url?, reason?, record? };
+ * Returns { outcome: 'posted'|'unposted'|'existing'|'skipped'|'capped'|'pin-approved'|'carried'|'dry-run', verdict?, url?, reason?, record? };
  * record (verdict.json) is set when a review was built for this head, posted or not.
  */
 export async function runReview(ctx) {
@@ -2447,6 +2525,21 @@ export async function runReview(ctx) {
       ? verdictRecord({ repo, pr: n, headSha, event: verdict, body: standing.body, comments: [], posted: !standing.from_run, standingSince: standing.submitted_at })
       : undefined;
     return { outcome: 'existing', verdict, url: standing.html_url, record };
+  }
+  // A head that only merges the base into the head Redline approved keeps that approval, with no
+  // model call and no round. A re-read is a person asking for a read, so it gets one.
+  if (!ctx.reread) {
+    const carry = await carriedApproval(ctx, pr, files, commits, reviews);
+    if (carry.ok) {
+      const body = renderCarriedBody(carry.from, pr.base.ref, headSha);
+      ctx.log?.(`${headSha.slice(0, 7)} only merges ${pr.base.ref} into ${carry.from.slice(0, 7)}, which was approved; the approval carries without a model call`);
+      if (ctx.dryRun) return { outcome: 'dry-run', verdict: 'APPROVE', body };
+      const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, event: 'APPROVE', body, comments: [], posted: wasPosted });
+      if (!ctx.reviewToken) return { outcome: 'carried', verdict: 'APPROVE', record: record(false) };
+      const p = await gh(ctx, `/repos/${repo}/pulls/${n}/reviews`, { token: ctx.reviewToken, method: 'POST', body: { commit_id: headSha, event: 'APPROVE', body } });
+      return { outcome: 'carried', verdict: 'APPROVE', url: p.html_url, record: record(true) };
+    }
+    if (lastJudged(reviews, headSha)?.state === 'APPROVED') ctx.log?.(`no approval carried: ${carry.why}`);
   }
   // The round cap: a PR that has had its rounds is not read again until a person says so (reread).
   // A dry run reports the cap verdict and posts and records nothing, as it does for a review.
@@ -2782,6 +2875,7 @@ async function main() {
     : result.outcome === 'capped' ? `${who} stopped at ${stoppedAt(result)} (${result.rounds} rounds, cap ${result.cap}), ${result.url ? 'posted' : 'not posted from this run'}: ${result.verdict} ${result.url ?? ''}`
     : result.outcome === 'dry-run' ? `${who} dry run (nothing posted): ${result.verdict}`
       : result.outcome === 'pin-approved' ? `${who} approved a pin-only change without a model call, ${result.url ? `posted: ${result.url}` : 'not posted from this run'}`
+      : result.outcome === 'carried' ? `${who} carried an approval to a merge of the base without a model call, ${result.url ? `posted: ${result.url}` : 'not posted from this run'}`
         : result.outcome === 'unposted' ? `${who} verdict, not posted from this run: ${result.verdict}`
           : `${who} ${result.outcome === 'existing' ? 'already reviewed' : 'posted'}: ${result.verdict} ${result.url ?? ''}`;
   console.log(line);

@@ -75,7 +75,12 @@ compare of the head Redline last judged and this one, and the whole change again
 the corpus. A first review, or a delta that cannot be read, shows the whole change. The delta
 holds only files the pull request changes, at this head or at the head last judged: a merge of the
 base branch puts the base's own files in the compare, and those were reviewed where they landed.
-When nothing of the pull request's moved, the whole change is shown. The brief asks
+When nothing of the pull request's moved, the whole change is shown. A head that only merges the
+base into the head Redline last approved is not read at all: when every commit since is a merge
+commit and the pull request's own change is the one approved (the same files, each with the same
+patch apart from its line numbers, and in Markdown the same added and removed lines), the approval
+carries to the head with no model call and no round. A re-read reads it.
+The brief asks
 for every blocking finding the diff grounds in the one review. Its section on the earlier reviews
 opens with the count of the rounds so far, the count the round cap uses: it shows only the newest
 three of the earlier requests, and a review given those and no count took them for all there
