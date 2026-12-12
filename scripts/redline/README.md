@@ -75,7 +75,18 @@ compare of the head Redline last judged and this one, and the whole change again
 the corpus. A first review, or a delta that cannot be read, shows the whole change. The delta
 holds only files the pull request changes, at this head or at the head last judged: a merge of the
 base branch puts the base's own files in the compare, and those were reviewed where they landed.
-When nothing of the pull request's moved, the whole change is shown. The brief asks
+When the files the pull request changed at the head last judged cannot be read whole (that compare
+fails or lists 300 files), the delta keeps every file. When nothing of the pull request's moved,
+the whole change is shown. A head that only merges the
+base into the head Redline last approved is not read at all: when it is one merge commit onto the
+approved head, with the message git writes for a merge, of a commit on the base branch, and its
+tree is the clean merge of the two (git merge-tree in the checkout), the approval carries to the
+head with no model call and no round. A fork's merge is read, and so is a head the checkout cannot
+fetch the commits for (a private repository's checkout keeps no credentials), and so is any head of
+a pull request whose base branch was ever changed or rewritten: a stacked pull request moved onto
+main brings its parent's commits, which the approval did not read. A re-read reads it, and a
+carried approval does not answer one.
+The brief asks
 for every blocking finding the diff grounds in the one review. Its section on the earlier reviews
 opens with the count of the rounds so far, the count the round cap uses: it shows only the newest
 three of the earlier requests, and a review given those and no count took them for all there

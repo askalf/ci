@@ -68,7 +68,7 @@
 
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { gh, verdictProblem, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT, isWrittenCapNotice } from './review.mjs';
+import { gh, verdictProblem, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT, isWrittenCapNotice, isCarriedApproval } from './review.mjs';
 export { DISPATCH_ACTOR, VERDICT_ARTIFACT };
 import { CI_REPO } from './pin.mjs';
 import { zipEntry, MAX_ARTIFACT_BYTES } from './zip.mjs';
@@ -153,12 +153,14 @@ export function ruleNotYetReviewed({ prHead, reviewsAtHead, reviewsSinceRun = 0,
 /**
  * Of the reviewer's reviews at the head, the ones that answer a re-read: each one submitted at or
  * after the run was created (a time that cannot be read counts it), except a round-cap notice as
- * review.mjs writes it (isWrittenCapNotice). A notice reads nothing: it is what a re-read is
- * dispatched past, and the PR's own run at the same head can post one after the dispatch. Pure.
+ * review.mjs writes it (isWrittenCapNotice) and an approval carried to a merge of the base
+ * (isCarriedApproval). Neither reads the head: a notice is what a re-read is dispatched past, a
+ * carry is no model's read, and the PR's own run at the same head can post either after the
+ * dispatch. Pure.
  */
 export function readsSinceRun(reviews, createdAt) {
   const created = Date.parse(String(createdAt ?? ''));
-  return reviews.filter((r) => !isWrittenCapNotice(r) && !(Date.parse(String(r?.submitted_at ?? '')) < created)).length;
+  return reviews.filter((r) => !isWrittenCapNotice(r) && !isCarriedApproval(r) && !(Date.parse(String(r?.submitted_at ?? '')) < created)).length;
 }
 
 /** Rule 1, pull_request. */

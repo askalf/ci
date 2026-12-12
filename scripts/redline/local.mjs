@@ -744,7 +744,7 @@ function changeFromArgs(args) {
   if (earlier.kept) console.error(`redline local: ${earlier.kept} read(s) kept in ${args.reads} are passed as earlier verdicts, oldest first`);
   // Said too when the directory holds none, so that a mistyped --reads does not look like a first read.
   else if (args.reads !== undefined) console.error(`redline local: no read is kept in ${args.reads}, so none is passed`);
-  console.error(change.since ? `redline local: ${change.since.files.length} file(s) moved since ${change.since.head.slice(0, 7)} was reviewed; they are read first` : 'redline local: no delta (no earlier verdict at another head whose commit is in this repository), so the whole change is read');
+  console.error(change.since ? `redline local: ${change.since.files.length} file(s) moved since ${change.since.head.slice(0, 7)} was reviewed; they are read first` : 'redline local: no delta (no earlier verdict at another head whose commit is in this repository, or none of the pull request\'s own files moved since it), so the whole change is read');
   return change;
 }
 
