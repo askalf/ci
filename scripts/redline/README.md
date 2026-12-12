@@ -70,7 +70,10 @@ the seat, the step sees it ready, and dario asks for the run's key. No model is 
 removes the container and its volume.
 
 Rounds. A round after an earlier verdict reads the delta first: the brief's diff is GitHub's
-compare of the head Redline last judged and this one, and the whole change against the base is one
+compare of the head Redline last judged and this one, cut to the files the pull request itself
+changes (a merge of the base branch puts every file the base gained in that compare; the brief says
+how many it left out, and a delta with none of the pull request's files left is no delta), and the
+whole change against the base is one
 `redline_diff` call away (every file, or one path); a finding may quote either, since both are in
 the corpus. A first review, or a delta that cannot be read, shows the whole change. The brief asks
 for every blocking finding the diff grounds in the one review. Its section on the earlier reviews

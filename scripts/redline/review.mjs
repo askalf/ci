@@ -46,7 +46,9 @@
 //     before. So does a branch rewritten since that head (a rebase, a squash, an amend): GitHub
 //     compares from the two heads' merge base, so that compare is the whole pull request, not
 //     what moved. The earlier findings are checked against what moved, not found again in what
-//     did not.
+//     did not. The delta keeps only the files the pull request itself changes: after the base
+//     branch is merged in, the compare also lists every file the base gained, and those are not
+//     the pull request's work.
 //   - Redline's earlier verdicts on the PR reach the model whether or not they were posted: they
 //     are read from the PR's earlier dispatched runs' redline-verdict artifacts as well as from
 //     the posted reviews. On a private repository nothing is ever posted (the post runs on public
@@ -1876,7 +1878,7 @@ export function buildBrief(pr, files, commits, diff, protectedFiles = [], since 
       : []),
     '',
     since
-      ? `Diff since the last review, at ${String(since.head).slice(0, 7)} (the whole change against ${pr.base.ref} is one redline_diff call away; a finding may quote either; check each earlier finding against what moved here):`
+      ? `Diff since the last review, at ${String(since.head).slice(0, 7)} (the whole change against ${pr.base.ref} is one redline_diff call away; a finding may quote either; check each earlier finding against what moved here)${since.leftOut ? `; ${since.leftOut} file${since.leftOut === 1 ? '' : 's'} the base branch changed in that span ${since.leftOut === 1 ? 'is' : 'are'} left out, as this pull request does not change ${since.leftOut === 1 ? 'it' : 'them'}` : ''}:`
       : 'Diff:',
     diff,
   ].join('\n');
@@ -1884,8 +1886,14 @@ export function buildBrief(pr, files, commits, diff, protectedFiles = [], since 
 
 /**
  * What to read first in a round after an earlier verdict: the compare of the head Redline last
- * judged (lastJudged) and this head, as { head, files }, or null for a first review, a compare
- * that cannot be read, one that shows nothing new, or one whose status is `diverged`. A read
+ * judged (lastJudged) and this head, as { head, files, leftOut }, or null for a first review, a
+ * compare that cannot be read, one that shows nothing new, or one whose status is `diverged`.
+ *
+ * Given the pull request's own files (`own`, its changed-file list), the delta keeps a compared file
+ * only when the pull request changes it, by its name or its name before a rename, and counts the
+ * rest in `leftOut`: a merge of the base branch puts every file the base gained in the compare.
+ * A file both changed is kept whole, base lines included. A delta that keeps no file is null, and
+ * the whole change is shown. A read
  * that fails is logged; the review then shows the whole change, as a first review does.
  *
  * `diverged` is a branch rewritten since the head last judged (a rebase, a squash, an amend), so
@@ -1907,7 +1915,7 @@ export function lastJudged(reviews, headSha) {
   return judged.sort((a, b) => at(a) - at(b)).at(-1) ?? null;
 }
 
-export async function deltaSince(ctx, reviews, headSha) {
+export async function deltaSince(ctx, reviews, headSha, own = null) {
   const last = lastJudged(reviews, headSha);
   if (!last) return null;
   try {
@@ -1923,7 +1931,14 @@ export async function deltaSince(ctx, reviews, headSha) {
       ctx.log?.(`the change since ${last.commit_id.slice(0, 7)} lists ${cmp.files.length} files, the compare endpoint's cap, so the whole change is shown`);
       return null;
     }
-    return { head: last.commit_id, files: cmp.files };
+    if (!Array.isArray(own)) return { head: last.commit_id, files: cmp.files, leftOut: 0 };
+    const mine = new Set(own.flatMap((f) => [f?.filename, f?.previous_filename]).filter((n) => typeof n === 'string' && n));
+    const kept = cmp.files.filter((f) => mine.has(f?.filename) || mine.has(f?.previous_filename));
+    if (kept.length === 0) {
+      ctx.log?.(`none of the ${cmp.files.length} files changed since ${last.commit_id.slice(0, 7)} is one this pull request changes, so the whole change is shown`);
+      return null;
+    }
+    return { head: last.commit_id, files: kept, leftOut: cmp.files.length - kept.length };
   } catch (e) {
     ctx.log?.(`the change since ${last.commit_id.slice(0, 7)} could not be read, so the whole change is shown: ${e.message}`);
     return null;
@@ -2468,7 +2483,7 @@ export async function runReview(ctx) {
   } catch (e) {
     ctx.log?.(`no trust boundary is given: ${e.message}`);
   }
-  const since = await deltaSince(ctx, reviews, headSha);
+  const since = await deltaSince(ctx, reviews, headSha, files);
   const { review, verdict, notes } = await reviewChange(ctx, { pr, files, commits, reviews, protectedSet, deadline, since, trust });
   if (ctx.dryRun) return { outcome: 'dry-run', verdict, body: renderBody(review, verdict, headSha, notes) };
   const now = await gh(ctx, `/repos/${repo}/pulls/${n}`);

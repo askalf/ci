@@ -13,6 +13,13 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- A Redline round after the base branch was merged into a pull request reads only the pull
+  request's own files as what moved. GitHub's compare of the last judged head and the new one
+  also lists every file the base gained, and the brief showed all of them as the change to check.
+  The delta now keeps a file only
+  when the pull request changes it (by either name of a rename), and the brief says how many it
+  left out. When none of the pull request's files moved, the whole change is shown, as before.
+
 - A caller can take Redline pin bumps less often. `CALLER_INTERVALS` in the pin bump
   (`owner/name=days`, or the repository variable `REDLINE_CALLER_INTERVALS` in a fork) holds a
   caller for that many days after its last bump PR merged: the hourly run and a `wait-for-quiet`

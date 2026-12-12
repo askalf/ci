@@ -2556,6 +2556,26 @@ console.log('\n  the delta since the last verdict');
       && lastJudged([ask('x'), newest, capAtC], HEAD)?.commit_id === 'b'.repeat(40)
       && lastJudged([ask('x', { commit_id: HEAD })], HEAD) === null && lastJudged([ask('x', { commit_id: 'abc1234' })], HEAD) === null && lastJudged([], HEAD) === null && lastJudged(null, HEAD) === null
       && lastJudged([ask('first', { submitted_at: undefined }), ask('second', { commit_id: 'd'.repeat(40), submitted_at: undefined })], HEAD)?.commit_id === 'd'.repeat(40));
+    // After the base is merged in, the compare also lists the files the base gained.
+    const merged = { status: 'ahead', files: [{ filename: 'mine.js', patch: '+fix' }, { filename: 'base-only.js', patch: '+base' }, { filename: 'new-name.js', previous_filename: 'old-name.js', patch: '' }, { filename: 'CHANGELOG.md', patch: '+both' }] };
+    const own = [{ filename: 'mine.js' }, { filename: 'old-name.js' }, { filename: 'CHANGELOG.md' }];
+    const kept = await deltaSince(cmpCtx(merged), [ask('x')], HEAD, own);
+    check("given the pull request's own files, the delta keeps only those (a rename by either name, a file both changed whole) and counts the base's in leftOut",
+      kept?.head === 'a'.repeat(40) && kept.files.map((f) => f.filename).join() === 'mine.js,new-name.js,CHANGELOG.md' && kept.leftOut === 1);
+    const renamedHere = await deltaSince(cmpCtx({ status: 'ahead', files: [{ filename: 'b.js', previous_filename: 'a.js', patch: '' }, { filename: 'x.js', patch: '+x' }] }), [ask('x')], HEAD, [{ filename: 'b.js', previous_filename: 'a.js' }]);
+    check("a file the pull request renamed is kept by its new name too", renamedHere?.files.map((f) => f.filename).join() === 'b.js' && renamedHere.leftOut === 1);
+    const baseOnly = await deltaSince(cmpCtx({ status: 'ahead', files: [{ filename: 'base-only.js', patch: '+base' }] }), [ask('x')], HEAD, own);
+    check('a delta of base files alone is no delta: the whole change is shown, and a log line says why',
+      baseOnly === null && logged.some((l) => /none of the 1 files changed since aaaaaaa is one this pull request changes, so the whole change is shown/.test(l)));
+    const unfiltered = await deltaSince(cmpCtx(merged), [ask('x')], HEAD);
+    check('with no file list given, the delta is the compare as it is', unfiltered?.files.length === 4 && unfiltered.leftOut === 0);
+    const leftBrief = buildBrief({ number: 1, title: 't', user: { login: 'u' }, head: { ref: 'h', sha: HEAD }, base: { ref: 'main' }, body: '' }, [], [], 'diff', [], { head: 'a'.repeat(40), files: [], leftOut: 2 });
+    const oneBrief = buildBrief({ number: 1, title: 't', user: { login: 'u' }, head: { ref: 'h', sha: HEAD }, base: { ref: 'main' }, body: '' }, [], [], 'diff', [], { head: 'a'.repeat(40), files: [], leftOut: 1 });
+    const noneBrief = buildBrief({ number: 1, title: 't', user: { login: 'u' }, head: { ref: 'h', sha: HEAD }, base: { ref: 'main' }, body: '' }, [], [], 'diff', [], { head: 'a'.repeat(40), files: [], leftOut: 0 });
+    check('the brief says how many base files the delta left out, and nothing when none',
+      /; 2 files the base branch changed in that span are left out, as this pull request does not change them:/.test(leftBrief)
+      && /; 1 file the base branch changed in that span is left out, as this pull request does not change it:/.test(oneBrief)
+      && !/left out/.test(noneBrief));
     const capped = await deltaSince(cmpCtx({ status: 'ahead', files: Array.from({ length: COMPARE_FILES_MAX }, (_, i) => ({ filename: `f${i}.js`, patch: '+x' })) }), [ask('x')], HEAD);
     check("a compare at the endpoint's file cap may be cut: no delta, and a log line says so", capped === null && logged.some((l) => /compare endpoint's cap, so the whole change is shown/.test(l)) && COMPARE_FILES_MAX === 300);
     const { ctx: emptyWorld, calls: emptyCalls } = world({ reviews: [ask('x')], compare: [], turns: [submit(APPROVE)] });
