@@ -13,6 +13,9 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- askalf/plumbline leaves the pin bump's callers. The repository is archived and moved to
+  sprayberry-archive (2026-12-12), so a bump pull request there could not be opened.
+
 - An approval carries to a head that only merges the base. Each merge of the base into an approved
   pull request was a full read before. When the head is one merge commit onto the approved head,
   with the message git writes for a merge, of a commit on the base branch, and its tree is the
