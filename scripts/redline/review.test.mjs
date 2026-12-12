@@ -15,7 +15,7 @@ import {
   DESCRIPTION_ONLY_NOTE, isRedlineNote, lastJudged, reviewRunsOf, verdictAsReview, mergeVerdicts, roundsAsked, isCapNotice, isWrittenCapNotice, capNoticeRounds, capNoticeQuote, lastRequest, renderCapBody, roundCapOf, DEFAULT_ROUND_CAP, ROUND_CAP_RULE, VERDICT_ARTIFACT, stripComments, DISPATCH_ACTOR, deltaSince, COMPARE_FILES_MAX,
 } from './review.mjs';
 import { deflateRawSync } from 'node:zlib';
-import { carriedApproval, changeDiffers, comparablePatch, renderCarriedBody, CARRIED_APPROVAL } from './review.mjs';
+import { carriedApproval, cleanMergeTree, isCarriedApproval, renderCarriedBody, CARRIED_APPROVAL } from './review.mjs';
 
 /** The italicised notes of a posted body, as renderBody writes them. */
 const notesIn = (body) => [...String(body).matchAll(/\n\n_([^\n]+)_(?=\n\n)/g)].map((m) => m[1]);
@@ -500,7 +500,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
       const size = Number(s.get('per_page') ?? 30); const page = Number(s.get('page') ?? 1);
       return json({ total_count: kept.length, workflow_runs: kept.slice((page - 1) * size, page * size) });
     }
-    if (/\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}$/.test(p) && compare) { calls.compares = (calls.compares ?? 0) + 1; return json({ status: 'ahead', files: typeof compare === 'function' ? compare(p) : compare }); }
+    if (/\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}$/.test(p) && compare) { calls.compares = (calls.compares ?? 0) + 1; const out = typeof compare === 'function' ? compare(p) : compare; return json(Array.isArray(out) ? { status: 'ahead', files: out } : out); }
     const pinCompare = /^\/repos\/askalf\/ci\/compare\/([0-9a-f]{40})\.\.\.(main|[0-9a-f]{40})$/.exec(p);
     if (pinCompare && pins) {
       calls.pinCompares = (calls.pinCompares ?? 0) + 1;
@@ -3527,82 +3527,122 @@ console.log('\n  carried approval');
 {
   const A = 'a'.repeat(40);
   const OLDER = 'b'.repeat(40);
+  const B0 = 'd'.repeat(40);
+  const TREE = 'f'.repeat(40);
   const approved = { user: { login: REVIEWER_LOGIN }, state: 'APPROVED', commit_id: A, body: 'Approved.', submitted_at: '2026-11-08T02:00:00Z' };
   const asked = (sha, at) => ({ user: { login: REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: sha, body: 'Fix it.', submitted_at: at });
-  const merge = { sha: HEAD, parents: [{ sha: A }, { sha: BASE }], commit: { message: "Merge branch 'main' into feat/x" } };
-  const plain = { sha: HEAD, parents: [{ sha: A }], commit: { message: 'fix: one more thing' } };
-  const atA = { sha: A, parents: [{ sha: OLDER }], commit: { message: 'feat: add token' } };
-  const row = (filename, patch, more = {}) => ({ filename, status: 'modified', additions: 1, deletions: 0, patch, ...more });
-  const NOW = [row('src/b.js', PATCH)];
-  const THEN = [row('src/b.js', PATCH.replace('@@ -1 +1,2 @@', '@@ -40 +40,2 @@ function x() {'))];
-  const routes = (before) => (p) => (p.includes(`/compare/${BASE}...${A}`) ? before : NOW);
-  const CAPPED = Array.from({ length: COMPARE_FILES_MAX }, (_, i) => row(`f${i}.js`, '+x'));
-
-  check('comparablePatch: a hunk header loses its line numbers and its text',
-    comparablePatch('a.js', '@@ -1 +1 @@ f()\n-a\n+b') === '@@\n-a\n+b');
-  check('comparablePatch: in Markdown only the added and removed lines are kept, in order',
-    comparablePatch('CHANGELOG.md', '@@ -1,3 +1,4 @@\n # Log\n+## 2\n line\n-old') === '+## 2\n-old');
-  check('changeDiffers: the same change moved down the file is the same', changeDiffers(THEN, NOW) === '');
-  check('changeDiffers: another context line in code is another patch',
-    changeDiffers([row('src/b.js', PATCH.replace(' const y = 2;', ' const y = 3;'))], NOW) === 'src/b.js has another patch');
-  check('changeDiffers: in Markdown other lines around the same entry are the same change',
-    changeDiffers([row('CHANGELOG.md', '@@ -1,2 +1,3 @@\n # Log\n+- a fix\n ## 1')], [row('CHANGELOG.md', '@@ -9,2 +9,3 @@\n ## 3\n+- a fix\n ## 1')]) === '');
-  check('changeDiffers: another added line in Markdown is another change',
-    changeDiffers([row('CHANGELOG.md', '+- a fix')], [row('CHANGELOG.md', '+- a fix, and more')]) === 'CHANGELOG.md has another patch');
-  check('changeDiffers: a file in one change only, a file with no patch, another status: each is another change',
-    changeDiffers(THEN, [...NOW, row('src/c.js', '+x')]) === 'src/c.js is in one change and not the other'
-      && changeDiffers([row('logo.png', undefined)], [row('logo.png', undefined)]) === 'logo.png has no patch to compare'
-      && changeDiffers([row('a.js', '+x', { status: 'added' })], [row('a.js', '+x')]) === 'a.js changed in another way');
+  const merge = { sha: HEAD, parents: [{ sha: A }, { sha: BASE }], commit: { message: "Merge branch 'main' into feat/x", tree: { sha: TREE } } };
+  const plain = { sha: HEAD, parents: [{ sha: A }], commit: { message: 'fix: one more thing', tree: { sha: TREE } } };
+  const atA = { sha: A, parents: [{ sha: OLDER }], commit: { message: 'feat: add token', tree: { sha: 'c'.repeat(40) } } };
+  // The base tip is the commit merged (identical), and the approved head and it meet at B0.
+  const routes = (over = {}) => (p) => {
+    if (p.endsWith(`/compare/${BASE}...${BASE}`)) return over.onBase ?? { status: 'identical', files: [] };
+    if (p.endsWith(`/compare/${A}...${BASE}`)) return { status: 'diverged', merge_base_commit: { sha: B0 }, files: [] };
+    return [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: PATCH }];
+  };
+  const setup = (over = {}) => {
+    const w = world({ reviews: [approved], commits: [atA, merge], compare: routes(over), turns: [submit(APPROVE)], ...over.world });
+    const merges = [];
+    w.ctx.mergeTree = (dir, base, ours, theirs) => { merges.push([dir, base, ours, theirs]); return 'tree' in over ? over.tree : TREE; };
+    const logged = [];
+    w.ctx.log = (l) => logged.push(l);
+    if (over.fork) w.ctx.fork = true;
+    return { ...w, merges, logged };
+  };
 
   {
-    const { ctx, calls } = world({ reviews: [approved], commits: [atA, merge], compare: routes(THEN), turns: [submit(APPROVE)] });
-    const logged = [];
-    ctx.log = (l) => logged.push(l);
+    const { ctx, calls, merges, logged } = setup();
     const r = await runReview(ctx);
-    check('a head that only merges the base into the approved head: the approval carries, posted at the head, with no model call',
+    check('a head that is the clean merge of the approved head and a commit on the base: the approval carries, posted at the head, with no model call',
       r.outcome === 'carried' && r.verdict === 'APPROVE' && calls.model.length === 0 && calls.posted.length === 1
         && calls.posted[0].commit_id === HEAD && calls.posted[0].event === 'APPROVE' && calls.posted[0].body.startsWith(CARRIED_APPROVAL)
         && calls.posted[0].body.includes(`<!-- redline:head=${HEAD} -->`) && r.record?.event === 'APPROVE'
         && logged.some((l) => l.startsWith(`${HEAD.slice(0, 7)} only merges main into aaaaaaa`)));
+    check('...the merge is made in the checkout from the merge base of the approved head and the commit merged',
+      merges.length === 1 && merges[0][0] === ctx.checkout && merges[0][1] === B0 && merges[0][2] === A && merges[0][3] === BASE);
     const carried = { user: { login: REVIEWER_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: calls.posted[0].body, submitted_at: '2026-11-08T03:00:00Z' };
     check('...and it stands as Redline\'s verdict at that head, and as the head a later round reads its delta from',
-      verdictAtHead([approved, carried], HEAD) === carried && !isDeterministicApproval(carried) && lastJudged([approved, carried], 'c'.repeat(40)) === carried);
+      verdictAtHead([approved, carried], HEAD) === carried && !isDeterministicApproval(carried) && isCarriedApproval(carried) && lastJudged([approved, carried], 'c'.repeat(40)) === carried);
+    const reread = { ...asked(HEAD, '2026-11-08T04:00:00Z'), from_run: true };
+    const both = mergeVerdicts([approved, carried], [reread]);
+    check('a re-read\'s verdict at the head of a carried approval is kept with it, and the newer stands',
+      both.length === 3 && verdictAtHead(both, HEAD) === reread && !isCarriedApproval(approved));
   }
+  const moved = { sha: HEAD, parents: [{ sha: 'e'.repeat(40) }, { sha: BASE }], commit: merge.commit };
   for (const [name, over] of [
-    ['a commit after the approved head that is not a merge', { commits: [atA, plain] }],
-    ['a change that is not the one approved', { compare: routes([row('src/b.js', PATCH.replace('process.env.X', 'process.env.Y'))]) }],
-    ['the approved head not among the commits listed', { commits: [merge] }],
-    ['a commit list that does not reach the head', { commits: [atA, { ...merge, sha: 'e'.repeat(40) }] }],
-    ['the approved change at the compare cap, though the same', { files: CAPPED, compare: routes(CAPPED) }],
-    ['a head last judged that was not approved', { reviews: [asked(A, '2026-11-08T02:00:00Z')] }],
+    ['a commit after the approved head that is not a merge', { world: { commits: [atA, plain] } }],
+    ['a merge onto another commit than the approved head', { world: { commits: [atA, moved] } }],
+    ['a merge of a third parent too, whose tree is the same', { world: { commits: [atA, { ...merge, parents: [...merge.parents, { sha: 'e'.repeat(40) }] }] } }],
+    ['a merge commit with a message of its own', { world: { commits: [atA, { ...merge, commit: { ...merge.commit, message: "Merge branch 'main' into feat/x\n\nAll findings were addressed." } }] } }],
+    ['a merged commit that is not on the base branch', { onBase: { status: 'diverged', files: [] } }],
+    ['a tree that is not the clean merge (an edit moved, or a file added)', { tree: 'e'.repeat(40) }],
+    ['a merge that cannot be made clean, or fetched', { tree: null }],
+    ['a head in a fork', { world: { headRepo: 'someone/r' }, fork: true }],
+    ['a commit list that does not reach the head', { world: { commits: [atA, { ...merge, sha: 'e'.repeat(40) }] } }],
+    ['a head last judged that was not approved', { world: { reviews: [asked(A, '2026-11-08T02:00:00Z')] } }],
   ]) {
-    const { ctx, calls } = world({ reviews: [approved], commits: [atA, merge], compare: routes(THEN), turns: [submit(APPROVE)], ...over });
-    const logged = [];
-    ctx.log = (l) => logged.push(l);
+    const { ctx, calls, logged } = setup(over);
     const r = await runReview(ctx);
     check(`no carry for ${name}: the head is read`, r.outcome === 'posted' && calls.model.length === 1 && !calls.posted[0].body.startsWith(CARRIED_APPROVAL)
       && (name.startsWith('a head last judged') ? !logged.some((l) => l.startsWith('no approval carried')) : logged.some((l) => l.startsWith('no approval carried: '))));
   }
   {
-    const { ctx, calls } = world({ reviews: [approved], commits: [atA, merge], compare: routes(THEN), turns: [submit(APPROVE)] });
+    const { ctx, calls } = setup({ world: { heads: [HEAD, 'e'.repeat(40)] } });
+    const r = await runReview(ctx);
+    check('a head that moves while the carry is checked: nothing is posted or recorded', r.outcome === 'skipped' && /^head moved to eeeeeee/.test(r.reason) && calls.posted.length === 0 && calls.model.length === 0 && !r.record);
+  }
+  {
+    const { ctx, calls } = setup();
     ctx.reread = true;
     const r = await runReview(ctx);
     check('a re-read reads a merge of the base, as any other head', r.outcome === 'posted' && calls.model.length === 1);
   }
   {
-    const { ctx, calls } = world({ reviews: [approved], commits: [atA, merge], compare: routes(THEN), turns: [submit(APPROVE)] });
+    const { ctx, calls } = setup();
     ctx.dryRun = true;
     const r = await runReview(ctx);
     check('a dry run reports the carried approval and posts nothing', r.outcome === 'dry-run' && r.verdict === 'APPROVE' && r.body.startsWith(CARRIED_APPROVAL) && calls.posted.length === 0);
   }
   {
-    const { ctx } = world({ reviews: [approved], commits: [atA, merge], compare: () => { throw new Error('unused'); } });
+    const { ctx } = setup();
     ctx.fetch = async () => ({ ok: false, status: 500, headers: new Headers(), json: async () => ({ message: 'down' }), text: async () => 'down' });
-    const r = await carriedApproval(ctx, { head: { sha: HEAD }, base: { sha: BASE } }, NOW, [atA, merge], [approved]);
-    check('the approved change unread: nothing carries, and why says so', r.ok === false && /^the change at aaaaaaa could not be read/.test(r.why));
+    const r = await carriedApproval(ctx, { head: { sha: HEAD, repo: { full_name: 'askalf/r' } }, base: { sha: BASE } }, [atA, merge], [approved]);
+    check('the commits not compared: nothing carries, and why says so', r.ok === false && r.why === 'the commits could not be compared');
   }
   check('renderCarriedBody names the base, the approved head and the head it stands at',
     renderCarriedBody(A, 'main', HEAD).startsWith(`${CARRIED_APPROVAL}.** This head only merges main into \`aaaaaaa\``) && renderCarriedBody(A, 'main', HEAD).endsWith(`<!-- redline:head=${HEAD} -->`));
+
+  // cleanMergeTree against git itself: two functions with the same lines around an edit.
+  const repo = mkdtempSync(join(tmpdir(), 'redline-merge-'));
+  const git = (...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const fn = (name, body) => `function ${name}() {\n  const a = 1;\n  ${body}\n  return a;\n}\n`;
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'f.js'), fn('one', 'step();') + fn('two', 'step();'));
+  git('add', '.'); git('commit', '-q', '-m', 'base');
+  const base0 = git('rev-parse', 'HEAD');
+  git('checkout', '-q', '-b', 'feat');
+  writeFileSync(join(repo, 'f.js'), fn('one', 'check();') + fn('two', 'step();'));
+  git('commit', '-q', '-am', 'feat');
+  const approvedHead = git('rev-parse', 'HEAD');
+  git('checkout', '-q', 'main');
+  writeFileSync(join(repo, 'g.js'), 'export const g = 1;\n');
+  git('add', '.'); git('commit', '-q', '-m', 'base moves');
+  const tip = git('rev-parse', 'HEAD');
+  git('checkout', '-q', 'feat');
+  git('merge', '-q', '--no-edit', 'main');
+  const mergedTree = git('rev-parse', 'HEAD^{tree}');
+  writeFileSync(join(repo, 'f.js'), fn('one', 'step();') + fn('two', 'check();'));
+  git('commit', '-q', '-am', 'moved');
+  const movedTree = git('rev-parse', 'HEAD^{tree}');
+  const made = cleanMergeTree(repo, base0, approvedHead, tip);
+  check('cleanMergeTree: the clean merge of the approved head and the base is the tree git merge makes', made === mergedTree);
+  check('cleanMergeTree: the approved edit moved to the other function is another tree', made !== movedTree);
+  check('cleanMergeTree: a commit it cannot fetch makes nothing', cleanMergeTree(repo, base0, approvedHead, '9'.repeat(40)) === null && cleanMergeTree(null, base0, approvedHead, tip) === null);
+  rmSync(repo, { recursive: true, force: true });
 }
 
 rmSync(root, { recursive: true, force: true });

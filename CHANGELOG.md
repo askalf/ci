@@ -14,10 +14,11 @@ names the commit's date and the pull request it came from.
 ## December 2026
 
 - An approval carries to a head that only merges the base. Each merge of the base into an approved
-  pull request was a full read before. When every commit since the approved head is a merge commit
-  and the pull request's own change is the one approved (the same files, each with the same patch
-  apart from its line numbers, and in Markdown the same added and removed lines), Redline posts an
-  approval at the new head with no model call and no round. A re-read still reads it.
+  pull request was a full read before. When the head is one merge commit onto the approved head,
+  with the message git writes for a merge, of a commit on the base branch, and its tree is the
+  clean merge of the two, Redline posts an approval at the new head with no model call and no
+  round. A fork's merge is read, and so is a merge in a private repository, whose checkout cannot
+  fetch the commits. A re-read still reads it, and a carried approval does not answer one.
 
 - A round's delta holds only the pull request's own files. After the base was merged into a pull
   request, the compare of the head Redline last judged and the new head listed every file the base

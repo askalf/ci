@@ -13,7 +13,7 @@ import {
   baseCallerChoice, CALLER_PATH, BASE_CALLER_COMMITS, plainLine, refusalReasons, commandData, logLine, literal, resultLines,
   readsSinceRun,
 } from './post.mjs';
-import { renderCapBody } from './review.mjs';
+import { renderCapBody, renderCarriedBody } from './review.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -227,6 +227,8 @@ console.log('\n  the rules');
     check('readsSinceRun: nor is a notice of the hold for a local review', readsSinceRun([hold('2026-11-01T10:00:02Z')], C) === 0);
     check('readsSinceRun: a request for changes after the dispatch is a read, and one in the second it was created',
       readsSinceRun([at('2026-11-01T10:30:00Z')], C) === 1 && readsSinceRun([at(C)], C) === 1);
+    check('readsSinceRun: nor is an approval carried to a merge of the base, posted after the dispatch',
+      readsSinceRun([at('2026-11-01T10:00:02Z', { state: 'APPROVED', body: renderCarriedBody(Y, 'main', HEAD) })], C) === 0);
     check('readsSinceRun: an approval after the dispatch is a read',
       readsSinceRun([at('2026-11-01T10:30:00Z', { state: 'APPROVED', body: '**Verdict: approve.** Fine.' })], C) === 1);
     check('readsSinceRun: reviews from before the dispatch are not counted', readsSinceRun([at('2026-11-01T09:59:59Z'), cap('2026-11-01T09:00:00Z')], C) === 0);
