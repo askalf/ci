@@ -12,8 +12,9 @@ one of our public repositories has to pass before it lands.
 with read-only tools and either approves it or requests changes, and every finding has to quote the
 diff, the pull request text or a commit message it is about. The models are set on the runner host.
 On our hosts, routine and deep reviews run on OpenAI models through a ChatGPT subscription:
-`REDLINE_MODEL=gpt-5.6-terra` reads routine pull requests and `REDLINE_DEEP_MODEL=gpt-6-astra` reads
-large or sensitive ones. Two paths have their own settings: a pull request that only moves Redline
+`REDLINE_MODEL` reads routine pull requests and `REDLINE_DEEP_MODEL` reads large or sensitive ones,
+and [the model bump](scripts/redline/README.md#the-model-bump-model-bumpmjs-and-redline-model-bumpyml)
+proposes moving each to the newest model of its family, in a held pull request a person merges. Two paths have their own settings: a pull request that only moves Redline
 pins is read on `REDLINE_PIN_MODEL`, and a review whose model the endpoint has parked or cannot
 route moves to `REDLINE_FALLBACK_MODEL` when that is a model of the same family (any other model
 error fails the review). A fallback of another family is never used. Which family reads a repository
@@ -210,9 +211,10 @@ full commit sha of `main`, so a change here reaches it only through a reviewed b
 
 | Called by other repositories | What it does |
 |---|---|
-| [`redline-review.yml`](.github/workflows/redline-review.yml) | Redline, the AI review: `scripts/redline/review.mjs` reads the pull request with read-only tools on the caller's self-hosted runner and returns APPROVE or REQUEST_CHANGES; the job passes or fails with it, and the caller's post workflow posts the verdict as a review. |
+| [`redline-review.yml`](.github/workflows/redline-review.yml) | Redline, the AI review: `scripts/redline/review.mjs` reads the pull request with read-only tools on the caller's runner and returns APPROVE or REQUEST_CHANGES; the job passes or fails with it, and the caller's post workflow posts the verdict as a review. |
 | [`redline-fix-run.yml`](.github/workflows/redline-fix-run.yml) | The first-party answer to a REQUEST_CHANGES: `scripts/redline/fix.mjs` edits and tests the reviewed head on the caller's exec runner and uploads the fix as an artifact. Nothing in the job pushes or comments. |
 | [`redline-build-run.yml`](.github/workflows/redline-build-run.yml) | A ticket turned into a change: `scripts/redline/build.mjs` does the fix lane's work in a checkout of a base commit, from a ticket's title and brief, and uploads one commit and its pull request description as an artifact. Nothing in the job pushes or opens a pull request, and the commit carries nothing under `.github/`: the build's write tool writes nothing there, and a change a command makes there in the checkout is left out of the commit. No repository calls it yet ([the build](scripts/redline/README.md#the-build-redline-build-runyml-and-buildmjs)). |
+| [`redline-post-verdict.yml`](.github/workflows/redline-post-verdict.yml) | Posts a finished review run's verdict on its pull request as the reviewer account, on a GitHub-hosted runner; each reviewed repository calls it from its own `redline-post.yml`. |
 | [`public-text.yml`](.github/workflows/public-text.yml) | Fails a pull request that overuses em or en dashes, or whose title, description or a commit message credits a model or an AI tool. It reads the pull request through the API and checks out none of its code. |
 | [`actions/checkout-with-retry`](actions/checkout-with-retry/action.yml) | `actions/checkout` as up to three steps, so a job that starts before its runner's credential is in place still checks out. |
 | [`actions/drift-report`](actions/drift-report/action.yml) | The report step of a drift watcher: one issue under a label, one bot pull request carrying the changed files, and the issue closed on a clean run. |
@@ -226,7 +228,8 @@ full commit sha of `main`, so a change here reaches it only through a reviewed b
 | `redline.yml`, `redline-fix.yml`, `redline-post.yml` | This repository's callers of the review, the fix and the post, pinned and bumped like every other caller's. |
 | `public-text-check.yml` | Runs `public-text.yml` on this repository's own pull requests, with the script fetched at the base commit. |
 | `redline-pin-bump.yml` | Hourly, moves every caller's pins to the newest `main` commit that changed what a caller runs, one pull request per repository. |
-| `redline-self-test.yml` | The Redline, public-text, drift-report, fleet-status and pin-bump tests on every pull request: a required check. |
+| `redline-model-bump.yml` | Every six hours, proposes moving the review's model pins to the newest model of each family, in a held pull request on `redline/model-bump`. |
+| `redline-self-test.yml` | The Redline, fix, build, public-text, drift-report, fleet-status, Scorecard, tree-tested, model-bump and pin-bump tests on every pull request: a required check. |
 | `checkout-with-retry-self-test.yml` | Proves the retry action on a runner: a healthy checkout, the retry paths through a stub, and the act path under act. |
 | `fleet-status-self-test.yml` | Runs the two fleet-status actions from the checkout as a caller would, the status one as a dry run. |
 | `redline-sidecar-self-test.yml` | Hosted mode's dario sidecar for real: the start step of `redline-review.yml` against the pinned dario image and a stand-in lock service, on a pull request that changes either, and weekly. |
@@ -322,10 +325,10 @@ besides GitHub and the model.
 
 `redline-pin-bump.yml` runs hourly and on dispatch, and picks the newest `main` commit that changed
 what a caller runs: the scripts the reusable workflows and actions fetch (their tests, test fixtures
-and READMEs aside), one of the five actions, or one of the reusable workflows. It rewrites, in every
+and READMEs aside), one of the six actions, or one of the reusable workflows. It rewrites, in every
 repository in its `CALLERS` list,
 the reusable-workflow pins in `redline.yml`, `redline-fix.yml`, `public-text.yml` and
-`redline-post.yml` where the repository has them, and every pin of one of the five actions in any workflow file there, through
+`redline-post.yml` where the repository has them, and every pin of one of the six actions in any workflow file there, through
 `pin.mjs`: one commit per file on `bot/redline-pin`, one pull request per repository. Each
 repository's own gate reviews and merges the bump. This repository is in the list: its own callers
 move the same way. A repository with no pin of any kind is reported as wrong.
@@ -414,8 +417,8 @@ archived.
 ## What holds a merge
 
 This repository's ruleset on `main` requires one approving review of the latest push, resolved
-review threads, a linear history, and four checks: `test` (the Redline self-test), `verify pinned
-reviewer surface` (the truecopy gate) and the two CodeQL `analyze` jobs. The review job itself is
+review threads, a linear history, and five checks: `test` (the Redline self-test), `verify pinned
+reviewer surface` (the truecopy gate), the two CodeQL `analyze` jobs and `public-text / check`. The review job itself is
 not a required check. What holds a pull request back is the review it posts: an approval from the
 reviewer account satisfies the required review, and a request for changes stops the merge until a
 new head is approved. The approval is the model's; no person signs off on each merge.
@@ -439,7 +442,9 @@ stubbed model, `public-text.test.mjs` runs the dash and credit rules,
 `report.test.mjs` runs the drift report against a fake `gh` and `git`, `fleet-status.test.mjs` and
 `check.test.mjs` run the fleet lanes and their checker against a stubbed GitHub and a fixture caller,
 `scorecard-publish/check.test.mjs` runs the Scorecard publish check against a stubbed scorecard.dev
-and GitHub,
+and GitHub, `tree-tested/check.test.mjs` runs the tree-tested check against a stubbed GitHub,
+`model-bump.test.mjs` runs the model bump against a stubbed GitHub, `fuzz/seeds.test.mjs`
+runs the fuzz targets over their seeds,
 and `pin-bump.test.mjs` runs the pin bump's bump step against a fake `gh`. The same job runs the
 `tools.json`, `fix-tools.json` and `build-tools.json` drift check.
 
