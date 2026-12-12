@@ -78,9 +78,10 @@ jobs:
     env:
       # Every repo whose .github/workflows/redline.yml calls this repository's redline-review.yml,
       # this repository included: its own caller moves through a bump PR like every other one.
+      # askalf/plumbline left 2026-12-12: it is archived and moved to sprayberry-archive.
       CALLERS: >-
         askalf/ci askalf/askalf askalf/dario askalf/amnesia askalf/browser-bridge askalf/redstamp
-        askalf/truecopy askalf/truecopy-action askalf/cordon askalf/plumbline
+        askalf/truecopy askalf/truecopy-action askalf/cordon
         askalf/platform askalf/homebrew-tap askalf/pitlane-box askalf/restore-desk
         askalf/sprayberrylabs-site askalf/unscathed-site askalf/airprint-bridge
         askalf/pitlane
