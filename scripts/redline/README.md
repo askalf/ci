@@ -82,8 +82,10 @@ base into the head Redline last approved is not read at all: when it is one merg
 approved head, with the message git writes for a merge, of a commit on the base branch, and its
 tree is the clean merge of the two (git merge-tree in the checkout), the approval carries to the
 head with no model call and no round. A fork's merge is read, and so is a head the checkout cannot
-fetch the commits for (a private repository's checkout keeps no credentials). A re-read reads it,
-and a carried approval does not answer one.
+fetch the commits for (a private repository's checkout keeps no credentials), and so is any head of
+a pull request whose base branch was ever changed or rewritten: a stacked pull request moved onto
+main brings its parent's commits, which the approval did not read. A re-read reads it, and a
+carried approval does not answer one.
 The brief asks
 for every blocking finding the diff grounds in the one review. Its section on the earlier reviews
 opens with the count of the rounds so far, the count the round cap uses: it shows only the newest

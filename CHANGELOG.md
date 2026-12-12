@@ -18,7 +18,8 @@ names the commit's date and the pull request it came from.
   with the message git writes for a merge, of a commit on the base branch, and its tree is the
   clean merge of the two, Redline posts an approval at the new head with no model call and no
   round. A fork's merge is read, and so is a merge in a private repository, whose checkout cannot
-  fetch the commits. A re-read still reads it, and a carried approval does not answer one.
+  fetch the commits, and a merge in a pull request whose base branch was ever changed or
+  rewritten. A re-read still reads it, and a carried approval does not answer one.
 
 - A round's delta holds only the pull request's own files. After the base was merged into a pull
   request, the compare of the head Redline last judged and the new head listed every file the base

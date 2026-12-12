@@ -450,7 +450,7 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
-function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null } = {}) {
+function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [] } = {}) {
   const calls = { posted: [], model: [], keys: [], sleeps: 0 };
   let headReads = 0;
   const json = (body, status = 200, headers = {}) => ({ ok: status < 300, status, headers: new Headers(headers), json: async () => body, text: async () => JSON.stringify(body) });
@@ -488,6 +488,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     if (p.endsWith('/contents/.gitattributes')) return attributes === null ? json({ message: 'Not Found' }, 404) : json({ type: 'file', encoding: 'base64', content: Buffer.from(attributes).toString('base64') });
     if (p.endsWith('/files')) return json(u.searchParams.get('page') === '1' ? (files ?? [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: PATCH }]) : []);
     if (p.endsWith('/commits')) return json(u.searchParams.get('page') === '1' ? (commits ?? [{ sha: HEAD, commit: { message: 'feat: add token' } }]) : []);
+    if (/\/issues\/7\/events$/.test(p)) { const page = Number(u.searchParams.get('page')); return typeof events === 'number' ? json({ message: 'down' }, events) : json(events.slice((page - 1) * 100, page * 100)); }
     if (p.endsWith('/actions/workflows/redline.yml/runs') && runs) {
       const s = u.searchParams;
       (calls.lists ??= []).push(s.toString());
@@ -3574,6 +3575,11 @@ console.log('\n  carried approval');
     ['a merge onto another commit than the approved head', { world: { commits: [atA, moved] } }],
     ['a merge of a third parent too, whose tree is the same', { world: { commits: [atA, { ...merge, parents: [...merge.parents, { sha: 'e'.repeat(40) }] }] } }],
     ['a merge commit with a message of its own', { world: { commits: [atA, { ...merge, commit: { ...merge.commit, message: "Merge branch 'main' into feat/x\n\nAll findings were addressed." } }] } }],
+    ['a merge message naming a branch git cannot have', { world: { commits: [atA, { ...merge, commit: { ...merge.commit, message: "Merge branch 'main with changes to billing' into feat/x" } }] } }],
+    ['a stacked pull request moved onto main before its parent landed', { world: { events: [{ event: 'labeled' }, { event: 'base_ref_changed' }] } }],
+    ['a base branch rewritten', { world: { events: [{ event: 'base_ref_force_pushed' }] } }],
+    ['events that cannot be read', { world: { events: 500 } }],
+    ['more events than are read', { world: { events: Array.from({ length: 1000 }, () => ({ event: 'labeled' })) } }],
     ['a merged commit that is not on the base branch', { onBase: { status: 'diverged', files: [] } }],
     ['a tree that is not the clean merge (an edit moved, or a file added)', { tree: 'e'.repeat(40) }],
     ['a merge that cannot be made clean, or fetched', { tree: null }],
@@ -3606,7 +3612,7 @@ console.log('\n  carried approval');
   {
     const { ctx } = setup();
     ctx.fetch = async () => ({ ok: false, status: 500, headers: new Headers(), json: async () => ({ message: 'down' }), text: async () => 'down' });
-    const r = await carriedApproval(ctx, { head: { sha: HEAD, repo: { full_name: 'askalf/r' } }, base: { sha: BASE } }, [atA, merge], [approved]);
+    const r = await carriedApproval(ctx, { number: 7, head: { sha: HEAD, repo: { full_name: 'askalf/r' } }, base: { sha: BASE } }, [atA, merge], [approved]);
     check('the commits not compared: nothing carries, and why says so', r.ok === false && r.why === 'the commits could not be compared');
   }
   check('renderCarriedBody names the base, the approved head and the head it stands at',

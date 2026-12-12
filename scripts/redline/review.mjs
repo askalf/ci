@@ -1923,7 +1923,7 @@ export function isCarriedApproval(r) {
 }
 
 /** The one-line message git and GitHub write for a merge of a branch. Anything else was written by someone, and is read. */
-const MERGE_MESSAGE = /^Merge (?:branch '[^'\n]+'(?: of \S+)?|remote-tracking branch '[^'\n]+') into \S+$/;
+const MERGE_MESSAGE = /^Merge (?:branch '[^\s'~^:?*[\\]+'(?: of \S+)?|remote-tracking branch '[^\s'~^:?*[\\]+') into \S+$/;
 
 /**
  * The tree of a clean merge of `ours` and `theirs` from `base`, made with git in `dir` (the
@@ -1949,6 +1949,9 @@ export function cleanMergeTree(dir, base, ours, theirs) {
  * pull request's text:
  *   - The head is in this repository: a fork's merge is read.
  *   - The verdict last judged is an approval, at `from`.
+ *   - The pull request's base branch was never changed or rewritten (no `base_ref_changed` or
+ *     `base_ref_force_pushed` event), so the base the approval was read against is in the history
+ *     of the base now: a stacked pull request moved onto main brings its parent's commits with it.
  *   - The head, the last of the commits listed (through this head, so not cut short), is one merge
  *     commit whose first parent is `from`, whose message is the one git writes for a merge, and
  *     whose second parent is on the base branch (the base is it, or ahead of it). No other commit
@@ -1957,6 +1960,8 @@ export function cleanMergeTree(dir, base, ours, theirs) {
  *     the change approved and the base's own, with nothing moved or added.
  * Every why names commits by sha and nothing else, since a file name is the author's.
  */
+// ghAll stops at this many pages without saying so; a list that fills them may be cut short.
+const BASE_EVENT_PAGES = 10;
 export async function carriedApproval(ctx, pr, commits, reviews) {
   const no = (why) => ({ ok: false, why });
   if (pr.head?.repo?.full_name !== ctx.repo) return no('the head is in a fork');
@@ -1978,6 +1983,14 @@ export async function carriedApproval(ctx, pr, commits, reviews) {
     return no('the commits could not be compared');
   }
   if (onBase?.status !== 'identical' && onBase?.status !== 'ahead') return no(`${String(merged).slice(0, 7)} is not on the base branch`);
+  let events;
+  try {
+    events = await ghAll(ctx, `/repos/${ctx.repo}/issues/${pr.number}/events`, BASE_EVENT_PAGES);
+  } catch {
+    return no('the pull request\'s events could not be read');
+  }
+  if (events.length >= BASE_EVENT_PAGES * 100) return no('the pull request has more events than are read');
+  if (events.some((e) => e?.event === 'base_ref_changed' || e?.event === 'base_ref_force_pushed')) return no('the base branch was changed or rewritten');
   const base = joined?.merge_base_commit?.sha;
   if (!FULL_SHA.test(String(base))) return no('the merge base could not be read');
   const tree = (ctx.mergeTree ?? cleanMergeTree)(ctx.checkout, base, from, merged);
