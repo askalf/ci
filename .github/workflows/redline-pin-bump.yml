@@ -520,11 +520,15 @@ jobs:
               badinterval=1
             fi
           done
-          # A caller's interval in days, 0 when the list does not name it.
+          # A caller's interval in days, 0 when the list does not name it. GitHub reads owner/name
+          # without regard to case, so the list does too: Acme/Widget in CALLERS and acme/widget=7
+          # here are one repository, and the caller keeps the spelling CALLERS gives it everywhere
+          # else.
           interval_of() {
-            local entry days=0
+            local entry key days=0
             for entry in $intervals; do
-              if [ "${entry%%=*}" = "$1" ]; then days="${entry#*=}"; fi
+              key="${entry%%=*}"
+              if [ "${key,,}" = "${1,,}" ]; then days="${entry#*=}"; fi
             done
             printf '%s' "$((10#$days))"
           }
@@ -552,17 +556,20 @@ jobs:
             echo "::notice::${repo}: its last bump PR merged ${merged}; its ${days}-day interval holds the next one until $(date -u -d "@${due}" +%Y-%m-%dT%H:%M:%SZ)"
           }
 
+          # The cap is checked first: once the wave is full, a caller cannot be bumped in this run
+          # whatever its interval says, so its history is not read, and a failed read cannot warn
+          # that it was bumped.
           for repo in $CALLERS; do
+            if [ "${CAP:-0}" -gt 0 ] && [ "$(wc -l < "$opened")" -ge "$CAP" ]; then
+              echo "== ${repo}: left for the next run (this run opened or updated ${CAP} bump PRs)"
+              continue
+            fi
             if [ "${PACED:-false}" = true ]; then
               days="$(interval_of "$repo")"
               if [ "$days" -gt 0 ] && resting "$repo" "$days"; then
                 echo "== ${repo}: inside its interval, left alone; it takes no place in this run's wave"
                 continue
               fi
-            fi
-            if [ "${CAP:-0}" -gt 0 ] && [ "$(wc -l < "$opened")" -ge "$CAP" ]; then
-              echo "== ${repo}: left for the next run (this run opened or updated ${CAP} bump PRs)"
-              continue
             fi
             echo "== ${repo}"
             set +e

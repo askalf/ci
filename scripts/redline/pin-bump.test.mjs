@@ -566,6 +566,14 @@ esac
   const forked = run({ MERGED_a: recent, MERGED_b: recent, CALLER_INTERVALS_OVERRIDE: 'askalf/b=3' });
   check('a fork\'s REDLINE_CALLER_INTERVALS replaces the list',
     forked.r.status === 0 && forked.created.join() === 'askalf/a,askalf/c' && forked.r.stdout.includes('== askalf/b: inside its interval'), forked.r.stdout + forked.r.stderr);
+  const cased = run({ MERGED_a: recent, MERGED_b: recent, CALLER_INTERVALS_OVERRIDE: 'Askalf/B=3' });
+  check('an interval names its repository in any case: Askalf/B=3 holds askalf/b, which keeps its own spelling in every request',
+    cased.r.status === 0 && cased.created.join() === 'askalf/a,askalf/c' && cased.r.stdout.includes('== askalf/b: inside its interval')
+      && cased.calls.includes('pr list --repo askalf/b --head bot/redline-pin --state merged'), cased.r.stdout + cased.r.stderr);
+  const full = run({ MERGED_c: recent, MERGED_FAIL: 'askalf/c', CALLER_INTERVALS: 'askalf/c=7', CAP: '1' });
+  check('once the wave is full, a later caller with an interval is left for the next run without its history being read',
+    full.r.status === 0 && full.created.join() === 'askalf/a' && full.r.stdout.includes('== askalf/c: left for the next run')
+      && !full.calls.includes('--state merged') && !full.r.stdout.includes('could not read when its last bump PR merged'), full.r.stdout + full.calls);
   rmSync(d, { recursive: true, force: true });
 }
 {

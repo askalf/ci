@@ -337,6 +337,7 @@ three pull requests per run, leaving the rest of the list for the next run; a di
 A caller can also take bumps less often: `CALLER_INTERVALS` (`owner/name=days`; a fork sets
 `REDLINE_CALLER_INTERVALS`) holds a caller for that many days after its last bump PR merged, on the
 hourly run and on a `wait-for-quiet` dispatch, and a held caller takes no place in the run's three.
+The list names a repository in any case, as GitHub does.
 `askalf/dario` takes one a week; every other caller has no interval. A dispatch without
 `wait-for-quiet` ignores the intervals.
 An open bump that already proposes the picked commit is left alone, so its review and checks are not
