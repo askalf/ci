@@ -88,6 +88,18 @@ jobs:
         askalf/redline-rubric
       # A fork's own list (repository variable REDLINE_CALLERS) replaces CALLERS when it is set.
       CALLERS_OVERRIDE: ${{ vars.REDLINE_CALLERS }}
+      # The fewest days between two bump PRs in a caller, as owner/name=days, space-separated. Every
+      # bump PR is a review and a CI run in the caller, and its merge another CI run on its main; a
+      # caller whose own history is mostly bump PRs (askalf/dario: 32 of the 36 PRs merged from
+      # outside in a month) takes one a week instead. A scheduled run, or a dispatch with
+      # wait-for-quiet, leaves a caller alone while its last merged bump PR is younger than its
+      # interval, and that caller takes no place in the wave. A dispatch without wait-for-quiet is
+      # the path for a fix that cannot wait, so it bumps every caller whatever its interval. A caller
+      # not listed has no interval: it is bumped as soon as its wave reaches it.
+      CALLER_INTERVALS: askalf/dario=7
+      # A fork's own list (repository variable REDLINE_CALLER_INTERVALS) replaces CALLER_INTERVALS
+      # when it is set.
+      CALLER_INTERVALS_OVERRIDE: ${{ vars.REDLINE_CALLER_INTERVALS }}
       # The repository whose pins the bump moves: this one, askalf/ci here, a fork in a fork (pin.mjs).
       REDLINE_CI_REPO: ${{ github.repository }}
       # A bot-shaped branch opened by askalf: the fleet lanes treat it as a bot PR.
@@ -259,11 +271,14 @@ jobs:
             echo "ok=true" >> "$GITHUB_OUTPUT"
             echo "sha=$sha" >> "$GITHUB_OUTPUT"
           fi
-          # 0 means no cap: an urgent dispatch reaches every caller now.
+          # 0 means no cap: an urgent dispatch reaches every caller now. The same runs that are capped
+          # keep each caller's interval (CALLER_INTERVALS); an urgent dispatch ignores it.
           if [ "$EVENT" = schedule ] || [ "${WAIT_FOR_QUIET:-false}" = true ]; then
             echo "cap=${WAVE_SIZE}" >> "$GITHUB_OUTPUT"
+            echo "paced=true" >> "$GITHUB_OUTPUT"
           else
             echo "cap=0" >> "$GITHUB_OUTPUT"
+            echo "paced=false" >> "$GITHUB_OUTPUT"
           fi
 
       # The newest list an earlier run saved for this commit. None is an empty list: every caller
@@ -283,6 +298,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           SHA: ${{ steps.pick.outputs.sha }}
           CAP: ${{ steps.pick.outputs.cap }}
+          PACED: ${{ steps.pick.outputs.paced }}
           SOURCE: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -489,7 +505,61 @@ jobs:
           opened="$(mktemp)"
           failed=0
           [ -z "${CALLERS_OVERRIDE:-}" ] || CALLERS="$CALLERS_OVERRIDE"
+          [ -z "${CALLER_INTERVALS_OVERRIDE:-}" ] || CALLER_INTERVALS="$CALLER_INTERVALS_OVERRIDE"
+
+          # The intervals, read once: an entry that is not owner/name=<whole days> is reported and
+          # dropped, so its caller has no interval. A typo then costs an early bump PR, never a caller
+          # that silently stops being bumped, and the run goes red so the list gets fixed.
+          badinterval=0
+          intervals=""
+          for entry in ${CALLER_INTERVALS:-}; do
+            if [[ "$entry" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+=[0-9]+$ ]]; then
+              intervals="${intervals} ${entry}"
+            else
+              echo "::error::CALLER_INTERVALS: ${entry} is not owner/name=<days>; it is ignored"
+              badinterval=1
+            fi
+          done
+          # A caller's interval in days, 0 when the list does not name it.
+          interval_of() {
+            local entry days=0
+            for entry in $intervals; do
+              if [ "${entry%%=*}" = "$1" ]; then days="${entry#*=}"; fi
+            done
+            printf '%s' "$((10#$days))"
+          }
+
+          # Whether a caller is inside its interval: its last merged bump PR merged fewer days ago than
+          # the interval. The list is newest first and the bump branch carries one PR at a time, so the
+          # first merged PR listed is the last one merged. A caller whose history cannot be read is
+          # bumped, with a warning: an extra bump PR costs one review, while a caller held back on a
+          # failed read would fall behind with nothing to show for it. A caller inside its interval is
+          # not read at all, so an open bump PR there (one an urgent dispatch opened) is not reset to a
+          # newer commit and keeps its review and checks.
+          resting() {
+            local repo="$1" days="$2" merged at due
+            if ! merged="$(gh pr list --repo "$repo" --head "$BRANCH" --state merged --limit 1 --json mergedAt --jq '.[0].mergedAt // empty')"; then
+              echo "::warning::${repo}: could not read when its last bump PR merged; bumped as if it had no interval"
+              return 1
+            fi
+            [ -n "$merged" ] || return 1
+            if ! at="$(date -u -d "$merged" +%s 2>/dev/null)"; then
+              echo "::warning::${repo}: its last bump PR merged at ${merged}, which is not a time; bumped as if it had no interval"
+              return 1
+            fi
+            due=$(( at + days * 86400 ))
+            [ "$(date -u +%s)" -lt "$due" ] || return 1
+            echo "::notice::${repo}: its last bump PR merged ${merged}; its ${days}-day interval holds the next one until $(date -u -d "@${due}" +%Y-%m-%dT%H:%M:%SZ)"
+          }
+
           for repo in $CALLERS; do
+            if [ "${PACED:-false}" = true ]; then
+              days="$(interval_of "$repo")"
+              if [ "$days" -gt 0 ] && resting "$repo" "$days"; then
+                echo "== ${repo}: inside its interval, left alone; it takes no place in this run's wave"
+                continue
+              fi
+            fi
             if [ "${CAP:-0}" -gt 0 ] && [ "$(wc -l < "$opened")" -ge "$CAP" ]; then
               echo "== ${repo}: left for the next run (this run opened or updated ${CAP} bump PRs)"
               continue
@@ -504,6 +574,7 @@ jobs:
           # A cache entry cannot be replaced, so only a list that changed is saved, under a key of
           # its own; a run that failed for some callers still saves the ones it found.
           if [ -n "${CONVERGED:-}" ] && ! cmp -s "$CONVERGED" "$CONVERGED.restored"; then echo "save=true" >> "$GITHUB_OUTPUT"; fi
+          if [ "$badinterval" -ne 0 ]; then failed=1; fi
           exit "$failed"
 
       - name: Save the callers found at the commit

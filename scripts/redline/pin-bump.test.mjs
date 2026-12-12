@@ -495,6 +495,87 @@ esac
   rmSync(d, { recursive: true, force: true });
 }
 
+console.log('\n  a caller inside its interval is left alone by a paced run');
+if (spawnSync('bash', ['-c', 'true']).status !== 0 || process.platform === 'win32') {
+  console.log('  skip the bump step run: no POSIX bash here');
+} else {
+  const d = mkdtempSync(join(tmpdir(), 'pin-bump-interval-'));
+  const old = caller.replaceAll(NEWSHA, OLDSHA);
+  // MERGED_<name> is when askalf/<name>'s last bump PR merged (unset: never); MERGED_FAIL names a
+  // caller whose merged list cannot be read.
+  writeFileSync(join(d, 'gh'), `#!/usr/bin/env bash
+echo "$*" >> "${d}/calls"
+case "$*" in
+  "pr list --repo askalf/"*" --head bot/redline-pin --state merged "*)
+    [ "$MERGED_FAIL" != "$4" ] || exit 1
+    v="MERGED_\${4#askalf/}"; printf '%s\\n' "\${!v:-}"; exit 0 ;;
+  *"commits/${NEWSHA}/pulls"*) ;;
+  "api repos/askalf/"*" --jq .default_branch") echo main ;;
+  *"git/ref/heads/main --jq .object.sha") echo tip0000 ;;
+  *"git/ref/heads/bot/redline-pin") exit 1 ;;
+  *"contents/.github/workflows/redline.yml?ref="*" --jq .content") echo "${b64(old)}" ;;
+  *"contents/.github/workflows/redline.yml?ref=bot/redline-pin --jq .sha") echo blob1 ;;
+  *"contents/.github/workflows?ref=tip0000 --jq"*) printf '%s\\n' redline.yml ;;
+  "api -X POST repos/askalf/"*"/git/refs"*) ;;
+  "api -X PUT repos/askalf/"*) ;;
+  "pr list"*) ;;
+  "pr create --repo "*) echo "https://github.com/$4/pull/1" ;;
+  *) exit 1 ;;
+esac
+`);
+  chmodSync(join(d, 'gh'), 0o755);
+  mkdirSync(join(d, 'work', 'scripts', 'redline'), { recursive: true });
+  writeFileSync(join(d, 'work', 'scripts', 'redline', 'pin.mjs'), readFileSync(fileURLToPath(new URL('./pin.mjs', import.meta.url))));
+  calledWorkflows(join(d, 'work'));
+  const daysAgo = (n) => new Date(Date.now() - n * 86400e3).toISOString().replace(/\.\d+Z$/, 'Z');
+  const run = (env = {}) => {
+    rmSync(join(d, 'calls'), { force: true });
+    const r = spawnSync('bash', ['-c', script.join('\n')], { encoding: 'utf8', cwd: join(d, 'work'),
+      env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLERS: 'askalf/a askalf/b askalf/c',
+        BRANCH: 'bot/redline-pin', CALLER_PATHS: '.github/workflows/redline.yml', CAP: '2', PACED: 'true', CALLER_INTERVALS: 'askalf/a=7', CALLER_INTERVALS_OVERRIDE: '', ...env } });
+    const calls = existsSync(join(d, 'calls')) ? readFileSync(join(d, 'calls'), 'utf8') : '';
+    return { r, calls, created: calls.split('\n').filter((l) => l.startsWith('pr create')).map((l) => / --repo (\S+)/.exec(l)[1]) };
+  };
+  const recent = daysAgo(2);
+  const inside = run({ MERGED_a: recent });
+  const due = new Date(Date.parse(recent) + 7 * 86400e3).toISOString().replace(/\.\d+Z$/, 'Z');
+  check('a caller whose last bump merged 2 days into a 7-day interval is left alone, with a notice naming when it is due',
+    inside.r.status === 0 && inside.r.stdout.includes('== askalf/a: inside its interval, left alone')
+      && inside.r.stdout.includes(`::notice::askalf/a: its last bump PR merged ${recent}; its 7-day interval holds the next one until ${due}`), inside.r.stdout + inside.r.stderr);
+  check('it is not read past that one lookup, and gets no PR',
+    !inside.calls.split('\n').some((l) => /repos\/askalf\/a(\/|\s|$)/.test(l)) && !inside.created.includes('askalf/a'), inside.calls);
+  check('it takes no place in the wave: a cap of 2 still opens PRs in the next two callers',
+    inside.created.join() === 'askalf/b,askalf/c' && !inside.r.stdout.includes('left for the next run'), inside.r.stdout + inside.calls);
+  check('a caller with no interval is never asked when it last merged a bump',
+    !/pr list --repo askalf\/(b|c) --head bot\/redline-pin --state merged/.test(inside.calls), inside.calls);
+  const past = run({ MERGED_a: daysAgo(8) });
+  check('past its interval the caller is bumped like any other, and counts toward the cap',
+    past.r.status === 0 && past.created.join() === 'askalf/a,askalf/b' && past.r.stdout.includes('== askalf/c: left for the next run'), past.r.stdout + past.r.stderr);
+  const never = run({});
+  check('a caller that never merged a bump PR is bumped', never.r.status === 0 && never.created.join() === 'askalf/a,askalf/b', never.r.stdout + never.r.stderr);
+  const urgent = run({ MERGED_a: recent, PACED: 'false', CAP: '0' });
+  check('an urgent dispatch bumps every caller, inside its interval or not, without asking when it last merged',
+    urgent.r.status === 0 && urgent.created.join() === 'askalf/a,askalf/b,askalf/c' && !urgent.calls.includes('--state merged'), urgent.r.stdout + urgent.r.stderr);
+  const unread = run({ MERGED_a: recent, MERGED_FAIL: 'askalf/a' });
+  check('a caller whose merged bump PRs cannot be read is bumped, with a warning',
+    unread.r.status === 0 && unread.r.stdout.includes('::warning::askalf/a: could not read when its last bump PR merged') && unread.created.join() === 'askalf/a,askalf/b', unread.r.stdout + unread.r.stderr);
+  const bad = run({ MERGED_a: recent, MERGED_b: recent, CALLER_INTERVALS: 'askalf/a=seven askalf/b askalf/c=-1 askalf/b=7', CAP: '0' });
+  check('a malformed entry is named, ignored, and turns the run red; a well-formed one beside it still holds',
+    bad.r.status !== 0 && ['askalf/a=seven', 'askalf/b', 'askalf/c=-1'].every((e) => bad.r.stdout.includes(`::error::CALLER_INTERVALS: ${e} is not owner/name=<days>; it is ignored`))
+      && bad.created.join() === 'askalf/a,askalf/c' && bad.r.stdout.includes('== askalf/b: inside its interval'), bad.r.stdout + bad.r.stderr);
+  const forked = run({ MERGED_a: recent, MERGED_b: recent, CALLER_INTERVALS_OVERRIDE: 'askalf/b=3' });
+  check('a fork\'s REDLINE_CALLER_INTERVALS replaces the list',
+    forked.r.status === 0 && forked.created.join() === 'askalf/a,askalf/c' && forked.r.stdout.includes('== askalf/b: inside its interval'), forked.r.stdout + forked.r.stderr);
+  rmSync(d, { recursive: true, force: true });
+}
+{
+  const env = bump.match(/^ {6}CALLER_INTERVALS: (.*)$/m);
+  check('askalf/dario takes one bump PR a week, and no other caller has an interval',
+    env !== null && env[1].trim() === 'askalf/dario=7', env ? env[1] : 'no CALLER_INTERVALS');
+  check('a fork overrides the list through REDLINE_CALLER_INTERVALS, and the bump step reads whether the run is paced from the pick',
+    bump.includes('      CALLER_INTERVALS_OVERRIDE: ${{ vars.REDLINE_CALLER_INTERVALS }}\n') && bump.includes('          PACED: ${{ steps.pick.outputs.paced }}\n'));
+}
+
 console.log('\n  the pick step skips a commit that only moves pins to this repository');
 if (spawnSync('bash', ['-c', 'true']).status !== 0 || process.platform === 'win32' || spawnSync('git', ['--version']).status !== 0) {
   console.log('  skip the pick step run: no POSIX bash or git here');
@@ -519,10 +600,10 @@ if (spawnSync('bash', ['-c', 'true']).status !== 0 || process.platform === 'win3
   const SHA1 = '1'.repeat(40), SHA2 = '2'.repeat(40), SHA3 = '3'.repeat(40);
   const review = (pin, extra = '') => `on:\n  workflow_call:\njobs:\n  r:\n    steps:\n      - uses: ${CHECKOUT_RETRY_ACTION}@${pin} # main 2026-10-20, askalf/ci#1\n      - uses: actions/setup-node@${SHA1} # v7\n${extra}`;
   const callerFile = (pin) => `jobs:\n  review:\n    uses: askalf/ci/.github/workflows/redline-review.yml@${pin} # main\n    with:\n      redline-ref: ${pin}\n`;
-  const pickRun = () => {
+  const pickRun = (env = {}) => {
     const out = join(d, '.out'); writeFileSync(out, '');
     const r = spawnSync('bash', ['-c', pick.join('\n')], { cwd: d, encoding: 'utf8',
-      env: { ...process.env, PIN_PATHS: pinPaths, GITHUB_REPOSITORY: 'askalf/ci', GITHUB_OUTPUT: out, EVENT: 'workflow_dispatch', WAIT_FOR_QUIET: 'false', QUIET_MINUTES: '60', WAVE_SIZE: '3' } });
+      env: { ...process.env, PIN_PATHS: pinPaths, GITHUB_REPOSITORY: 'askalf/ci', GITHUB_OUTPUT: out, EVENT: 'workflow_dispatch', WAIT_FOR_QUIET: 'false', QUIET_MINUTES: '60', WAVE_SIZE: '3', ...env } });
     return { r, out: readFileSync(out, 'utf8') };
   };
   git('init', '-q', '-b', 'main');
@@ -539,6 +620,12 @@ if (spawnSync('bash', ['-c', 'true']).status !== 0 || process.platform === 'win3
   // The pre-push review runs in no caller: a change to it alone starts no wave.
   commit({ 'scripts/redline/local.mjs': 'export const local = 1;\n', 'scripts/redline/local.test.mjs': '// test\n' }, 'redline local: a change');
   const first = pickRun();
+  const sched = pickRun({ EVENT: 'schedule', QUIET_MINUTES: '0' });
+  const quiet = pickRun({ WAIT_FOR_QUIET: 'true', QUIET_MINUTES: '0' });
+  check('an urgent dispatch is uncapped and unpaced; a scheduled run and a wait-for-quiet dispatch are capped and paced',
+    first.out.includes('cap=0\n') && first.out.includes('paced=false\n')
+      && [sched, quiet].every((x) => x.r.status === 0 && x.out.includes('cap=3\n') && x.out.includes('paced=true\n')),
+    first.out + sched.out + quiet.out);
   check('the newest commit that changes more than pins is picked, past a bump that moves only this repository\'s pins',
     first.r.status === 0 && first.out.includes(`sha=${real}\n`) && first.r.stdout.includes('skipped ') && first.r.stdout.includes('it changes only the revisions of pins to this repository'),
     first.r.stdout + first.r.stderr + first.out);

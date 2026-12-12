@@ -13,6 +13,14 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- A caller can take Redline pin bumps less often. `CALLER_INTERVALS` in the pin bump
+  (`owner/name=days`, or the repository variable `REDLINE_CALLER_INTERVALS` in a fork) holds a
+  caller for that many days after its last bump PR merged: the hourly run and a `wait-for-quiet`
+  dispatch leave it alone, with a notice naming when it is next due, and it takes no place in the
+  run's wave. `askalf/dario`, where 32 of the 36 pull requests merged from outside in a month were
+  bumps, takes one a week; no other caller has an interval. A dispatch without `wait-for-quiet`
+  still bumps every caller at once. A malformed entry is named, ignored and turns the run red.
+
 - A review answered by a model of another family than the one asked for is not read. A fallback
   inside the model gateway could answer a GPT reviewer with a Claude model, and the review was read
   on it while every log named the model asked for. The model the gateway names in its answer (the
