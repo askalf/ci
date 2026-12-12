@@ -445,7 +445,7 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // unknown path); artifacts: run id -> its artifact rows, or an HTTP status; zips: artifact id -> zip
 // bytes (a Buffer), or an HTTP status.
 // compare: the files GitHub's compare of the last judged head and this one lists (null: the route
-// 404s, and the whole change is shown).
+// 404s, and the whole change is shown), or a function of the compare's path returning them.
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
@@ -499,7 +499,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
       const size = Number(s.get('per_page') ?? 30); const page = Number(s.get('page') ?? 1);
       return json({ total_count: kept.length, workflow_runs: kept.slice((page - 1) * size, page * size) });
     }
-    if (/\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}$/.test(p) && compare) { calls.compares = (calls.compares ?? 0) + 1; return json({ status: 'ahead', files: compare }); }
+    if (/\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}$/.test(p) && compare) { calls.compares = (calls.compares ?? 0) + 1; return json({ status: 'ahead', files: typeof compare === 'function' ? compare(p) : compare }); }
     const pinCompare = /^\/repos\/askalf\/ci\/compare\/([0-9a-f]{40})\.\.\.(main|[0-9a-f]{40})$/.exec(p);
     if (pinCompare && pins) {
       calls.pinCompares = (calls.pinCompares ?? 0) + 1;
@@ -2561,6 +2561,52 @@ console.log('\n  the delta since the last verdict');
     const { ctx: emptyWorld, calls: emptyCalls } = world({ reviews: [ask('x')], compare: [], turns: [submit(APPROVE)] });
     await runReview(emptyWorld);
     check('end to end, an empty delta shows the whole change under the plain heading', emptyCalls.model[0].messages[0].content.includes('\nDiff:\n') && emptyCalls.model[0].messages[0].content.includes('+export const token'));
+  }
+  {
+    // A merge of the base branch since the head last judged: the compare holds the base's files too.
+    const { ownFiles } = reviewModule;
+    const row = (filename, more = {}) => ({ filename, status: 'modified', patch: `+${filename}`, ...more });
+    check('ownFiles keeps a row that names a file of any list, by either name of a rename on either side',
+      ownFiles([row('a.js'), row('base.md'), row('new.js', { previous_filename: 'old.js' }), row('c.js')], [row('a.js')], [row('old.js')], [row('d.js', { previous_filename: 'c.js' })]).map((f) => f.filename).join() === 'a.js,new.js,c.js'
+      && ownFiles([row('a.js')], []).length === 0 && ownFiles(null, [row('a.js')]).length === 0);
+    const L = 'a'.repeat(40);
+    const routed = (routes, logged, seen = []) => ({ repo: 'askalf/r', readToken: 'r', sleep: async () => {}, now: () => 0, log: (l) => logged.push(l),
+      fetch: async (url) => {
+        seen.push(new URL(url).pathname);
+        const key = Object.keys(routes).find((k) => new URL(url).pathname.endsWith(k));
+        const body = key === undefined ? 404 : routes[key];
+        return typeof body === 'number'
+          ? { ok: false, status: body, headers: new Headers(), json: async () => ({ message: 'x' }), text: async () => 'x' }
+          : { ok: true, status: 200, headers: new Headers(), json: async () => body, text: async () => '' };
+      } });
+    const own = { files: [row('src/b.js')], baseSha: BASE };
+    const sinceRoute = `/compare/${L}...${HEAD}`;
+    const beforeRoute = `/compare/${BASE}...${L}`;
+    const logged = [];
+    const merged = await deltaSince(routed({ [sinceRoute]: { status: 'ahead', files: [row('src/b.js'), row('docs/base.md'), row('package-lock.json')] }, [beforeRoute]: { status: 'ahead', files: [row('src/b.js')] } }, logged), [ask('x')], HEAD, own);
+    check('deltaSince with the PR\'s files: a file only a merge of the base brought is left out of the delta, and a log line counts them',
+      merged?.head === L && merged.files.map((f) => f.filename).join() === 'src/b.js' && logged.some((l) => /^2 file\(s\) of the change since aaaaaaa are not this pull request's \(a merge of its base brought them\), so the delta leaves them out$/.test(l)));
+    const dropped = await deltaSince(routed({ [sinceRoute]: { status: 'ahead', files: [row('src/b.js'), row('src/dropped.js')] }, [beforeRoute]: { status: 'ahead', files: [row('src/b.js'), row('src/dropped.js')] } }, []), [ask('x')], HEAD, own);
+    check('...while a file the PR changed at the head last judged and has since dropped stays: dropping it is what moved',
+      dropped?.files.map((f) => f.filename).join() === 'src/b.js,src/dropped.js');
+    const onlyBase = await deltaSince(routed({ [sinceRoute]: { status: 'ahead', files: [row('docs/base.md')] }, [beforeRoute]: { status: 'ahead', files: [row('src/b.js')] } }, []), [ask('x')], HEAD, own);
+    check('...and a merge that moved nothing of the PR\'s is no delta: the whole change is shown', onlyBase === null);
+    const blind = [];
+    const unread = await deltaSince(routed({ [sinceRoute]: { status: 'ahead', files: [row('src/b.js'), row('docs/base.md')] } }, blind), [ask('x')], HEAD, own);
+    const cut = await deltaSince(routed({ [sinceRoute]: { status: 'ahead', files: [row('src/b.js'), row('docs/base.md')] }, [beforeRoute]: { status: 'ahead', files: Array.from({ length: COMPARE_FILES_MAX }, (_, i) => row(`f${i}.js`)) } }, blind), [ask('x')], HEAD, own);
+    check('the PR\'s files at the head last judged unread, or at the compare cap: the delta keeps every file, and a log line says so',
+      unread?.files.length === 2 && cut?.files.length === 2 && blind.filter((l) => /are not known whole, so the delta keeps every file/.test(l)).length === 2);
+    const seen = [];
+    const inside = await deltaSince(routed({ [sinceRoute]: { status: 'ahead', files: [row('src/b.js')] } }, [], seen), [ask('x')], HEAD, own);
+    check('a delta of the PR\'s own files only reads no second compare', inside?.files.length === 1 && seen.length === 1 && seen[0].endsWith(sinceRoute));
+    const plain = await deltaSince(routed({ [sinceRoute]: { status: 'ahead', files: [row('docs/base.md')] } }, []), [ask('x')], HEAD);
+    check('without the PR\'s files the delta is the compare as it stands', plain?.files.map((f) => f.filename).join() === 'docs/base.md');
+    const BASE_FILE = [{ filename: 'docs/base.md', status: 'modified', additions: 1, deletions: 0, patch: '@@ -1 +1,2 @@\n # Base\n+Written on main.' }];
+    const { ctx, calls } = world({ reviews: [ask('x')], compare: (p) => (p.includes(`/compare/${BASE}...`) ? [] : [...DELTA, ...BASE_FILE]), turns: [submit(APPROVE)] });
+    await runReview(ctx);
+    const brief = calls.model[0].messages[0].content;
+    check('end to end, a merge of the base since the review: the delta shows the PR\'s file and not the base\'s',
+      brief.includes('Diff since the last review, at aaaaaaa') && brief.includes('+const z = 3;') && !brief.includes('Written on main.') && calls.compares === 2);
   }
 }
 

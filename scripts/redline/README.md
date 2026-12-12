@@ -72,7 +72,10 @@ removes the container and its volume.
 Rounds. A round after an earlier verdict reads the delta first: the brief's diff is GitHub's
 compare of the head Redline last judged and this one, and the whole change against the base is one
 `redline_diff` call away (every file, or one path); a finding may quote either, since both are in
-the corpus. A first review, or a delta that cannot be read, shows the whole change. The brief asks
+the corpus. A first review, or a delta that cannot be read, shows the whole change. The delta
+holds only files the pull request changes, at this head or at the head last judged: a merge of the
+base branch puts the base's own files in the compare, and those were reviewed where they landed.
+When nothing of the pull request's moved, the whole change is shown. The brief asks
 for every blocking finding the diff grounds in the one review. Its section on the earlier reviews
 opens with the count of the rounds so far, the count the round cap uses: it shows only the newest
 three of the earlier requests, and a review given those and no count took them for all there

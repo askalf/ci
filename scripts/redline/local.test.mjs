@@ -520,6 +520,41 @@ const unpacked = mkdtempSync(join(tmpdir(), 'redline-local-in-'));
   check('pack: an earlier head with the same tree as HEAD is no delta', gd('rev-parse', 'HEAD').trim() !== NEW_D
     && buildChange(rd, { base: 'main', repo: 'askalf/r', earlier: [asked(NEW_D)] }).since === null
     && buildChange(rd, { base: 'main', repo: 'askalf/r', earlier: [asked(OLD_D)] }).since?.files.length === 1);
+  {
+    // A merge of main since the review: the trees then differ in main's files too.
+    const rm = mkdtempSync(join(tmpdir(), 'redline-local-merge-'));
+    const gm = (...args) => git(rm, args);
+    gm('init', '-q', '-b', 'main');
+    gm('config', 'user.name', 'tester');
+    gm('config', 'user.email', 'tester@example.invalid');
+    gm('config', 'core.autocrlf', 'false');
+    writeFileSync(join(rm, 'base.js'), 'export const base = 0;\n');
+    gm('add', '-A');
+    gm('commit', '-q', '-m', 'base');
+    gm('checkout', '-q', '-b', 'feat');
+    writeFileSync(join(rm, 'a.js'), 'export const a = 1;\n');
+    writeFileSync(join(rm, 'drop.js'), 'export const drop = 1;\n');
+    gm('add', '-A');
+    gm('commit', '-q', '-m', 'first');
+    const R1 = gm('rev-parse', 'HEAD').trim();
+    gm('checkout', '-q', 'main');
+    writeFileSync(join(rm, 'base.js'), 'export const base = 1;\n');
+    writeFileSync(join(rm, 'main.js'), 'export const main = 1;\n');
+    gm('add', '-A');
+    gm('commit', '-q', '-m', 'main moves');
+    gm('checkout', '-q', 'feat');
+    writeFileSync(join(rm, 'a.js'), 'export const a = 2;\n');
+    rmSync(join(rm, 'drop.js'));
+    gm('add', '-A');
+    gm('commit', '-q', '-m', 'fix, and drop drop.js');
+    const R2 = gm('rev-parse', 'HEAD').trim();
+    gm('merge', '-q', '--no-edit', 'main');
+    const moved = buildChange(rm, { base: 'main', repo: 'askalf/r', earlier: [asked(R1)] }).since;
+    check('pack: after a merge of main, the delta leaves out main\'s files and keeps the change\'s own, a dropped file included',
+      moved?.head === R1 && moved.files.map((f) => f.filename).sort().join() === 'a.js,drop.js');
+    check('pack: a merge of main that moved nothing of the change\'s is no delta', buildChange(rm, { base: 'main', repo: 'askalf/r', earlier: [asked(R2)] }).since === null);
+    rmSync(rm, { recursive: true, force: true });
+  }
   const cD = buildChange(rd, { base: 'main', repo: 'askalf/r', earlier: [asked(OLD_D)] });
   check('checkChange: a delta needs a full head sha and files; none at all passes',
     !checkChange(cD).error && !checkChange({ ...cD, since: null }).error && !checkChange((({ since, ...rest }) => rest)(cD)).error
