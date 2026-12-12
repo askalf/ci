@@ -1387,16 +1387,16 @@ export function buildBrief({ pr, files, headSha, review, items, plan, installNot
 // ---------- processes ----------
 
 /**
- * The environment of every child (install, run, git): PATH, a scratch HOME and TMPDIR, CI=1 and
- * nothing else, so the GitHub token and the model key in this process never reach a command the
- * model chose. DARIO_IGNORE_CC_CREDENTIALS keeps dario's own suite from touching the runner's
- * credentials. On Windows the system variables a process needs to start are kept.
+ * The environment of every child (install, run, git): PATH, a scratch HOME, a TMPDIR (`tmp`, the
+ * HOME unless given), CI=1 and nothing else, so the GitHub token and the model key in this process
+ * never reach a command the model chose. DARIO_IGNORE_CC_CREDENTIALS keeps dario's own suite from
+ * touching the runner's credentials. On Windows the system variables a process needs to start are kept.
  */
-export function childEnv(env, home, proxy = '') {
-  const out = { PATH: env.PATH ?? env.Path ?? '', HOME: home, TMPDIR: home, LANG: 'C.UTF-8', CI: '1', NO_COLOR: '1', DARIO_IGNORE_CC_CREDENTIALS: '1', ...proxyEnv(proxy) };
+export function childEnv(env, home, proxy = '', tmp = home) {
+  const out = { PATH: env.PATH ?? env.Path ?? '', HOME: home, TMPDIR: tmp, LANG: 'C.UTF-8', CI: '1', NO_COLOR: '1', DARIO_IGNORE_CC_CREDENTIALS: '1', ...proxyEnv(proxy) };
   if (process.platform === 'win32') {
     for (const k of ['SYSTEMROOT', 'SystemRoot', 'PATHEXT', 'COMSPEC', 'ComSpec']) if (env[k]) out[k] = env[k];
-    Object.assign(out, { TEMP: home, TMP: home, USERPROFILE: home });
+    Object.assign(out, { TEMP: tmp, TMP: tmp, USERPROFILE: home });
   }
   return out;
 }
@@ -1889,7 +1889,11 @@ export async function workCheckout(ctx, job) {
   // beside the checkout, in the job's workspace; this process's own (gitHome) stay in /tmp.
   const runTmp = via ? dirname(realpathSync(root)) : tmpdir();
   const home = mkdtempSync(join(runTmp, 'redline-fix-home-'));
-  const cenv = childEnv(ctx.env ?? process.env, home, ctx.proxy);
+  // The commands' TMPDIR. Through FIX_RUN_VIA it is /tmp, which the host gives each command of its
+  // own: a directory in the workspace is too long a prefix for a unix socket (108 bytes in all, and
+  // Node cuts a longer path short without a word, so two sockets made there can get one name).
+  const childTmp = (dir) => (via ? '/tmp' : dir);
+  const cenv = childEnv(ctx.env ?? process.env, home, ctx.proxy, childTmp(home));
   const sudoEnv = { PATH: cenv.PATH };
   const me = userInfo().username;
   // git as this account reads no configuration the checkout's commands can write: a HOME of its
@@ -2192,7 +2196,7 @@ export async function workCheckout(ctx, job) {
           shutOut();
         }
         workDirs.push(dir, gateHome);
-        const env = { ...childEnv(ctx.env ?? process.env, gateHome, ctx.proxy), ...(withRun ? { GIT_CONFIG_GLOBAL: gitTrust } : {}) };
+        const env = { ...childEnv(ctx.env ?? process.env, gateHome, ctx.proxy, childTmp(gateHome)), ...(withRun ? { GIT_CONFIG_GLOBAL: gitTrust } : {}) };
         const gexec = (argv, seconds, extraEnv = {}, net = false) => { const r = run(dir, { ...env, ...extraEnv }, argv, seconds, prefixFor(net)); settle(); return r; };
         // A step with no time left is a failed step: a change is never reported without its tests.
         const step = (stage, argv, cap, extraEnv = {}, net = false) => {
