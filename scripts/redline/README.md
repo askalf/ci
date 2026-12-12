@@ -765,7 +765,10 @@ Each exec runner needs, on its host:
   when it is set up (a request made as the run account, with and without `--net`, is refused);
   `fix.mjs` cannot tell a refusal from a request whose own client the host's kill took. A command there sees the job's workspace but not necessarily
   the runner's `/tmp`, so the directories the run account is given are made in the workspace,
-  beside the checkout. An env file names `FIX_RUN_AS` or `FIX_RUN_VIA`, not both.
+  beside the checkout. Its `TMPDIR` is `/tmp`, though, which the host must give each command of its
+  own: a directory in the workspace is too long a prefix for a unix socket path (108 bytes in all,
+  and Node cuts a longer one short without an error, so two sockets a test makes there can get one
+  name). An env file names `FIX_RUN_AS` or `FIX_RUN_VIA`, not both.
 - **ACLs**, for `setfacl`, on a filesystem mounted with ACL support. Every directory above the
   runner's work directory, and the tool cache setup-node installs into, must be searchable by the
   run account. The run account cannot write `.git`, so a test that runs git in the checkout fails

@@ -798,6 +798,8 @@ console.log('\n  the run account and the proxy');
     ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'npm_config_proxy', 'npm_config_https_proxy', 'YARN_HTTP_PROXY', 'YARN_HTTPS_PROXY'].every((k) => p[k] === 'http://127.0.0.1:3128')
       && p.NO_PROXY === '' && p.no_proxy === '' && Object.keys(proxyEnv('')).length === 0);
   check('the children\'s environment carries the proxy when there is one', childEnv({ PATH: '/bin' }, '/h', 'http://p:1').HTTPS_PROXY === 'http://p:1' && !('HTTPS_PROXY' in childEnv({ PATH: '/bin' }, '/h')));
+  check('the children\'s TMPDIR is their HOME unless one is given', childEnv({ PATH: '/bin' }, '/h').TMPDIR === '/h'
+    && childEnv({ PATH: '/bin' }, '/h', '', '/tmp').TMPDIR === '/tmp' && childEnv({ PATH: '/bin' }, '/h', '', '/tmp').HOME === '/h');
 }
 
 console.log('\n  credentials');
@@ -1823,6 +1825,8 @@ if (!gitOk) {
           installs.length === 2 && installs.every((l) => /^via --net -- env -i /.test(l)) && ran.filter((l) => l.startsWith('via --net ')).length === 2
             && ran.some((l) => /^via -- env -i .*timeout -k 10 \d+ node test\.mjs$/.test(l)) && ran.some((l) => /^via -- env -i .*timeout -k 10 \d+ npm test$/.test(l))
             && ran.every((l) => !/GH_READ_TOKEN|DARIO_API_KEY/.test(l)));
+        check('through it every command\'s TMPDIR is /tmp, the host\'s own for each command, and its HOME stays beside the checkout',
+          ran.length > 0 && ran.every((l) => / TMPDIR=\/tmp /.test(l) && new RegExp(` HOME=${ws}/redline-(fix|gate)-home-`).test(l)), ran.slice(0, 2).join(' | '));
         check('after every command one more through it must succeed before modes are reset; no kill -1 and no ps',
           ran.every((l) => { const i = calls.indexOf(l); return calls[i + 1] === 'via -- true' && /^via -- chmod -R g-x,u\+rwX /.test(calls[i + 2]) && /^via -- setfacl -R -m u:[^:]+:rwX,d:u:[^:]+:rwX /.test(calls[i + 3]); })
             && !calls.some((l) => /kill -KILL -1/.test(l)) && !calls.some((l) => l.startsWith('ps ')));
