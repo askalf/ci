@@ -450,7 +450,7 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
-function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [] } = {}) {
+function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [], diff = null } = {}) {
   const calls = { posted: [], model: [], keys: [], sleeps: 0 };
   let headReads = 0;
   const json = (body, status = 200, headers = {}) => ({ ok: status < 300, status, headers: new Headers(headers), json: async () => body, text: async () => JSON.stringify(body) });
@@ -502,6 +502,11 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
       return json({ total_count: kept.length, workflow_runs: kept.slice((page - 1) * size, page * size) });
     }
     if (/\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}$/.test(p) && compare) { calls.compares = (calls.compares ?? 0) + 1; const out = typeof compare === 'function' ? compare(p) : compare; return json(Array.isArray(out) ? { status: 'ahead', files: out } : out); }
+    // With pins set, the diff of the reviewed head: diff (a list, or a status) or else the PR's files.
+    if (pins && p === `/repos/askalf/r/compare/${BASE}...${HEAD}`) {
+      calls.headDiffs = (calls.headDiffs ?? 0) + 1;
+      return typeof diff === 'number' ? json({ message: 'down' }, diff) : json({ status: 'ahead', files: diff ?? files });
+    }
     const pinCompare = /^\/repos\/askalf\/ci\/compare\/([0-9a-f]{40})\.\.\.(main|[0-9a-f]{40})$/.exec(p);
     if (pinCompare && pins) {
       calls.pinCompares = (calls.pinCompares ?? 0) + 1;
@@ -2287,6 +2292,27 @@ console.log('\n  pin bump');
       const swapped = await pinApproval(ctx, [wf(`@@ -1 +1 @@\n${use('-', ACT1, A)}\n${use('+', ACT2, B)}`)]);
       check('pins moved in place and forward on main can be approved; a change with any other file, or a swapped pin, cannot',
         ok.ok && JSON.stringify(ok.shas) === JSON.stringify([B]) && !notPins.ok && !swapped.ok);
+      const C = 'c'.repeat(40);
+      const caller = (patch) => ({ filename: '.github/workflows/redline.yml', status: 'modified', patch });
+      const glued = { ...bump(), patch: bump().patch.replace(`@${B}  # main`, `@${B}# main`) };
+      const gluedAction = wf(`@@ -1 +1 @@\n${use('-', ACT1, A)}\n${use('+', ACT1, B).replace(' # main', '# main')}`);
+      const gluedRef = caller(bump().patch.replace(`+      redline-ref: ${B}`, `+      redline-ref: ${B}# main`));
+      const halfQuoted = caller(bump().patch.replace(`+      redline-ref: ${B}`, `+      redline-ref: '${B}`).replace(`-      redline-ref: ${A}`, `-      redline-ref: '${A}`));
+      const refOnly = caller(`@@ -1 +1 @@\n-      redline-ref: ${A}\n+      redline-ref: ${B}`);
+      const callOnly = caller(`@@ -1 +1 @@\n-    uses: askalf/ci/.github/workflows/redline-review.yml@${A}\n+    uses: askalf/ci/.github/workflows/redline-review.yml@${B}`);
+      const split = caller(bump().patch.replace(`+      redline-ref: ${B}`, `+      redline-ref: ${C}`));
+      const nbspAction = wf(`@@ -1 +1 @@\n${use('-', ACT1, A)}\n${use('+', ACT1, B).replace(' # main', '\u00a0# main')}`);
+      const nbspCall = { ...bump(), patch: bump().patch.replace(`@${B}  # main`, `@${B}\u00a0# main`) };
+      const W = 'askalf/ci/.github/workflows/redline-review.yml';
+      // Two jobs: the first job's call and the second job's redline-ref move, to one sha.
+      const crossJobs = caller(`@@ -1,9 +1,9 @@\n   one:\n-    uses: ${W}@${A}\n+    uses: ${W}@${B}\n     with:\n       redline-ref: ${A}\n   two:\n     uses: ${W}@${A}\n     with:\n-      redline-ref: ${A}\n+      redline-ref: ${B}`);
+      const results = [];
+      for (const f of [glued, gluedAction, gluedRef, halfQuoted, refOnly, callOnly, split, nbspAction, nbspCall, crossJobs]) results.push(await pinApproval(ctx, [f]));
+      check('a no-break space between the sha and its comment is not a pin, and a call and redline-ref of two jobs are not a pair',
+        !pinOnly([nbspAction]) && pinMoves([nbspAction]) === null && !pinOnly([nbspCall]) && !reviewModule.pairedPins([crossJobs]));
+      check('a comment glued to the sha, a quote that does not close, or a call and redline-ref that do not move together to one commit is not approved without a read',
+        results.every((x) => !x.ok) && !pinOnly([glued]) && !pinOnly([gluedAction]) && pinMoves([glued]) === null && pinMoves([halfQuoted]) === null
+        && !reviewModule.pairedPins([refOnly]) && !reviewModule.pairedPins([callOnly]) && !reviewModule.pairedPins([split]) && reviewModule.pairedPins([bump()]));
     }
     {
       const { ctx, calls } = world({ files: [bump()], pins: good, turns: readTurns });
@@ -2353,6 +2379,31 @@ console.log('\n  pin bump');
       ctx.pinApproval = true;
       const r = await runReview(ctx);
       check('a re-run does not give the approval twice', r.outcome === 'existing' && r.verdict === 'APPROVE' && r.url === 'https://x/review/9' && calls.posted.length === 0 && calls.model.length === 0);
+    }
+    {
+      const given = { user: { login: REVIEWER_LOGIN }, state: 'APPROVED', commit_id: HEAD, body, html_url: 'https://x/review/9' };
+      const { ctx, calls } = world({ files: [bump()], pins: good, reviews: [given], turns: readTurns });
+      ctx.pinApproval = true; ctx.reread = true;
+      const r = await runReview(ctx);
+      check('a re-read of a pin bump already approved without a read is read by the model',
+        r.outcome === 'posted' && calls.model.length > 0 && (calls.pinCompares ?? 0) === 0 && calls.posted.length === 1 && !calls.posted[0].body.startsWith('**Deterministic approval'));
+    }
+    for (const [name, diff] of [
+      ['a PR file list of pins while the diff of the reviewed head changes code', [bump(), { filename: 'src/b.js', status: 'modified', patch: PATCH }]],
+      ['a diff of the reviewed head that cannot be read', 500],
+      ['a diff of the reviewed head at the compare file cap', Array.from({ length: 300 }, () => bump())],
+    ]) {
+      const { ctx, calls } = world({ files: [bump()], pins: good, diff, turns: readTurns });
+      ctx.pinApproval = true;
+      const r = await runReview(ctx);
+      check(`${name}: no approval without a read, the model reads the head`, r.outcome === 'posted' && calls.headDiffs >= 1 && calls.model.length > 0 && !calls.posted[0].body.startsWith('**Deterministic approval'));
+    }
+    {
+      const { ctx, calls } = world({ files: [bump()], pins: good, reviews: [], turns: readTurns });
+      ctx.pinApproval = true; ctx.reread = true;
+      const r = await runReview(ctx);
+      check('a re-read of a pin bump with no approval yet is read by the model too',
+        r.outcome === 'posted' && calls.model.length > 0 && (calls.pinCompares ?? 0) === 0 && calls.posted.length === 1 && !calls.posted[0].body.startsWith('**Deterministic approval'));
     }
   }
 

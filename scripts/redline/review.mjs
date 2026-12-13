@@ -2168,10 +2168,17 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 const PIN_CALLERS = new Set(CALLERS.map((c) => c.path));
 // The lines pin.mjs writes in a caller file: a pinned call of one of the reusable workflows, the
 // redline-ref input naming the same commit, and comments.
-const PIN_LINE = new RegExp(`^\\s*(?:uses: (?:${CALLERS.map((c) => escapeRe(c.workflow)).join('|')})@[0-9a-f]{40}|redline-ref: ['"]?[0-9a-f]{40}['"]?)?\\s*(?:#.*)?$`);
+// The commit must be the whole YAML value. YAML separates only by space and tab: indentation is
+// spaces, and a comment's `#` follows a space or tab. Any other character next to the sha, such
+// as `#` or a no-break space, makes the value a ref other than the sha, so such a line is no pin.
+const CALL_WORKFLOWS = CALLERS.map((c) => escapeRe(c.workflow)).join('|');
+const PIN_LINE = new RegExp(`^ *(?:(?:uses: (?:${CALL_WORKFLOWS})@[0-9a-f]{40}|redline-ref: (?:'[0-9a-f]{40}'|"[0-9a-f]{40}"|[0-9a-f]{40}))(?:[ \\t]+#.*)?|#.*)?[ \\t]*\\r?$`);
 // The line `pin.mjs --action` writes in a workflow: one of askalf/ci's step actions pinned to a
 // commit, or a comment. A bump wave moves them together with the Redline pins.
-const ACTION_PIN_LINE = new RegExp(`^\\s*(?:(?:- )?uses: (?:${ACTIONS.map(escapeRe).join('|')})@[0-9a-f]{40})?\\s*(?:#.*)?$`);
+const ACTION_PIN_LINE = new RegExp(`^ *(?:(?:- )?uses: (?:${ACTIONS.map(escapeRe).join('|')})@[0-9a-f]{40}(?:[ \\t]+#.*)?|#.*)?[ \\t]*\\r?$`);
+// A caller's call of its reusable workflow, and the redline-ref that names the same commit.
+const CALL_PIN = new RegExp(`^( *)uses: (?:${CALL_WORKFLOWS})@([0-9a-f]{40})(?:[ \\t]+#.*)?[ \\t]*\\r?$`);
+const REF_PIN = /^( *)redline-ref: (['"]?)([0-9a-f]{40})\2(?:[ \t]+#.*)?[ \t]*\r?$/;
 const WORKFLOW_FILE = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 
 /**
@@ -2192,7 +2199,9 @@ export function pinOnly(files) {
 
 // A pin line as pinMoves reads it: what stays (indentation, the workflow or action path, or the
 // redline-ref key and its quote), the commit, and a comment that is free to change.
-const MOVED_PIN_LINE = /^(\s*(?:- )?uses: [\w.-]+\/[\w./-]+@|\s*redline-ref: ['"]?)([0-9a-f]{40})(['"]?)\s*(?:#.*)?$/;
+// The commit must be the whole YAML value: a closing quote only where one opened, and a comment
+// only after a space or tab.
+const MOVED_PIN_LINE = /^( *(?:- )?uses: [\w.-]+\/[\w./-]+@| *redline-ref: ['"]?)([0-9a-f]{40})(['"]?)(?:[ \t]+#.*)?[ \t]*\r?$/;
 
 /**
  * The pins a change moves, as [{ from, to }] in patch order, or null when any changed line is
@@ -2223,12 +2232,58 @@ export function pinMoves(files) {
         continue;
       }
       const m = MOVED_PIN_LINE.exec(l.slice(1));
-      if (!m) return null;
+      if (!m || m[3] !== (/['"]$/.test(m[1]) ? m[1].slice(-1) : '')) return null;
       (l[0] === '+' ? added : removed).push({ key: m[1] + m[3], sha: m[2] });
     }
     if (!closeRun()) return null;
   }
   return moves;
+}
+
+/**
+ * True when every call of a reusable workflow a patch adds is followed, in the same hunk and the
+ * same job, by an added redline-ref at the same commit, and every added redline-ref follows such a
+ * call: the layout pin.mjs writes (uses, then with:, then redline-ref, indented under it). No line
+ * between them may be indented less than the call, which would be another job. So a workflow and
+ * the script it fetches are never left at different commits, and any other layout is read. Pure.
+ */
+export function pairedPins(files) {
+  return (files ?? []).every((f) => {
+    let open = null;
+    for (const l of String(f?.patch ?? '').split('\n')) {
+      if (l.startsWith('@@')) { if (open) return false; continue; }
+      if (l.startsWith('\\') || l.startsWith('-')) continue;
+      const t = l.slice(1);
+      if (l.startsWith('+') && !l.startsWith('+++ ')) {
+        const call = CALL_PIN.exec(t);
+        if (call) { if (open) return false; open = { indent: call[1].length, sha: call[2] }; continue; }
+        const ref = REF_PIN.exec(t);
+        if (ref) {
+          if (!open || ref[3] !== open.sha || ref[1].length <= open.indent) return false;
+          open = null;
+          continue;
+        }
+      }
+      if (open && t.trim() && !t.trim().startsWith('#') && /^ */.exec(t)[0].length < open.indent) return false;
+    }
+    return open === null;
+  });
+}
+
+/**
+ * The files of the diff from `baseSha` to `headSha`, both fixed, as { files } or { why } when the
+ * diff cannot be read whole. The pull request's file list can describe a later head than the one
+ * reviewed; this one is bound to the head an approval names.
+ */
+export async function headDiff(ctx, baseSha, headSha) {
+  try {
+    const c = await gh(ctx, `/repos/${ctx.repo}/compare/${baseSha}...${headSha}`);
+    if (!Array.isArray(c?.files)) return { why: `the diff of ${headSha.slice(0, 7)} lists no files` };
+    if (c.files.length >= COMPARE_FILES_MAX) return { why: `the diff of ${headSha.slice(0, 7)} reaches the compare endpoint's file cap` };
+    return { files: c.files };
+  } catch (e) {
+    return { why: `the diff of ${headSha.slice(0, 7)} could not be read (${e.message})` };
+  }
 }
 
 /**
@@ -2246,6 +2301,7 @@ export async function pinApproval(ctx, files) {
   const moves = pinOnly(files) ? pinMoves(files) : null;
   const shas = [...new Set((moves ?? []).map((m) => m.to))];
   if (!moves || moves.length === 0) return { ok: false, shas, why: 'the change is not only pins moved in place' };
+  if (!pairedPins(files)) return { ok: false, shas, why: 'a call of a reusable workflow and its redline-ref do not move together to one commit' };
   const status = async (base, head) => String((await gh(ctx, `/repos/${CI_REPO}/compare/${base}...${head}`))?.status ?? '');
   try {
     for (const sha of shas) {
@@ -2642,9 +2698,11 @@ export async function runReview(ctx) {
 
   // A lens set to approve pin moves does so here, with no model call, once every pin is
   // seen to move in place and forward along the tooling repository's main. Anything short of
-  // that is read like any other head.
-  if (ctx.pinApproval && pinOnly(files)) {
-    const pins = await pinApproval(ctx, files);
+  // that is read like any other head, and so is a re-read: a person asked for a model's read.
+  // The approval is judged on the diff of the head it names, not on the PR's file list.
+  if (ctx.pinApproval && !ctx.reread && pinOnly(files)) {
+    const diff = await headDiff(ctx, pr.base.sha, headSha);
+    const pins = diff.files ? await pinApproval(ctx, diff.files) : { ok: false, why: diff.why };
     if (pins.ok) {
       // It is no standing verdict (verdictAtHead passes a deterministic approval over), so a
       // re-run comes here again: the approval already at this head is kept, not given twice.
