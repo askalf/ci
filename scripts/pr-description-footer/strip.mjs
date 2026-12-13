@@ -13,10 +13,18 @@
 //
 // A sweep and not a pull request event: GitHub has no conditional update for a description. A
 // write is the whole text, made from a read a moment earlier, and an edit somebody saves in between
-// is overwritten with nothing left to show it happened (review on askalf/dario#2065). So nothing
-// here runs when a pull request opens or is edited. pr-description-footer.yml runs this when
-// somebody dispatches it, for pull requests whose descriptions are done being edited: the session
-// that wrote one, once its text is final, or a maintainer over a list.
+// is overwritten: the description shows the older text, and only its edit history on GitHub still
+// holds the newer one (review on askalf/dario#2065). So nothing here runs when a pull request opens
+// or is edited. pr-description-footer.yml runs this when somebody dispatches it with pull request
+// numbers.
+//
+// A dispatch narrows that overlap and does not close it, so "done being edited" is checked and not
+// taken on trust: a description is written only when its pull request is closed and nothing has
+// touched the pull request for ten minutes (no edit, comment, push, label or review, by GitHub's
+// updated_at). A footer on a pull request that is open, or was touched since, is reported and left,
+// and the run fails so the miss is seen; run it again later. What remains is somebody saving an
+// edit to a closed, quiet pull request in the instant between this script's read and its write, and
+// the description's edit history keeps what such a write replaced.
 //
 // The rule: a pull request whose head is a branch of this repository, whose description ends with
 // the footer line, loses that line, and the `---` rule above it when the rule stands alone (a blank
@@ -31,8 +39,9 @@
 // CLI: GITHUB_REPOSITORY=owner/name PR_NUMBERS="12 14" GITHUB_TOKEN=<token> node scripts/pr-description-footer/strip.mjs
 // PR_NUMBERS is separated by spaces or commas; the token needs pull-requests: write to edit a
 // description; DRY_RUN, set to anything, reports and writes nothing.
-// Exit 0 when every pull request named was read and left right, 1 when any was not, or when
-// PR_NUMBERS names none or holds anything but numbers.
+// Exit 0 when every pull request named was read and left right, 1 when any was not (a read or a
+// write failed, or a footer was left because the pull request is open or was just touched), or
+// when PR_NUMBERS names none or holds anything but numbers.
 import { pathToFileURL } from 'node:url';
 
 // The line the proxy appends. Its link is the plain one on a public
@@ -91,6 +100,22 @@ export function parseNumbers(raw) {
   return [...new Set(parts.map(Number))];
 }
 
+/** How long a closed pull request must have gone untouched before its description is written. */
+export const QUIET_MS = 10 * 60 * 1000;
+
+/**
+ * Why `pr`'s description may not be written at `now` (ms), or null when it may: the pull request
+ * is closed and its updated_at is at least QUIET_MS old. An updated_at that cannot be read, or
+ * one ahead of `now`, is not quiet. Pure. Exported for the unit test.
+ */
+export function notDone(pr, now) {
+  if (pr?.state !== 'closed') return 'the pull request is not closed';
+  const touched = Date.parse(pr?.updated_at ?? '');
+  if (!Number.isFinite(touched)) return 'its updated_at cannot be read';
+  if (now - touched < QUIET_MS) return `it was touched at ${pr.updated_at}, less than ${QUIET_MS / 60000} minutes ago`;
+  return null;
+}
+
 /** The live GitHub calls, in one object so the test can replace them. */
 function restApi(env) {
   const headers = {
@@ -113,7 +138,7 @@ function restApi(env) {
 }
 
 /** 0 when every PR named was read and left right, 1 when any was not. */
-export async function main(env = process.env, api = restApi(env)) {
+export async function main(env = process.env, api = restApi(env), now = Date.now) {
   const repo = env.GITHUB_REPOSITORY || '';
   let numbers;
   try {
@@ -136,6 +161,12 @@ export async function main(env = process.env, api = restApi(env)) {
       const stripped = stripFooter(body);
       if (stripped === body) {
         console.log(`#${number}: no footer at the end of the description.`);
+        continue;
+      }
+      const held = notDone(pr, now());
+      if (held) {
+        failed++;
+        console.error(`::error::#${number}: footer found and left: ${held}. Run this again once the pull request is closed and ${QUIET_MS / 60000} minutes quiet.`);
         continue;
       }
       if (env.DRY_RUN) {

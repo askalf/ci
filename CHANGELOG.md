@@ -19,10 +19,12 @@ names the commit's date and the pull request it came from.
   because its pattern wants a word boundary before "generated" and the line opens with an
   underscore. `pr-description-footer.yml` runs `scripts/pr-description-footer/strip.mjs` over the
   pull request numbers it is dispatched with: a description from a branch of this repository
-  that ends with the footer loses it, and the rule above it when that rule stands alone. It runs
-  on no pull request event, because GitHub has no conditional update for a description and a
-  write made from an earlier read overwrites an edit saved in between. A fork's description and
-  every comment are left as they are. No caller runs it, so no pin moves.
+  that ends with the footer loses it, and the rule above it when that rule stands alone. GitHub
+  has no conditional update for a description, and a write made from an earlier read overwrites
+  an edit saved in between. So it runs on no pull request event, and it writes only to a pull
+  request that is closed and that nothing has touched for ten minutes; a footer on any other is
+  reported and left, and that run fails. A fork's description and every comment are left as
+  they are. No caller runs it, so no pin moves.
 
 - A pull request that moves a pin is reviewed with what the pin brings in. A repository that pins
   a commit of another repository in a file passes `pin-file`, `pin-repo` and the `pin-read-token`
