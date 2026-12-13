@@ -257,9 +257,20 @@ console.log('\n  submission, verdict and body');
   const onlyBody = checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [onBody], rule: 'misleading-text' }).review;
   check('a misleading-text finding on the PR description is reported as minor, and a review held only by it approves',
     onlyBody.findings[0].severity === 'minor' && onlyBody.verdict === 'APPROVE' && finalVerdict(onlyBody) === 'APPROVE');
-  check('the description goes by its whole label, with an optional line; a commit message, a doc, or a file whose name begins the same way does not',
+  check('the description goes by its whole label, with an optional line; a commit message or a source file whose name begins the same way does not',
     ['PR description', 'pr description:12', 'Pull request body', 'pull-request text', ' PR text '].every((file) => checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...onBody, file }] }).review.findings[0].severity === 'minor')
-    && ['commit message', 'docs/README.md', 'src/pr-description.js', 'prbody.md', 'PR description.md', 'prbody/README.md', 'PR descriptions', 'PR description:12:3', 'PRdescription'].every((file) => checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...onBody, file }] }).review.findings[0].severity === 'blocking'));
+    && ['commit message', 'src/pr-description.js', 'PR descriptions', 'PR description:12:3', 'PRdescription'].every((file) => checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...onBody, file }] }).review.findings[0].severity === 'blocking'));
+  const severityOn = (file, rule = 'misleading-text') => checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...onBody, file, rule }] }).review.findings[0].severity;
+  check('a misleading-text finding on a documentation file is minor: Markdown anywhere and changelog fragments, with a ./ prefix or a :line',
+    ['docs/README.md', 'README.md', 'CHANGELOG.md', 'changelog.d/redline-x.md', 'changelog.d/notes.txt', './docs/guide.mdx', 'docs/a.md:12', 'prbody/README.md', 'PR description.md', 'Docs/A.MD']
+      .every((file) => severityOn(file) === 'minor'));
+  check('...but not under .github/, nor a file that only looks like one: those claims still block',
+    ['.github/pull_request_template.md', './.github/workflows/README.md', 'src/readme.js', 'docs/a.md.js', 'docs/a.markdown', 'changelog.d', 'src/changelog.d.js', 'docs/a.md:12:3']
+      .every((file) => severityOn(file) === 'blocking'));
+  check('...and on a documentation file only misleading-text eases: attribution, a secret, and harm to a reader still block',
+    ['ai-attribution', 'secret-exposure', 'lasting-harm', 'ordinary-use'].every((rule) => severityOn('docs/README.md', rule) === 'blocking'));
+  check('a review that asked for changes only on a documentation file is asked once which side is wrong, as for the description',
+    checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...onBody, file: 'docs/README.md' }], rule: 'misleading-text' }).descriptionOnly === true);
   check('a review that asked for changes only on the description says so, for the loop to ask about once',
     checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [onBody], rule: 'misleading-text' }).descriptionOnly === true
     && checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [onBody, wording] }).descriptionOnly === true
