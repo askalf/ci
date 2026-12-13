@@ -187,7 +187,7 @@ jobs:
 
       - name: Fetch the pin rewriter and main's history
         if: steps.guard.outputs.ok == 'true'
-        uses: askalf/ci/actions/checkout-with-retry@419fe1a7234b566fe2fa86a10cd337af58ec8844 # main 2026-12-13, askalf/ci#311
+        uses: askalf/ci/actions/checkout-with-retry@07944d67c52c7e77a2f31fcba62098c33b022a81 # main 2026-12-13, askalf/ci#315
         with:
           fetch-depth: 0
           # The called workflows too: the bump checks each caller grants what they ask for. The
