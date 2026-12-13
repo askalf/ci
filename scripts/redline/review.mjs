@@ -421,8 +421,8 @@ export function protectedFromCheckAttr(raw) {
 export const PROSE_RULES = new Set(['reads-as-generated', 'ai-attribution', 'misleading-text']);
 /**
  * The rules whose findings never block: how a sentence reads is a note for the author. Dashes are
- * public-text.mjs's, a check of its own. Attribution, secrets and a claim the code does not back
- * still block.
+ * public-text.mjs's, a check of its own. Attribution and secrets still block, and so does a claim
+ * the code does not back, except in the description and documentation files (isClaimFinding).
  */
 export const ADVISORY_RULES = new Set(['reads-as-generated']);
 
@@ -438,24 +438,40 @@ export const DESCRIPTION_FILE = /^(?:pr|pull[ -]request) (?:description|body|tex
 export const isDescriptionFinding = (f) => DESCRIPTION_FILE.test(String(f?.file ?? '').trim()) && f?.rule === 'misleading-text';
 
 /**
+ * A documentation file: a Markdown file (`.md`, `.mdx`) or a changelog fragment under `changelog.d/`,
+ * anywhere but under `.github/`, where templates and workflow notes sit beside what runs. The file
+ * may carry a `./` prefix and a `:<line>`. A `misleading-text` finding on such a file is a note for
+ * the author and never blocks, as on the description: the text is corrected in the next commit, and
+ * what the code does is reviewed at its own lines. Attribution, a secret, and harm to a reader who
+ * follows the text still block under their own rules. Pure.
+ */
+export const DOC_FILE = /^(?!\.github\/)(?:changelog\.d\/.+|.+\.mdx?)$/i;
+export const isDocClaimFinding = (f) => DOC_FILE.test(String(f?.file ?? '').trim().replace(/^\.\//, '').replace(/:\d+$/, '')) && f?.rule === 'misleading-text';
+/** A claim the code does not back, in the description or a documentation file: a note, never a block. Pure. */
+export const isClaimFinding = (f) => isDescriptionFinding(f) || isDocClaimFinding(f);
+
+/**
  * What the reviewer is told, once, when it asked for changes and every finding it asked with is
- * eased, a claim in the description among them. Such a review approves, and a defect in the code
- * that was written up as "the description promises this" would be approved with it. The reviewer
+ * eased, a claim in the description or a documentation file among them. Such a review approves, and a
+ * defect in the code that was written up as "the text promises this" would be approved with it. The reviewer
  * decides which side is wrong; a defect in the code goes to its code line. It is told about the
- * claims only: every finding, a secret in the description included, is then weighed by the
+ * claims only: every finding, a secret in that text included, is then weighed by the
  * review's rules as before, and those give the verdict.
  */
 export const DESCRIPTION_ONLY_NUDGE = 'Every finding that asks for changes here is of a kind that does not block, and at least one of them is a claim in '
-  + 'the pull request description that the code does not back. Such a claim does not block: the author corrects it with no commit, so this '
-  + 'review would be posted as an approval. For each such claim, decide which side is wrong. If the code would be a defect whatever the '
-  + 'description said, give the finding at its code line, quoted as any finding is (from the diff, or from a changed file the diff could not '
-  + 'show), with the severity the review rules give it there. '
-  + 'If the code is acceptable as it stands and the description says more than it does, keep the finding on the description with severity '
+  + 'the pull request description or in a documentation file that the code does not back. Such a claim does not block: the author corrects '
+  + 'the text, so this review would be posted as an approval. For each such claim, decide which side is wrong. If the code would be a defect '
+  + 'whatever the text said, give the finding at its code line, quoted as any finding is (from the diff, or from a changed file the diff could '
+  + 'not show), with the severity the review rules give it there. '
+  + 'If the code is acceptable as it stands and the text says more than it does, keep the finding where it is with severity '
   + 'minor. Then weigh every finding by the review rules as before and call redline_submit again, with the verdict they give and a summary '
   + 'that matches it.';
 
-/** The line an approval carries when the review asked for changes and every finding it asked with was eased, a description claim among them. */
+/** The line an approval carries when the review asked for changes and every finding it asked with was eased, a claim in the description or a documentation file among them. */
 export const DESCRIPTION_ONLY_NOTE = 'The review asked for changes only for findings that do not block: a claim in the pull request description '
+  + 'or in a documentation file that the code does not back, which is corrected in the text, or the wording of a sentence. This is an approval.';
+/** DESCRIPTION_ONLY_NOTE as bodies posted before documentation files were eased carry it: still a note to the fix lane. */
+const DESCRIPTION_ONLY_NOTE_BEFORE_DOCS = 'The review asked for changes only for findings that do not block: a claim in the pull request description '
   + 'that the code does not back, which is corrected with no commit, or the wording of a sentence. This is an approval.';
 
 /**
@@ -472,7 +488,7 @@ const NOTE_FORMS = [
   /^The review asked for changes but every blocking finding was about the wording of captured data\. Re-run the check\.$/,
   /^\d+ finding\(s\) given as blocking (?:is|are) listed under Minor: (?:after \d+ rounds? of requested changes, )?(?:it names no|none names a) ground a review (?:here|still) blocks on\.$/,
 ];
-export const isRedlineNote = (text) => [DESCRIPTION_ONLY_NOTE, GROUNDS_ONLY_NOTE, GROUNDS_RERUN_NOTE].includes(text) || NOTE_FORMS.some((re) => re.test(String(text)));
+export const isRedlineNote = (text) => [DESCRIPTION_ONLY_NOTE, DESCRIPTION_ONLY_NOTE_BEFORE_DOCS, GROUNDS_ONLY_NOTE, GROUNDS_RERUN_NOTE].includes(text) || NOTE_FORMS.some((re) => re.test(String(text)));
 
 // ---------- the grounds a finding blocks on ----------
 
@@ -737,7 +753,7 @@ export const TOOL_MARKUP = /<\/?(?:[a-z][\w-]*:)?(?:parameter|invoke|function_ca
 /**
  * Validate redline_submit input; returns { review, descriptionOnly } or { error }. descriptionOnly
  * is true when the review asked for changes, every finding it asked with was eased, and at least
- * one of them is a claim in the description: the review loop asks the reviewer about that once.
+ * one of them is a claim in the description or a documentation file (isClaimFinding): the review loop asks the reviewer about that once.
  */
 export function checkSubmission(input) {
   if (!input || typeof input !== 'object') return { error: 'redline_submit needs an object' };
@@ -777,11 +793,11 @@ export function checkSubmission(input) {
   // A wording finding is reported and never blocks, whatever severity the model gave it. A review
   // that asked for changes only for wording approves; one that asked with no blocking finding at
   // all, saying what it could not read, still asks.
-  const graded = findings.map((f) => ((ADVISORY_RULES.has(f.rule) || isDescriptionFinding(f)) && f.severity === 'blocking' ? { ...f, severity: 'minor' } : f));
+  const graded = findings.map((f) => ((ADVISORY_RULES.has(f.rule) || isClaimFinding(f)) && f.severity === 'blocking' ? { ...f, severity: 'minor' } : f));
   const eased = input.verdict === 'REQUEST_CHANGES' && blocked && !graded.some((f) => f.severity === 'blocking');
   // round-cap is renderCapBody's footer alone: a submitted review never carries it.
   const rule = !eased && typeof input.rule === 'string' && /^[a-z0-9-]{1,40}$/.test(input.rule) && input.rule !== ROUND_CAP_RULE ? input.rule : 'none';
-  const descriptionOnly = eased && findings.some((f) => f.severity === 'blocking' && isDescriptionFinding(f));
+  const descriptionOnly = eased && findings.some((f) => f.severity === 'blocking' && isClaimFinding(f));
   return { review: { verdict: eased ? 'APPROVE' : input.verdict, summary: input.summary.trim(), findings: graded, rule, ...(unread ? { unread } : {}) }, descriptionOnly };
 }
 
@@ -2470,7 +2486,7 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
       // is grounded with its next submission, like any other finding.
       if (checked.descriptionOnly && !repairedDescription && turn < LIMITS.turns) {
         repairedDescription = true;
-        ctx.log?.('  changes asked for only through findings that do not block, a description claim among them: one repair round offered');
+        ctx.log?.('  changes asked for only through findings that do not block, a claim in the description or a documentation file among them: one repair round offered');
         results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: DESCRIPTION_ONLY_NUDGE });
         continue;
       }

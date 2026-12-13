@@ -13,6 +13,14 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- redline: a claim the code does not back, in a documentation file, is a note and no longer blocks,
+  as such a claim in the pull request description already was. A documentation file is a Markdown
+  file (`.md`, `.mdx`) or a fragment under `changelog.d/`, anywhere but under `.github/`. Only the
+  `misleading-text` rule eases: attribution, a secret, and harm to a reader who follows the text
+  still block there. A review that asked for changes only for such claims is asked once whether the
+  code is the side that is wrong, as for the description. In the week to 2026-12-13, 31 of 168
+  blocking verdicts blocked only on findings in docs, changelogs or the description, some of them
+  under rules that still block.
 - A sweep takes the tool footer off this repository's own pull request descriptions. A cloud
   coding session's GitHub proxy appends a rule and a credit line to every description the session
   writes, and an edit that removes the line gets it back; public-text does not see the line,
