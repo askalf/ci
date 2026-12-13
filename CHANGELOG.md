@@ -13,6 +13,15 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- redline: the first review approves a pull request that only moves pins of this repository with
+  no model call, as the second lens already did. Every pin must move in place, to a commit on main
+  that is ahead of the one it replaces (`pinApproval`), the commit must be the whole YAML value,
+  and each reusable workflow call must move with its `redline-ref` to one commit (`pairedPins`).
+  It is judged on the diff of the head it approves, and a re-read is always read by a model;
+  `readsSinceRun` does not count such an approval as a read. Anything else is read.
+  `redline-review.yml` sets `REDLINE_PIN_APPROVAL` for the review step as well as the second lens. In the week to
+  2026-12-13 the pin bumps took 106 reads on 103 pull requests, with no block on a pin of this
+  repository.
 - redline: a claim the code does not back, in a documentation file, is a note and no longer blocks,
   as such a claim in the pull request description already was. A documentation file is a Markdown
   file (`.md`, `.mdx`) or a fragment under `changelog.d/`, anywhere but under `.github/`. Only the
