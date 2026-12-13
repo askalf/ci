@@ -228,7 +228,7 @@ full commit sha of `main`, so a change here reaches it only through a reviewed b
 |---|---|
 | `redline.yml`, `redline-fix.yml`, `redline-post.yml` | This repository's callers of the review, the fix and the post, pinned and bumped like every other caller's. |
 | `public-text-check.yml` | Runs `public-text.yml` on this repository's own pull requests, with the script fetched at the base commit. |
-| `pr-description-footer.yml` | Takes the tool footer a cloud coding session's proxy appends off the end of this repository's own pull request descriptions (`scripts/pr-description-footer/strip.mjs`), when one is opened or edited, or by dispatch over a list of numbers. |
+| `pr-description-footer.yml` | Takes the tool footer a cloud coding session's proxy appends off the end of this repository's own pull request descriptions (`scripts/pr-description-footer/strip.mjs`), for the numbers it is dispatched with. It runs on no pull request event: a description write cannot be made conditional on the text read. |
 | `redline-pin-bump.yml` | Hourly, moves every caller's pins to the newest `main` commit that changed what a caller runs, one pull request per repository. |
 | `redline-model-bump.yml` | Every six hours, proposes moving the review's model pins to the newest model of each family, in a held pull request on `redline/model-bump`. |
 | `redline-self-test.yml` | The Redline, fix, build, public-text, drift-report, fleet-status, Scorecard, tree-tested, description-footer, model-bump and pin-bump tests on every pull request: a required check. |

@@ -1,27 +1,26 @@
-# Takes the tool footer off the end of a pull request description, on this repository's own pull
-# requests. A cloud coding session's GitHub proxy appends a rule and a credit line to every
-# description the session writes, and an edit that removes the line gets it back; public-text does
-# not see it (its pattern wants a word boundary before "generated", and the line opens with an
-# underscore). A check would only tell the author to do what the author cannot, so this repairs the
-# description instead. scripts/pr-description-footer/strip.mjs holds the rule and says what it
-# leaves alone; strip.test.mjs covers both and reads this file.
+# Takes the tool footer off the end of this repository's pull request descriptions, for the pull
+# request numbers it is dispatched with. A cloud coding session's GitHub proxy appends a rule and a
+# credit line to every description the session writes, and an edit that removes the line gets it
+# back; public-text does not see it (its pattern wants a word boundary before "generated", and the
+# line opens with an underscore). scripts/pr-description-footer/strip.mjs holds the rule and says
+# what it leaves alone; strip.test.mjs covers both and reads this file.
 #
-# pull_request_target, because the edit needs pull-requests: write and the script should be the
-# base's, not the pull request's: the checkout takes the base ref and only the one script, so no
-# code from the pull request runs with this token, and the description is read through the API as
-# data. The job runs for a branch of this repository only; a fork's description is left as it is.
+# Dispatch only, on purpose. GitHub has no conditional update for a description, so a write made
+# from an earlier read overwrites an edit somebody saved in between. A run on every opened or edited
+# event would make that write unattended, on descriptions people are still editing (review on
+# askalf/dario#2065). So it runs when somebody asks, for pull requests whose descriptions are done:
+# the session that wrote one, once its text is final, or a maintainer over a list, open or closed.
 #
-# The edit is made with GITHUB_TOKEN, and an event that token causes starts no workflow run, so this
-# cannot loop and re-runs nothing else. A dispatch takes pull request numbers, open or closed, for
-# descriptions written before this workflow existed.
+#   gh workflow run pr-description-footer.yml -f prs="302 311"
+#
+# Nothing serializes two sweeps. Each reads a description and writes it at once, and two that
+# overlap on a pull request write the same text.
 #
 # Not a caller of anything and called by nothing: no pin bump reads or moves it but for its
 # checkout action.
 name: PR description footer
 
 on:
-  pull_request_target:
-    types: [opened, edited]
   workflow_dispatch:
     inputs:
       prs:
@@ -32,22 +31,14 @@ on:
 permissions:
   contents: read
 
-# One run at a time for a pull request. A second edit waits for the first run, then reads the
-# description as it is by then.
-concurrency:
-  group: pr-description-footer-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: false
-
 jobs:
   strip:
     permissions:
       contents: read
       pull-requests: write
-    # Our own pull requests and dispatches on ci-exec; a fork repository has no ci-exec runners.
+    # A dispatch here runs on ci-exec; a fork repository has no ci-exec runners.
     runs-on: ${{ (github.repository != 'askalf/ci' || github.event.pull_request && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')) && 'ubuntu-latest' || fromJSON('["self-hosted","ci-exec"]') }}
     timeout-minutes: 5
-    # The script holds the same rule for the numbers a dispatch names.
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - name: Fetch the script
         uses: askalf/ci/actions/checkout-with-retry@041291c2272618aede0ff6de60acd9e572ad231d # main 2026-12-12, askalf/ci#308
@@ -64,5 +55,5 @@ jobs:
         env:
           # GITHUB_REPOSITORY the runner already sets.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBERS: ${{ github.event.pull_request.number || inputs.prs }}
+          PR_NUMBERS: ${{ inputs.prs }}
         run: node scripts/pr-description-footer/strip.mjs
