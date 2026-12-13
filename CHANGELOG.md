@@ -13,6 +13,16 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- This repository's own pull request descriptions lose the tool footer. A cloud coding session's
+  GitHub proxy appends a rule and a credit line to every description the session writes, and an
+  edit that removes the line gets it back; public-text does not see the line, because its pattern
+  wants a word boundary before "generated" and the line opens with an underscore.
+  `pr-description-footer.yml` runs `scripts/pr-description-footer/strip.mjs` when a pull request
+  from a branch of this repository is opened or its description edited, and by dispatch over a
+  list of numbers: a description that ends with the footer loses it, and the rule above it when
+  that rule stands alone. A fork's description and every comment are left as they are. No caller
+  runs it, so no pin moves.
+
 - A pull request that moves a pin is reviewed with what the pin brings in. A repository that pins
   a commit of another repository in a file passes `pin-file`, `pin-repo` and the `pin-read-token`
   secret to redline-review.yml. When a pull request moves that pin, the pinned repository's

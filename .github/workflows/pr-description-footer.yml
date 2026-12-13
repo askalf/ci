@@ -1,0 +1,68 @@
+# Takes the tool footer off the end of a pull request description, on this repository's own pull
+# requests. A cloud coding session's GitHub proxy appends a rule and a credit line to every
+# description the session writes, and an edit that removes the line gets it back; public-text does
+# not see it (its pattern wants a word boundary before "generated", and the line opens with an
+# underscore). A check would only tell the author to do what the author cannot, so this repairs the
+# description instead. scripts/pr-description-footer/strip.mjs holds the rule and says what it
+# leaves alone; strip.test.mjs covers both and reads this file.
+#
+# pull_request_target, because the edit needs pull-requests: write and the script should be the
+# base's, not the pull request's: the checkout takes the base ref and only the one script, so no
+# code from the pull request runs with this token, and the description is read through the API as
+# data. The job runs for a branch of this repository only; a fork's description is left as it is.
+#
+# The edit is made with GITHUB_TOKEN, and an event that token causes starts no workflow run, so this
+# cannot loop and re-runs nothing else. A dispatch takes pull request numbers, open or closed, for
+# descriptions written before this workflow existed.
+#
+# Not a caller of anything and called by nothing: no pin bump reads or moves it but for its
+# checkout action.
+name: PR description footer
+
+on:
+  pull_request_target:
+    types: [opened, edited]
+  workflow_dispatch:
+    inputs:
+      prs:
+        description: Pull request numbers to clean, separated by spaces or commas
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One run at a time for a pull request. A second edit waits for the first run, then reads the
+# description as it is by then.
+concurrency:
+  group: pr-description-footer-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  strip:
+    permissions:
+      contents: read
+      pull-requests: write
+    # Our own pull requests and dispatches on ci-exec; a fork repository has no ci-exec runners.
+    runs-on: ${{ (github.repository != 'askalf/ci' || github.event.pull_request && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')) && 'ubuntu-latest' || fromJSON('["self-hosted","ci-exec"]') }}
+    timeout-minutes: 5
+    # The script holds the same rule for the numbers a dispatch names.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Fetch the script
+        uses: askalf/ci/actions/checkout-with-retry@041291c2272618aede0ff6de60acd9e572ad231d # main 2026-12-12, askalf/ci#308
+        with:
+          sparse-checkout: scripts/pr-description-footer/strip.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Strip the footer
+        env:
+          # GITHUB_REPOSITORY the runner already sets.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBERS: ${{ github.event.pull_request.number || inputs.prs }}
+        run: node scripts/pr-description-footer/strip.mjs
