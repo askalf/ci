@@ -28,6 +28,7 @@ jobs:
         with:
           node-version: 22
       - run: node scripts/redline/review.test.mjs
+      - run: node scripts/redline/pinned.test.mjs
       # The verdict post, against a stubbed GitHub.
       - run: node scripts/redline/post.test.mjs
       # The model bump, against a stubbed GitHub.

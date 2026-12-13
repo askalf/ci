@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 
 const RUNS = [
   ['scripts/redline/review.test.mjs'],
+  ['scripts/redline/pinned.test.mjs'],
   ['scripts/redline/post.test.mjs'],
   ['scripts/redline/local.test.mjs'],
   ['scripts/redline/public-text.test.mjs'],
