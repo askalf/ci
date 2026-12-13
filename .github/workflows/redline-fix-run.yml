@@ -139,7 +139,7 @@ jobs:
           '
 
       - name: Fetch the fix script from ci-repo
-        uses: askalf/ci/actions/checkout-with-retry@07944d67c52c7e77a2f31fcba62098c33b022a81 # main 2026-12-13, askalf/ci#315
+        uses: askalf/ci/actions/checkout-with-retry@732833dc4fbcefd2ec07c14750b88f3487501ab2 # main 2026-12-13, askalf/ci#316
         with:
           repository: ${{ inputs.ci-repo }}
           ref: ${{ inputs.redline-ref }}
@@ -149,7 +149,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out the PR head to fix
-        uses: askalf/ci/actions/checkout-with-retry@07944d67c52c7e77a2f31fcba62098c33b022a81 # main 2026-12-13, askalf/ci#315
+        uses: askalf/ci/actions/checkout-with-retry@732833dc4fbcefd2ec07c14750b88f3487501ab2 # main 2026-12-13, askalf/ci#316
         with:
           ref: ${{ inputs.head }}
           path: pr
