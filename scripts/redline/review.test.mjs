@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   parseEnvFile, readPrompt, safePath, buildDiff, planDiff, unshownFiles, checkoutCorpus, quoteIsGrounded, corpusOf, checkSubmission, finalVerdict, NAMES_NOTHING,
   APPROVAL_SUMMARY, APPROVAL_MIN_WORDS, TOOL_MARKUP, UNREAD_ONLY, summaryWords,
-  renderBody, verdictAtHead, isDeterministicApproval, runTool, runReview, buildBrief, repositoryLine, contextSection, changedFilesSection, earlierReviewsSection, REVIEWER_LOGIN, LIMITS, metaPhrase,
+  renderBody, verdictAtHead, isDeterministicApproval, runTool, runReview, buildBrief, repositoryLine, contextSection, fitParts, contextFrom, changedFilesSection, earlierReviewsSection, REVIEWER_LOGIN, LIMITS, metaPhrase,
   verdictRecord, verdictProblem, saveVerdict, VERDICT_VERSION,
   DESCRIPTION_ONLY_NOTE, isRedlineNote, lastJudged, reviewRunsOf, verdictAsReview, mergeVerdicts, roundsAsked, isCapNotice, isWrittenCapNotice, capNoticeRounds, capNoticeQuote, lastRequest, renderCapBody, roundCapOf, DEFAULT_ROUND_CAP, ROUND_CAP_RULE, VERDICT_ARTIFACT, stripComments, DISPATCH_ACTOR, deltaSince, COMPARE_FILES_MAX,
 } from './review.mjs';
@@ -570,6 +570,44 @@ console.log('\n  runReview');
   await runReview({ ...capped, context: roomy });
   check('beside a diff whose cap note takes it past the cap the context keeps its own limit',
     planDiff(over).text.length > LIMITS.diffChars - 500 && cappedCalls.model[0].messages[0].content.includes(`[context cut at ${Math.max(LIMITS.contextChars, LIMITS.contextChars + LIMITS.diffChars - planDiff(over).text.length)} characters]`));
+}
+{
+  // Context in parts: a part is whole or named, never cut.
+  const line = (ch, n) => `${ch.repeat(n)}\n`;
+  const inParts = { head: 'HEAD\n', parts: [{ name: 'a', text: line('A', 40) }, { name: 'b', text: line('B', 400) }, { name: 'c', text: line('C', 40) }] };
+  check('parts that fit are whole, in order, with no closing line', fitParts(inParts, 10_000) === `HEAD\n${line('A', 40)}${line('B', 400)}${line('C', 40)}`);
+  check('a part that does not fit is named, not cut, and a smaller one after it is kept',
+    fitParts(inParts, 200) === `HEAD\n${line('A', 40)}${line('C', 40)}\n(not shown, over the size limit: b)\n`);
+  // Head, a and c come to 87 characters; the closing line would take them past 100.
+  check('the closing line is inside the cap: the part kept last gives way to it',
+    fitParts(inParts, 100) === `HEAD\n${line('A', 40)}\n(not shown, over the size limit: b, c)\n` && fitParts(inParts, 100).length <= 100);
+  let inside = true;
+  for (let cap = 49; cap <= 600; cap++) {
+    const got = fitParts(inParts, cap);
+    const named = /\(not shown, over the size limit: ([^)]*)\)/.exec(got)?.[1].split(', ') ?? [];
+    if (got.length > cap || !inParts.parts.every((p) => got.includes(p.text) !== named.includes(p.name))) inside = false;
+  }
+  check('at every cap that holds the head and its closing line, the text is inside the cap and each part is whole or named', inside);
+  check('a head that with its closing line passes the cap is cut there, and says so',
+    contextSection(inParts, 20).endsWith('[context cut at 20 characters]') && contextSection({ head: '', parts: [] }) === '');
+  // The brief of a pull request with a diff of its own beside a pinned change: the room left
+  // decides, and a smaller patch after one that does not fit is still shown.
+  const own = [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: `@@ -1 +1,2 @@\n+${'d'.repeat(160_000)}` }];
+  const pinned = { head: 'The pinned change.\n', parts: [{ name: 'one.mjs', text: line('1', 70_000) }, { name: 'two.mjs', text: line('2', 20_000) }, { name: 'three.mjs', text: line('3', 100) }] };
+  const { ctx: mixed, calls: mixedCalls } = world({ turns: [submit(APPROVE)], files: own });
+  await runReview({ ...mixed, context: pinned });
+  const mixedBrief = mixedCalls.model[0].messages[0].content;
+  const mixedRoom = LIMITS.contextChars + LIMITS.diffChars - planDiff(own).text.length;
+  check('beside a diff of its own, the pinned patches that fit the room left are whole, the one that does not is named, and nothing is cut',
+    mixedRoom > 70_000 + 100 && mixedRoom < 70_000 + 20_000 && mixedBrief.includes(line('1', 70_000)) && mixedBrief.includes(line('3', 100))
+    && !mixedBrief.includes('2222') && mixedBrief.includes('(not shown, over the size limit: two.mjs)') && !mixedBrief.includes('context cut'));
+  check('a context file with another name is its text', contextFrom('context.md', '{"head":1}') === '{"head":1}');
+  const read = contextFrom('dir/context.json', JSON.stringify({ head: 'H', parts: [{ name: 'a', text: 'A', more: 1 }], extra: true }));
+  check('a .json context file is context in parts, and only its head and each part\'s name and text', JSON.stringify(read) === '{"head":"H","parts":[{"name":"a","text":"A"}]}');
+  const refusal = (text) => { try { contextFrom('c.json', text); return ''; } catch (e) { return e.message; } };
+  check('a .json context file that is not JSON, or not that shape, is refused',
+    refusal('{') === 'not JSON' && ['"text"', '{"parts":[]}', '{"head":"H"}', '{"head":"H","parts":{}}', '{"head":"H","parts":[{"name":"a"}]}', '{"head":"H","parts":[{"name":1,"text":"A"}]}', 'null']
+      .every((v) => refusal(v) === 'not context in parts, { head, parts: [{ name, text }] }'));
 }
 console.log('\n  changed files sent with the brief');
 {
@@ -1718,6 +1756,14 @@ globalThis.fetch = async (url, init = {}) => {
   const lost = stubbed('lost', { REDLINE_CONTEXT_FILE: join(dir, 'lost.md') });
   check('a REDLINE_CONTEXT_FILE that is not there: exit 2, the error names the variable and the file, before any request',
     lost.status === 2 && /::error::REDLINE_CONTEXT_FILE: cannot read .*lost\.md/.test(lost.stderr) && lost.calls.length === 0);
+  writeFileSync(join(dir, 'context.json'), JSON.stringify({ head: 'The pinned change.\n', parts: [{ name: 'a.mjs', text: 'diff --git a/a.mjs b/a.mjs\n+pinned line\n' }] }));
+  const inParts = stubbed('parts', { REDLINE_CONTEXT_FILE: join(dir, 'context.json') });
+  check('a REDLINE_CONTEXT_FILE named .json reaches the review as its head and parts',
+    inParts.status === 0 && inParts.brief.includes('Context the workflow gathered') && inParts.brief.includes('The pinned change.\ndiff --git a/a.mjs b/a.mjs\n+pinned line'));
+  writeFileSync(join(dir, 'bad.json'), '{"head": 1}');
+  const bad = stubbed('bad', { REDLINE_CONTEXT_FILE: join(dir, 'bad.json') });
+  check('a .json REDLINE_CONTEXT_FILE that is not context in parts: exit 2, the error names the variable and the file, before any request',
+    bad.status === 2 && /::error::REDLINE_CONTEXT_FILE: .*bad\.json is not context in parts/.test(bad.stderr) && bad.calls.length === 0);
   rmSync(dir, { recursive: true, force: true });
 }
 
@@ -2073,7 +2119,7 @@ console.log('\n  the reusable workflow');
     && pinnedAt < stepNamed('Review') && pinnedStep.includes('\n        run: node .redline/scripts/redline/pinned.mjs\n'));
   check('it reads the caller\'s side with the job token and the pinned repository with the caller\'s secret, which a fork\'s job is not given',
     ['REPO: ${{ github.repository }}', 'PR: ${{ inputs.pr || github.event.pull_request.number }}', 'GH_READ_TOKEN: ${{ github.token }}', "REDLINE_FORK: ${{ steps.pr.outputs.fork == 'true' && '1' || '0' }}",
-      'PIN_FILE: ${{ inputs.pin-file }}', 'PIN_REPO: ${{ inputs.pin-repo }}', "PIN_READ_TOKEN: ${{ steps.pr.outputs.fork != 'true' && secrets.pin-read-token || '' }}", 'REDLINE_CONTEXT_OUT: ${{ github.workspace }}/redline-context/context.txt']
+      'PIN_FILE: ${{ inputs.pin-file }}', 'PIN_REPO: ${{ inputs.pin-repo }}', "PIN_READ_TOKEN: ${{ steps.pr.outputs.fork != 'true' && secrets.pin-read-token || '' }}", 'REDLINE_CONTEXT_OUT: ${{ github.workspace }}/redline-context/context.json']
       .every((l) => pinnedStep.includes(`          ${l}\n`)));
   check('the pin token reaches that step and no other', steps.filter((s) => s.includes('secrets.pin-read-token')).length === 1 && pinnedStep.includes('secrets.pin-read-token'));
   check('both reviews take the context file the step names',

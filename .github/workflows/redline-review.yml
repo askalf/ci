@@ -499,7 +499,9 @@ jobs:
 
       # A pull request that moves the caller's pin shows two shas. The pinned repository's change
       # between them is read here, with the caller's token for that repository, and written where
-      # the review takes its context; the step's output names the file only when one was written.
+      # the review takes its context, one part per changed file: the review keeps the whole parts
+      # its brief has room for and names the rest. The step's output names the file only when one
+      # was written.
       # Nothing is read from the pinned repository for a pull request that leaves the pin alone,
       # or for a fork's, whose job is not given the token.
       - name: Gather the pinned change
@@ -513,7 +515,7 @@ jobs:
           PIN_FILE: ${{ inputs.pin-file }}
           PIN_REPO: ${{ inputs.pin-repo }}
           PIN_READ_TOKEN: ${{ steps.pr.outputs.fork != 'true' && secrets.pin-read-token || '' }}
-          REDLINE_CONTEXT_OUT: ${{ github.workspace }}/redline-context/context.txt
+          REDLINE_CONTEXT_OUT: ${{ github.workspace }}/redline-context/context.json
         run: node .redline/scripts/redline/pinned.mjs
 
       # The sidecar: dario from the pinned image, published on the runner's loopback only, started

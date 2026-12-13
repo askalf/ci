@@ -6,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isTestFile, pinMove, moveLine, pinnedText, gather, PINNED_CHARS } from './pinned.mjs';
-import { LIMITS, contextSection } from './review.mjs';
+import { isRepoName, isTestFile, pinMove, moveLine, pinnedParts, gather } from './pinned.mjs';
+import { LIMITS, contextSection, contextFrom } from './review.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -36,10 +36,13 @@ console.log('\n  the pin on each side of a patch');
   check('no patch: neither side', pinMove(undefined).from === null && pinMove(undefined).to === null);
 }
 
-console.log('\n  test files by name');
+console.log('\n  names');
 {
   check('a test by its name or its directory', ['a/b.test.mjs', 'x_test.go', 'tests/run.sh', 'pkg/test/a.js'].every(isTestFile));
   check('other files are not', ['runners/install.sh', 'docs/testing.md', 'src/latest.js', 'contest/a.js'].every((n) => !isTestFile(n)));
+  check('a repository is an owner and a name', ['owner/pinned', 'a-b/c.d_e'].every(isRepoName));
+  check('a dot segment, a third segment, an empty one and other characters are not',
+    ['owner/..', '../pinned', 'owner/.', './pinned', 'owner/pinned/x', 'owner', 'owner/', '/pinned', 'owner/pin ned', 'owner/pinned?x=1', 'owner/pin%2e'].every((v) => !isRepoName(v)));
 }
 
 console.log('\n  the move as a sentence');
@@ -60,30 +63,26 @@ const CMP = {
     { filename: 'new/name.sh', previous_filename: 'old/name.sh', patch: '@@ -1 +1 @@\n-x\n+y' },
   ],
 };
+const ARGS = { file: FILE, repo: PINNED, from: OLD, to: NEW, cmp: CMP, branch: 'main', onDefault: true };
 
-console.log('\n  the pinned change as text');
+console.log('\n  the pinned change in parts');
 {
-  const { text, left } = pinnedText({ file: FILE, repo: PINNED, from: OLD, to: NEW, cmp: CMP, branch: 'main', onDefault: true });
-  check('it names the file, both shas and the repository', text.startsWith(`The pull request moves the pin in ${FILE} from ${OLD} to ${NEW}, two commits of ${PINNED}.`));
-  check('it says the new pin is on the default branch', text.includes('The new pin is on that repository\'s default branch (main).'));
-  check('and says so when it is not',
-    pinnedText({ file: FILE, repo: PINNED, from: OLD, to: NEW, cmp: CMP, branch: 'main', onDefault: false }).text.includes('The new pin is NOT on that repository\'s default branch (main).'));
+  const { head, parts } = pinnedParts(ARGS);
+  check('the head names the file, both shas and the repository', head.startsWith(`The pull request moves the pin in ${FILE} from ${OLD} to ${NEW}, two commits of ${PINNED}.`));
+  check('it says the new pin is on the default branch', head.includes('The new pin is on that repository\'s default branch (main).'));
+  check('and says so when it is not', pinnedParts({ ...ARGS, onDefault: false }).head.includes('The new pin is NOT on that repository\'s default branch (main).'));
   check('commits are listed by short sha and subject, without their bodies',
-    text.includes('oldest first (2):\n- 1111111 first change\n- 2222222 second change\n') && !text.includes('body line'));
-  check('a list shorter than the total says so',
-    pinnedText({ file: FILE, repo: PINNED, from: OLD, to: NEW, cmp: { ...CMP, total_commits: 300 }, branch: 'main', onDefault: true }).text.includes('oldest first (300, the first 2 listed):'));
-  check('tests come after every other file', text.indexOf('b/runners/a.mjs') < text.indexOf('b/runners/a.test.mjs') && text.indexOf('b/new/name.sh') < text.indexOf('b/runners/a.test.mjs'));
-  check('a rename names both paths, and a file with no patch says so',
-    text.includes('diff --git a/old/name.sh b/new/name.sh\n@@ -1 +1 @@\n-x\n+y\n') && text.includes('diff --git a/img/logo.png b/img/logo.png\n(no patch: binary, too large, or a rename without changes)\n'));
-  check('nothing is left out when it fits', left.length === 0 && !text.includes('not shown'));
-  const headOnly = pinnedText({ file: FILE, repo: PINNED, from: OLD, to: NEW, cmp: { ...CMP, files: [] }, branch: 'main', onDefault: true }).text.length;
-  const small = pinnedText({ file: FILE, repo: PINNED, from: OLD, to: NEW, cmp: CMP, branch: 'main', onDefault: true }, headOnly + 130);
-  check('a file that does not fit is named, not cut, and the files after it that fit are kept',
-    small.left.join() === 'img/logo.png,runners/a.test.mjs' && small.text.includes('b/runners/a.mjs') && small.text.includes('b/new/name.sh') && !small.text.includes('b/img/logo.png')
-    && small.text.endsWith('\n(not shown, over the size limit: img/logo.png, runners/a.test.mjs)\n'));
-  check('the default limit is the room the brief has for a diff and its context', PINNED_CHARS === LIMITS.diffChars + LIMITS.contextChars);
+    head.includes('(2), oldest first:\n- 1111111 first change\n- 2222222 second change\n') && !head.includes('body line'));
+  check('a list shorter than the total gives both counts and does not say which commits it holds',
+    pinnedParts({ ...ARGS, cmp: { ...CMP, total_commits: 300 } }).head.includes('(300, 2 of them listed), oldest first:'));
+  check('the head ends where the files begin', head.endsWith('Files changed (4), tests last:\n'));
+  check('one part per file, named for it, tests after every other file', parts.map((p) => p.name).join() === 'runners/a.mjs,img/logo.png,new/name.sh,runners/a.test.mjs');
+  check('a part is the file\'s patch under its diff line; a rename names both paths, and a file with no patch says so',
+    parts[2].text === 'diff --git a/old/name.sh b/new/name.sh\n@@ -1 +1 @@\n-x\n+y\n' && parts[1].text === 'diff --git a/img/logo.png b/img/logo.png\n(no patch: binary, too large, or a rename without changes)\n');
   const many = { ...CMP, files: Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}.txt` })) };
-  check('a list of 300 files says GitHub lists no more', pinnedText({ file: FILE, repo: PINNED, from: OLD, to: NEW, cmp: many, branch: 'main', onDefault: true }).text.includes('Files changed (300, and GitHub lists no more than 300), tests last:'));
+  check('a list of 300 files says GitHub lists no more', pinnedParts({ ...ARGS, cmp: many }).head.includes('Files changed (300, and GitHub lists no more than 300), tests last:'));
+  check('nothing is cut here: a patch far past the brief\'s room is one whole part',
+    pinnedParts({ ...ARGS, cmp: { ...CMP, files: [{ filename: 'big.mjs', patch: 'x'.repeat(LIMITS.diffChars + LIMITS.contextChars) }] } }).parts[0].text.length > LIMITS.diffChars + LIMITS.contextChars);
 }
 
 console.log('\n  what is gathered');
@@ -109,44 +108,52 @@ console.log('\n  what is gathered');
   check('a moved pin: the pull request\'s files are listed, then the pinned repository is read three times',
     moved.calls.list.join() === `/repos/${REPO}/pulls/7/files`
     && moved.calls.pinned.join() === [`/repos/${PINNED}/compare/${OLD}...${NEW}`, `/repos/${PINNED}`, `/repos/${PINNED}/compare/${NEW}...main`].join());
-  check('the text is the pinned change, on the default branch', got.text.includes('- 1111111 first change') && got.text.includes('The new pin is on that repository'));
-  check('the log line gives the move and its size', got.why === `aaaaaaa to bbbbbbb: 2 commits, 4 files, ${got.text.length} characters`);
-  check('a default branch equal to the pin counts as on it', (await gather(ask, world({ onto: 'identical' }).io)).text.includes('The new pin is on that'));
-  check('a default branch that lacks the pin does not', (await gather(ask, world({ onto: 'behind' }).io)).text.includes('The new pin is NOT on that')
-    && (await gather(ask, world({ onto: 'diverged' }).io)).text.includes('The new pin is NOT on that'));
+  check('the context is the pinned change, on the default branch', JSON.stringify(got.context) === JSON.stringify(pinnedParts(ARGS)));
+  const size = got.context.head.length + got.context.parts.reduce((n, p) => n + p.text.length, 0);
+  check('the log line gives the move and its size', got.why === `aaaaaaa to bbbbbbb: 2 commits, 4 files, ${size} characters`);
+  check('a default branch equal to the pin counts as on it', (await gather(ask, world({ onto: 'identical' }).io)).context.head.includes('The new pin is on that'));
+  check('a default branch that lacks the pin does not',
+    (await gather(ask, world({ onto: 'behind' }).io)).context.head.includes('The new pin is NOT on that')
+    && (await gather(ask, world({ onto: 'diverged' }).io)).context.head.includes('The new pin is NOT on that'));
 
   const alone = world({ files: [{ filename: 'src/a.js', patch: '@@' }, { filename: `${FILE}.bak`, patch: move(OLD, NEW) }] });
   const none = await gather(ask, alone.io);
-  check('a pull request that leaves the pin alone: no text, and the pinned repository is not read', none.text === '' && alone.calls.pinned.length === 0);
+  check('a pull request that leaves the pin alone: no context, and the pinned repository is not read', none.context === null && alone.calls.pinned.length === 0);
 
   const notSha = world({ files: [{ filename: FILE, patch: move(OLD, 'main') }] });
   const a = await gather(ask, notSha.io);
-  check('what it adds is not a sha: one sentence says so, and the pinned repository is not read',
-    a.text === `The pull request changes ${FILE}, which pins a commit of ${PINNED}. What it adds there is not one full commit sha, so the pinned change is not shown.` && notSha.calls.pinned.length === 0);
+  check('what it adds is not a sha: one sentence says so, with no parts, and the pinned repository is not read',
+    a.context.head === `The pull request changes ${FILE}, which pins a commit of ${PINNED}. What it adds there is not one full commit sha, so the pinned change is not shown.`
+    && a.context.parts.length === 0 && notSha.calls.pinned.length === 0);
   const fresh = world({ files: [{ filename: FILE, patch: `@@ -0,0 +1 @@\n+${NEW}` }] });
   const b = await gather(ask, fresh.io);
   check('a pin with nothing to compare from: one sentence names the new pin, and the pinned repository is not read',
-    b.text.includes(`It sets the pin to ${NEW}`) && b.text.endsWith('the pinned change is not shown.') && fresh.calls.pinned.length === 0);
+    b.context.head.includes(`It sets the pin to ${NEW}`) && b.context.head.endsWith('the pinned change is not shown.') && b.context.parts.length === 0 && fresh.calls.pinned.length === 0);
   const forked = world();
   const c = await gather({ ...ask, fork: true }, forked.io);
   check('a fork\'s pull request: the two shas are named and the pinned repository is not read',
-    c.text.includes(`It moves the pin from ${OLD} to ${NEW}. This is a fork's pull request`) && forked.calls.pinned.length === 0);
-  check('a fork\'s pull request needs no pin token', (await gather({ ...ask, fork: true }, world({ token: false }).io)).text === c.text);
+    c.context.head.includes(`It moves the pin from ${OLD} to ${NEW}. This is a fork's pull request`) && c.context.parts.length === 0 && forked.calls.pinned.length === 0);
+  check('a fork\'s pull request needs no pin token', (await gather({ ...ask, fork: true }, world({ token: false }).io)).context.head === c.context.head);
 
   let refused = '';
   try { await gather(ask, world({ token: false }).io); } catch (e) { refused = e.message; }
   check('a moved pin with no pin token is an error that names the variable, the file and the repository',
     refused === `PIN_READ_TOKEN is not set: the pull request moves the pin in ${FILE}, and ${PINNED} cannot be read without it`);
-  check('a pull request that leaves the pin alone needs no pin token', (await gather(ask, { ...world({ token: false }).io, list: async () => [] })).text === '');
+  check('a pull request that leaves the pin alone needs no pin token', (await gather(ask, { ...world({ token: false }).io, list: async () => [] })).context === null);
 }
 
-console.log('\n  the room the review gives it');
+console.log('\n  as the review shows it');
 {
-  const { text } = pinnedText({ file: FILE, repo: PINNED, from: OLD, to: NEW, cmp: { ...CMP, files: [{ filename: 'big.mjs', patch: 'x'.repeat(LIMITS.contextChars + 5_000) }] }, branch: 'main', onDefault: true });
-  check('a pinned change longer than the context\'s own limit is cut there by default',
-    contextSection(text).includes(`[context cut at ${LIMITS.contextChars} characters]`));
+  const context = pinnedParts(ARGS);
+  const whole = contextSection(context);
+  check('a pinned change that fits is whole, head then parts in order, with no closing line',
+    whole.endsWith(`${context.head}${context.parts.map((p) => p.text).join('')}`.trim()) && !whole.includes('not shown'));
+  const big = pinnedParts({ ...ARGS, cmp: { ...CMP, files: [{ filename: 'big.mjs', patch: 'x'.repeat(LIMITS.contextChars + 5_000) }, ...CMP.files] } });
+  const tight = contextSection(big);
+  check('under the context\'s own limit a patch that does not fit is named, not cut, and the smaller ones after it are kept',
+    tight.endsWith('\n(not shown, over the size limit: big.mjs)') && !tight.includes('xxxx') && tight.includes('b/runners/a.mjs') && tight.includes('b/runners/a.test.mjs'));
   check('and is whole when the review hands it the room a short diff leaves',
-    contextSection(text, LIMITS.contextChars + LIMITS.diffChars - 200).endsWith(text.trim()));
+    contextSection(big, LIMITS.contextChars + LIMITS.diffChars - 200).includes('x'.repeat(LIMITS.contextChars + 5_000)));
 }
 
 console.log('\n  the command');
@@ -154,7 +161,7 @@ console.log('\n  the command');
   const script = fileURLToPath(new URL('./pinned.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'pinned-'));
   try {
-    const out = join(dir, 'context', 'context.txt');
+    const out = join(dir, 'context', 'context.json');
     const output = join(dir, 'output');
     // A fetch that answers from a table, loaded before the script: no request leaves the machine.
     const stub = join(dir, 'stub.mjs');
@@ -187,8 +194,9 @@ console.log('\n  the command');
       [`/repos/${PINNED}/compare/${NEW}...main`]: { status: 'ahead' },
     };
     const moved = run(table);
-    check('a moved pin: exit 0, the file is written and the step output names it',
-      moved.status === 0 && existsSync(out) && readFileSync(out, 'utf8').includes('- 2222222 second change') && moved.output === `file=${out}\n`);
+    check('a moved pin: exit 0, the file is written and the step output names it', moved.status === 0 && existsSync(out) && moved.output === `file=${out}\n`);
+    check('the file is what the review reads as context in parts',
+      moved.status === 0 && JSON.stringify(contextFrom(out, readFileSync(out, 'utf8'))) === JSON.stringify(pinnedParts(ARGS)));
     check('the caller\'s side is read with the caller\'s token and the pinned repository with the pin token',
       moved.seen.length === 4 && moved.seen[0] === `/repos/${REPO}/pulls/7/files Bearer caller-token` && moved.seen.slice(1).every((s) => s.startsWith(`/repos/${PINNED}`) && s.endsWith(' Bearer pin-token')));
     check('neither token is printed', !`${moved.stdout.replace(/^SEEN .*$/m, '')}${moved.stderr}`.includes('-token'));
@@ -198,8 +206,8 @@ console.log('\n  the command');
     const noToken = run(table, { PIN_READ_TOKEN: '' });
     check('a moved pin with no pin token: exit 2, the error names the variable, nothing is written',
       noToken.status === 2 && /::error::the pinned change could not be gathered: PIN_READ_TOKEN is not set/.test(noToken.stderr) && !existsSync(out) && noToken.output === '');
-    const badRepo = run(table, { PIN_REPO: 'owner/pinned/../../user' });
-    check('a pin-repo that is not an owner/name: exit 2 before any request', badRepo.status === 2 && /PIN_REPO is not an owner\/name/.test(badRepo.stderr) && badRepo.seen.length === 0);
+    check('a pin-repo that is not an owner/name: exit 2 before any request',
+      ['owner/pinned/../../user', 'owner/..'].every((v) => { const r = run(table, { PIN_REPO: v }); return r.status === 2 && /PIN_REPO is not an owner\/name/.test(r.stderr) && r.seen.length === 0; }));
     const unset = run(table, { PIN_FILE: '' });
     check('an unset variable: exit 2, named', unset.status === 2 && /PIN_FILE is not set/.test(unset.stderr));
     const gone = run({ [`/repos/${REPO}/pulls/7/files`]: table[`/repos/${REPO}/pulls/7/files`] });

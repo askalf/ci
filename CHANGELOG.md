@@ -19,8 +19,9 @@ names the commit's date and the pull request it came from.
   commits and patches between the two shas are read before the review (`pinned.mjs`) and go into
   the brief as context, files that are not tests first, with whether the new pin is on that
   repository's default branch. Nothing is read for a fork's pull request. The context now takes
-  the room a short diff leaves under the diff's cap, so the two together stay inside the limit
-  they had.
+  the room the diff shown leaves under the diff's cap, so the two together stay inside the limit
+  they had, and context handed over in parts (a `.json` context file, one part per changed file
+  here) is fitted by its whole parts: a patch that does not fit is named, not cut.
 
 - askalf/plumbline leaves the pin bump's callers. The repository is archived and moved to
   sprayberry-archive (2026-12-12), so a bump pull request there could not be opened.
