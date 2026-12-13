@@ -38,7 +38,7 @@ export function isRepoName(value) {
 }
 
 /** Whether a path is a test file by its name: under test/ or tests/, or named *.test.* or *_test.*. Pure. */
-export const isTestFile = (name) => /(^|\/)tests?\/|[._]test\.[^/]+$/.test(String(name));
+export const isTestFile = (name) => /(^|\/)tests?\//.test(String(name)) || /[._]test\.[^/]+$/.test(String(name));
 
 /**
  * The pin on each side of a file's patch: the removed lines and the added lines, each joined and
