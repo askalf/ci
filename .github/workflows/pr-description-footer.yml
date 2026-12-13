@@ -41,7 +41,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Fetch the script
-        uses: askalf/ci/actions/checkout-with-retry@041291c2272618aede0ff6de60acd9e572ad231d # main 2026-12-12, askalf/ci#308
+        uses: askalf/ci/actions/checkout-with-retry@419fe1a7234b566fe2fa86a10cd337af58ec8844 # main 2026-12-13, askalf/ci#311
         with:
           sparse-checkout: scripts/pr-description-footer/strip.mjs
           sparse-checkout-cone-mode: false
