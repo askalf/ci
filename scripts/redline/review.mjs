@@ -19,11 +19,12 @@
 // for it as it does for the first review; three things differ. Its verdict goes up as the
 // redline-verdict-second artifact, and the earlier verdicts it reads from the runs are that
 // artifact's, so each lens has its own history and its own round cap. Its exit code is not the
-// job's result: the step may fail and the job still reports the first review's verdict. And with
-// REDLINE_PIN_APPROVAL=1 a pull request that only moves pins is approved without a model call once
-// every pin is seen to move in place, to a commit on the tooling repository's main that is ahead
-// of the one it replaces (pinApproval): the first review read that head, and what a second reader
-// would check there is exactly that.
+// job's result: the step may fail and the job still reports the first review's verdict.
+//
+// With REDLINE_PIN_APPROVAL=1, set for both lenses by redline-review.yml, a pull request that only
+// moves pins is approved without a model call once every pin is seen to move in place, to a commit
+// on the tooling repository's main that is ahead of the one it replaces (pinApproval): Redline read
+// that commit's change before it merged there, and a pin moved back or off main is read.
 //
 // Hardening, each with a reason:
 //   - A verdict already posted at this head is reused, never posted twice (re-runs are free),
@@ -2639,7 +2640,7 @@ export async function runReview(ctx) {
     return { outcome: 'capped', verdict: 'REQUEST_CHANGES', rounds, cap, body, url: p.html_url, record: record(true), ...more };
   }
 
-  // A second lens set to approve pin moves does so here, with no model call, once every pin is
+  // A lens set to approve pin moves does so here, with no model call, once every pin is
   // seen to move in place and forward along the tooling repository's main. Anything short of
   // that is read like any other head.
   if (ctx.pinApproval && pinOnly(files)) {

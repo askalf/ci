@@ -33,9 +33,11 @@
 # Its verdict is uploaded as the redline-verdict-second artifact and posted by the post caller as
 # the second account. The step never changes the job's result, which stays the first review's
 # verdict: a second lens that asks for changes says so in its posted review, and one that could
-# not finish leaves no verdict, which a re-run of the job gives it. A pull request that only moves
-# pins is approved by the second lens without a model call, once every pin is seen to move in
-# place to a commit on ci-repo's main that is ahead of the one it replaces.
+# not finish leaves no verdict, which a re-run of the job gives it.
+#
+# A pull request that only moves pins of ci-repo is approved by both lenses without a model call,
+# once every pin is seen to move in place to a commit on ci-repo's main that is ahead of the one it
+# replaces: Redline read each such commit's change before it merged there.
 #
 # A moved pin: a caller whose repository pins a commit of another repository in a file passes
 # pin-file and pin-repo, and the pin-read-token secret, a token that reads that repository. A pull
@@ -563,6 +565,9 @@ jobs:
           REDLINE_CI_REPO: ${{ inputs.ci-repo }}
           REDLINE_REVIEWER_LOGIN: ${{ inputs.reviewer-login }}
           REDLINE_DISPATCH_ACTOR: ${{ inputs.dispatch-actor }}
+          # A pull request that only moves pins of ci-repo, each in place and forward along its main,
+          # is approved with no model call (pinApproval in review.mjs); anything else is read.
+          REDLINE_PIN_APPROVAL: '1'
           # Hosted mode's two files, written above from the caller's secrets; otherwise the host's.
           REDLINE_ENV_FILE: ${{ steps.where.outputs.env-file || inputs.env-file }}
           # The reviewer's rubric lives on the host, root:<runner group> 640, never in a public

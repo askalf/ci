@@ -1857,8 +1857,10 @@ console.log('\n  the reusable workflow');
     && ['REDLINE_LENS: second', "REDLINE_PIN_APPROVAL: '1'", 'REDLINE_REVIEWER_LOGIN: ${{ inputs.second-reviewer-login }}', 'REDLINE_ENV_FILE: ${{ inputs.second-env-file }}',
       'REDLINE_PROMPT_FILE: ${{ inputs.second-prompt-file }}', 'REDLINE_VERDICT_FILE: ${{ github.workspace }}/redline-verdict-second/verdict.json']
       .every((l) => second.includes(`          ${l}\n`)));
+  check('the first review approves a pin-only move with no model call too, as the second lens does',
+    (steps[reviewAt] ?? '').includes("\n          REDLINE_PIN_APPROVAL: '1'\n"));
   check('it reads the same PR, head and mode as the review step',
-    ['REPO', 'PR', 'HEAD_SHA', 'REDLINE_REREAD', 'REDLINE_FORK', 'CHECKOUT', 'GH_READ_TOKEN', 'REDLINE_CI_REPO', 'REDLINE_DISPATCH_ACTOR']
+    ['REPO', 'PR', 'HEAD_SHA', 'REDLINE_REREAD', 'REDLINE_FORK', 'CHECKOUT', 'GH_READ_TOKEN', 'REDLINE_CI_REPO', 'REDLINE_DISPATCH_ACTOR', 'REDLINE_PIN_APPROVAL']
       .every((k) => { const line = new RegExp(`\\n          ${k}: (.*)\\n`); const a = line.exec(steps[reviewAt] ?? '')?.[1]; return a !== undefined && a === line.exec(second)?.[1]; }));
   check('the second lens holds no secret', !second.includes('secrets.') && !secondUpload.includes('secrets.'));
   check('the second files default to host paths next to the first',

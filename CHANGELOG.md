@@ -13,6 +13,12 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- redline: the first review approves a pull request that only moves pins of this repository with
+  no model call, as the second lens already did. Every pin must move in place, to a commit on main
+  that is ahead of the one it replaces (`pinApproval`); anything else is read. `redline-review.yml`
+  sets `REDLINE_PIN_APPROVAL` for the review step as well as the second lens. In the week to
+  2026-12-13 the pin bumps took 106 reads on 103 pull requests, with no block on a pin of this
+  repository.
 - A sweep takes the tool footer off this repository's own pull request descriptions. A cloud
   coding session's GitHub proxy appends a rule and a credit line to every description the session
   writes, and an edit that removes the line gets it back; public-text does not see the line,
