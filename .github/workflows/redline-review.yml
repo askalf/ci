@@ -7,7 +7,8 @@
 # job there; that guard, not this condition, is what stops a pull request that replaces the caller).
 # A hosted caller is reviewed on pull_request as before.
 # In self-hosted mode the job runs on the caller's runner, which reaches the model locally and reads its
-# credentials and its system prompt from files on the host, so no secret is stored in GitHub and
+# credentials and its system prompt from files on the host, so none of them is stored in GitHub
+# (a caller that follows a pin stores that one token there: a moved pin, below) and
 # the reviewer's rubric sits in no public repository.
 # Hosted mode: a caller with no runner host passes hosted-runner (ubuntu-latest) and two secrets, the
 # model endpoint's key and its own rubric. The job then runs on GitHub's runner, writes both to files
@@ -35,6 +36,15 @@
 # not finish leaves no verdict, which a re-run of the job gives it. A pull request that only moves
 # pins is approved by the second lens without a model call, once every pin is seen to move in
 # place to a commit on ci-repo's main that is ahead of the one it replaces.
+#
+# A moved pin: a caller whose repository pins a commit of another repository in a file passes
+# pin-file and pin-repo, and the pin-read-token secret, a token that reads that repository. A pull
+# request that moves the pin shows two shas; the pinned repository's change between them is read
+# before the review (pinned.mjs) and goes into the brief as context, after the diff, as data. It
+# is not read for a fork's pull request, which picks the two shas itself and whose job is not
+# given the token. The token is a secret of the caller's stored in GitHub, on a self-hosted runner
+# too: it should read that repository and write nowhere. What is read reaches the review, and a review's findings quote what they
+# read, so lines of the pinned repository can appear where the caller's reviews are posted.
 #
 # Dispatch mode: a caller's redline.yml also takes workflow_dispatch, and the ops tick dispatches it on the
 # default branch with the PR, the head to review and whether this is a re-read of a head already
@@ -166,6 +176,19 @@ on:
         required: false
         default: /etc/askalf/redline-second-prompt.md
         type: string
+      pin-file:
+        description: >-
+          A file of the calling repository that pins a commit of pin-repo: one full commit sha.
+          When a pull request moves it, the review is shown the pinned repository's change between
+          the two commits. Empty: no pin is followed.
+        required: false
+        default: ''
+        type: string
+      pin-repo:
+        description: With pin-file. The pinned repository, as owner/name.
+        required: false
+        default: ''
+        type: string
       pr:
         description: Dispatch mode only. The pull request number; empty on pull_request.
         required: false
@@ -194,6 +217,11 @@ on:
         description: >-
           With dario-image. The lock service's bearer token. Whoever holds it can use every seat
           in that registry, so it should be a registry made for hosted reviews, not a main pool's.
+        required: false
+      pin-read-token:
+        description: >-
+          With pin-file. A token that reads pin-repo's contents and writes nowhere. It is used only
+          when a pull request moves the pin, to read that repository's commits and patches.
         required: false
 
 # actions: read lets a fork dispatch list the head's pull_request runs and their jobs (the
@@ -469,6 +497,25 @@ jobs:
           git -C pr -c core.symlinks=false checkout -q --detach FETCH_HEAD
           echo "fork head ${HEAD_SHA} checked out to read"
 
+      # A pull request that moves the caller's pin shows two shas. The pinned repository's change
+      # between them is read here, with the caller's token for that repository, and written where
+      # the review takes its context; the step's output names the file only when one was written.
+      # Nothing is read from the pinned repository for a pull request that leaves the pin alone,
+      # or for a fork's, whose job is not given the token.
+      - name: Gather the pinned change
+        id: pinned
+        if: inputs.pin-file != ''
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr || github.event.pull_request.number }}
+          GH_READ_TOKEN: ${{ github.token }}
+          REDLINE_FORK: ${{ steps.pr.outputs.fork == 'true' && '1' || '0' }}
+          PIN_FILE: ${{ inputs.pin-file }}
+          PIN_REPO: ${{ inputs.pin-repo }}
+          PIN_READ_TOKEN: ${{ steps.pr.outputs.fork != 'true' && secrets.pin-read-token || '' }}
+          REDLINE_CONTEXT_OUT: ${{ github.workspace }}/redline-context/context.txt
+        run: node .redline/scripts/redline/pinned.mjs
+
       # The sidecar: dario from the pinned image, published on the runner's loopback only, started
       # with the file the runner check wrote, so no secret is in this step or on a command line.
       # dario answers /health with 200 once it can serve, which it can as soon as the registry has
@@ -521,6 +568,8 @@ jobs:
           REDLINE_PROMPT_FILE: ${{ steps.where.outputs.prompt-file || inputs.prompt-file }}
           REDLINE_VERDICT_FILE: ${{ github.workspace }}/redline-verdict/verdict.json
           REDLINE_MODELS_OUT: ${{ github.workspace }}/redline-models/models.json
+          # The pinned change, when the step above wrote one; empty otherwise, and then unread.
+          REDLINE_CONTEXT_FILE: ${{ steps.pinned.outputs.file }}
         run: node .redline/scripts/redline/review.mjs
 
       # The verdict goes up whether the review passed or failed; a run that built no review (skipped,
@@ -576,6 +625,7 @@ jobs:
           REDLINE_PROMPT_FILE: ${{ inputs.second-prompt-file }}
           REDLINE_VERDICT_FILE: ${{ github.workspace }}/redline-verdict-second/verdict.json
           REDLINE_MODELS_OUT: ${{ github.workspace }}/redline-models-second/models.json
+          REDLINE_CONTEXT_FILE: ${{ steps.pinned.outputs.file }}
         run: node .redline/scripts/redline/review.mjs
 
       # Only when the step ran: a file an earlier job left in the workspace is not this run's.
@@ -605,7 +655,7 @@ jobs:
 
       - name: Remove the checkouts
         if: always()
-        run: rm -rf pr .redline redline-verdict redline-verdict-second redline-models redline-models-second "${RUNNER_TEMP}/redline-hosted"
+        run: rm -rf pr .redline redline-verdict redline-verdict-second redline-models redline-models-second redline-context "${RUNNER_TEMP}/redline-hosted"
 
       # The container goes with its anonymous volume, which held the seats' credentials.
       - name: Stop the dario sidecar

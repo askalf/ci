@@ -551,6 +551,25 @@ console.log('\n  runReview');
   const { ctx: plain, calls: plainCalls } = world({ turns: [submit(APPROVE)] });
   await runReview(plain);
   check('without context the brief is unchanged', !plainCalls.model[0].messages[0].content.includes('Context the workflow gathered'));
+  check('a cap of its own replaces the default',
+    contextSection('x'.repeat(50), 20).includes('[context cut at 20 characters]') && !contextSection('x'.repeat(LIMITS.contextChars + 10), LIMITS.contextChars + 10).includes('context cut'));
+  // The context takes the room the diff leaves under the diff's own cap.
+  const roomy = 'c'.repeat(LIMITS.contextChars + 1_000);
+  const { ctx: short, calls: shortCalls } = world({ turns: [submit(APPROVE)] });
+  await runReview({ ...short, context: roomy });
+  check('context longer than its own limit is whole beside a short diff',
+    shortCalls.model[0].messages[0].content.includes(roomy) && !shortCalls.model[0].messages[0].content.includes('context cut'));
+  const wide = [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: `@@ -1 +1,2 @@\n+${'d'.repeat(LIMITS.diffChars - 500)}` }];
+  const { ctx: full, calls: fullCalls } = world({ turns: [submit(APPROVE)], files: wide });
+  await runReview({ ...full, context: roomy });
+  const room = LIMITS.contextChars + LIMITS.diffChars - planDiff(wide).text.length;
+  check('beside a diff that nearly fills its cap the context is cut at what is left',
+    room > LIMITS.contextChars && room < roomy.length && fullCalls.model[0].messages[0].content.includes(`${'c'.repeat(room)}\n[context cut at ${room} characters]`));
+  const over = [...wide, { filename: 'src/c.js', status: 'modified', additions: 1, deletions: 0, patch: `@@ -1 +1,2 @@\n+${'e'.repeat(1_000)}` }];
+  const { ctx: capped, calls: cappedCalls } = world({ turns: [submit(APPROVE)], files: over });
+  await runReview({ ...capped, context: roomy });
+  check('beside a diff whose cap note takes it past the cap the context keeps its own limit',
+    planDiff(over).text.length > LIMITS.diffChars - 500 && cappedCalls.model[0].messages[0].content.includes(`[context cut at ${Math.max(LIMITS.contextChars, LIMITS.contextChars + LIMITS.diffChars - planDiff(over).text.length)} characters]`));
 }
 console.log('\n  changed files sent with the brief');
 {
@@ -1810,7 +1829,7 @@ console.log('\n  the reusable workflow');
   check('the upload is the pinned upload-artifact, as redline-verdict, kept 30 days',
     /uses: actions\/upload-artifact@[0-9a-f]{40} # v7\./.test(upload) && upload.includes('name: redline-verdict\n')
     && upload.includes('path: redline-verdict/verdict.json\n') && /retention-days: 30\n/.test(upload));
-  check('the cleanup removes both verdicts and both models records too', /run: rm -rf pr \.redline redline-verdict redline-verdict-second redline-models redline-models-second "\$\{RUNNER_TEMP\}\/redline-hosted"\n/.test(steps[cleanAt] ?? ''));
+  check('the cleanup removes both verdicts, both models records and the gathered context too', /run: rm -rf pr \.redline redline-verdict redline-verdict-second redline-models redline-models-second redline-context "\$\{RUNNER_TEMP\}\/redline-hosted"\n/.test(steps[cleanAt] ?? ''));
   check('nothing from the PR is interpolated into a run step',!/run:[^\n]*\$\{\{\s*github\.event\.pull_request\.(title|body|head\.ref)/.test(wf));
 
   // Hosted mode: a GitHub runner, with the endpoint's key and the rubric from the caller's secrets.
@@ -1829,8 +1848,9 @@ console.log('\n  the reusable workflow');
   check('the key and the rubric are optional secrets, so a self-hosted caller passes none',
     /\n    secrets:\n/.test(wf) && optional('model-api-key') && optional('reviewer-prompt') && !wf.slice(wf.indexOf('\n    secrets:\n'), wf.indexOf('\npermissions:\n')).includes('required: true'));
   check('the runner check comes after the ref checks and before anything is fetched', whereAt > mainAt && whereAt < fetchAt);
-  check('the secrets reach one step, through env, and no run line interpolates them',
-    (wf.match(/secrets\./g) ?? []).length === 3 && where.includes('          DARIO_LOCK_TOKEN: ${{ secrets.dario-lock-token }}\n') && where.includes('          MODEL_API_KEY: ${{ secrets.model-api-key }}\n') && where.includes('          REVIEWER_PROMPT: ${{ secrets.reviewer-prompt }}\n')
+  // The fourth secret is the pin token, which reaches the step that gathers the pinned change (below).
+  check('hosted mode\'s secrets reach one step, through env, and no run line interpolates them',
+    (wf.match(/secrets\./g) ?? []).length === 4 && where.includes('          DARIO_LOCK_TOKEN: ${{ secrets.dario-lock-token }}\n') && where.includes('          MODEL_API_KEY: ${{ secrets.model-api-key }}\n') && where.includes('          REVIEWER_PROMPT: ${{ secrets.reviewer-prompt }}\n')
     && !where.slice(where.indexOf('run:')).includes('${{'));
   check('node is set up on a hosted runner only, pinned', /- uses: actions\/setup-node@[0-9a-f]{40} # v\d+\.\d+\.\d+\n        if: inputs\.hosted-runner != ''\n/.test(wf));
   const whereRun = /run: \|\n((?: {10}.*\n?)+)/.exec(where)?.[1].replace(/^ {10}/gm, '') ?? 'exit 0';
@@ -2045,6 +2065,19 @@ console.log('\n  the reusable workflow');
   check('the review takes the dispatched PR and head, else the event\'s',
     rs.includes('PR: ${{ inputs.pr || github.event.pull_request.number }}') && rs.includes('HEAD_SHA: ${{ inputs.head || github.event.pull_request.head.sha }}'));
   check('a re-read is set only in dispatch mode', rs.includes("REDLINE_REREAD: ${{ inputs.pr != '' && inputs.reread && '1' || '0' }}"));
+  const pinnedAt = stepNamed('Gather the pinned change');
+  const pinnedStep = steps[pinnedAt] ?? '';
+  check('the pin inputs are optional and empty by default, and the pin token is an optional secret', def('pin-file', "''") && def('pin-repo', "''") && optional('pin-read-token'));
+  check('the pinned change is gathered only for a caller that names a pin file, once the script is fetched and the PR checked, before the review',
+    pinnedStep.includes("        id: pinned\n        if: inputs.pin-file != ''\n") && pinnedAt > stepNamed('Fetch the review script from ci-repo') && pinnedAt > stepNamed('Check the dispatched PR')
+    && pinnedAt < stepNamed('Review') && pinnedStep.includes('\n        run: node .redline/scripts/redline/pinned.mjs\n'));
+  check('it reads the caller\'s side with the job token and the pinned repository with the caller\'s secret, which a fork\'s job is not given',
+    ['REPO: ${{ github.repository }}', 'PR: ${{ inputs.pr || github.event.pull_request.number }}', 'GH_READ_TOKEN: ${{ github.token }}', "REDLINE_FORK: ${{ steps.pr.outputs.fork == 'true' && '1' || '0' }}",
+      'PIN_FILE: ${{ inputs.pin-file }}', 'PIN_REPO: ${{ inputs.pin-repo }}', "PIN_READ_TOKEN: ${{ steps.pr.outputs.fork != 'true' && secrets.pin-read-token || '' }}", 'REDLINE_CONTEXT_OUT: ${{ github.workspace }}/redline-context/context.txt']
+      .every((l) => pinnedStep.includes(`          ${l}\n`)));
+  check('the pin token reaches that step and no other', steps.filter((s) => s.includes('secrets.pin-read-token')).length === 1 && pinnedStep.includes('secrets.pin-read-token'));
+  check('both reviews take the context file the step names',
+    [stepNamed('Review'), stepNamed('Second lens')].every((at) => (steps[at] ?? '').includes('          REDLINE_CONTEXT_FILE: ${{ steps.pinned.outputs.file }}\n')));
 }
 
 console.log('\n  pin bump');
