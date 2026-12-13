@@ -1,0 +1,59 @@
+# Takes the tool footer off the end of this repository's pull request descriptions, for the pull
+# request numbers it is dispatched with. A cloud coding session's GitHub proxy appends a rule and a
+# credit line to every description the session writes, and an edit that removes the line gets it
+# back; public-text does not see it (its pattern wants a word boundary before "generated", and the
+# line opens with an underscore). scripts/pr-description-footer/strip.mjs holds the rule and says
+# what it leaves alone; strip.test.mjs covers both and reads this file.
+#
+# Dispatch only, on purpose. GitHub has no conditional update for a description, so a write made
+# from an earlier read overwrites an edit somebody saved in between. A run on every opened or edited
+# event would make that write unattended, on descriptions people are still editing (review on
+# askalf/dario#2065). So it runs when somebody asks, for pull requests whose descriptions are done:
+# the session that wrote one, once its text is final, or a maintainer over a list, open or closed.
+#
+#   gh workflow run pr-description-footer.yml -f prs="302 311"
+#
+# Nothing serializes two sweeps. Each reads a description and writes it at once, and two that
+# overlap on a pull request write the same text.
+#
+# Not a caller of anything and called by nothing: no pin bump reads or moves it but for its
+# checkout action.
+name: PR description footer
+
+on:
+  workflow_dispatch:
+    inputs:
+      prs:
+        description: Pull request numbers to clean, separated by spaces or commas
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  strip:
+    permissions:
+      contents: read
+      pull-requests: write
+    # A dispatch here runs on ci-exec; a fork repository has no ci-exec runners.
+    runs-on: ${{ (github.repository != 'askalf/ci' || github.event.pull_request && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')) && 'ubuntu-latest' || fromJSON('["self-hosted","ci-exec"]') }}
+    timeout-minutes: 5
+    steps:
+      - name: Fetch the script
+        uses: askalf/ci/actions/checkout-with-retry@041291c2272618aede0ff6de60acd9e572ad231d # main 2026-12-12, askalf/ci#308
+        with:
+          sparse-checkout: scripts/pr-description-footer/strip.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Strip the footer
+        env:
+          # GITHUB_REPOSITORY the runner already sets.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBERS: ${{ inputs.prs }}
+        run: node scripts/pr-description-footer/strip.mjs

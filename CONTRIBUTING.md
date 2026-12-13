@@ -24,8 +24,8 @@ node test-all.mjs
 
 `test-all.mjs` runs every test the `test` check runs, in the same list as
 `.github/workflows/redline-self-test.yml`: the review, post, local, public-text, drift-report,
-fleet-status, check, pin-bump, fix and build tests, and the `tools.json` drift check. Each file also runs
-on its own, for example `node scripts/redline/post.test.mjs`.
+fleet-status, check, description-footer, pin-bump, fix and build tests, and the `tools.json` drift
+check. Each file also runs on its own, for example `node scripts/redline/post.test.mjs`.
 
 The model and GitHub are stubbed in every test: no credential, no network. The run-account tests
 in `fix.test.mjs` and `build.test.mjs` need a second account to `sudo` to and skip where there is none; CI provides one.
