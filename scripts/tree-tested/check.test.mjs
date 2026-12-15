@@ -249,9 +249,9 @@ console.log('\n  evidence: job, where this job alone has to have passed there');
   const theirs = (jobs) => ({ [`/repos/${REPO}/actions/runs/900/jobs`]: { total_count: jobs.length, jobs } });
   const byDesign = [job('validate', 'success', [step('Set up job'), step('Forks only', 'skipped')]), job('unit'), job('image smoke', 'skipped')];
   const asJob = env({ EVIDENCE: 'job' });
-  check('evidence is run unless the caller says otherwise', factsOf(env()).evidence === 'run' && factsOf(env({ EVIDENCE: ' ' })).evidence === 'run' && factsOf(asJob).evidence === 'job');
-  check('any other evidence is tested in full, with no request', await (async () => {
-    for (const v of ['jobs', 'JOB', 'none', 'true']) {
+  check('evidence is run when it is not set', factsOf(env()).evidence === 'run' && factsOf(asJob).evidence === 'job');
+  check('any other evidence, empty or blank too, is tested in full, with no request', await (async () => {
+    for (const v of ['', ' ', 'jobs', 'JOB', 'none', 'true']) {
       const w = world();
       const d = await decide(env({ EVIDENCE: v }), w);
       if (d.tested || w.calls.length || !/not run or job/.test(d.why)) return false;
@@ -275,7 +275,7 @@ console.log('\n  evidence: job, where this job alone has to have passed there');
   // The action's entry hands the input over; a pull request run answers without a request.
   const entry = fileURLToPath(new URL('../../actions/tree-tested/main.mjs', import.meta.url));
   const said = (evidence) => spawnSync(process.execPath, [entry], { encoding: 'utf8', env: { ...env({ GITHUB_EVENT_NAME: 'pull_request' }), 'INPUT_SAME-ON-PULL-REQUEST': 'true', 'INPUT_DEFAULT-BRANCH': 'main', INPUT_EVIDENCE: evidence } }).stdout;
-  check('the action passes its evidence input on', /evidence is "x", not run or job/.test(said('x')) && /a pull_request is tested in full/.test(said('job')));
+  check('the action passes its evidence input on', /evidence is "x", not run or job/.test(said('x')) && /evidence is "", not run or job/.test(said('')) && /a pull_request is tested in full/.test(said('job')));
 }
 
 console.log('\n  every page of jobs is read');

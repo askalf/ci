@@ -91,7 +91,8 @@ export function factsOf(env) {
     runnerName: text('RUNNER_NAME'),
     declared: text('SAME_ON_PULL_REQUEST'),
     pinned: text('PINNED_CHECKOUTS'),
-    evidence: text('EVIDENCE') || 'run',
+    // Absent is the default. Set but empty (an expression that came out empty) is not a value.
+    evidence: env?.EVIDENCE === undefined ? 'run' : text('EVIDENCE'),
   };
 }
 
