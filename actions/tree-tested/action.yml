@@ -13,9 +13,11 @@
 # commands and inputs on a push as on a pull request (nothing that runs only on push, no matrix a
 # push widens, one checkout of the event's own commit); without it the answer is always false. A
 # job that also checks out another repository at a commit its tree names (a pinned sha in a file)
-# lists that repository in pinned-checkouts. On anything but a push to the default branch it answers
-# false without a request. Every read that fails, and every rule that does not hold, answers false
-# too: the job then runs in full, as it did before. The step never fails the job.
+# lists that repository in pinned-checkouts. A job whose workflow has another job that a pull
+# request skips by design sets evidence: job, so that its own run there is what counts. On
+# anything but a push to the default branch it answers false without a request. Every read that
+# fails, and every rule that does not hold, answers false too: the job then runs in full, as it
+# did before. The step never fails the job.
 #
 # It checks out nothing and runs on the Node the runner ships. The job's token needs actions: read,
 # contents: read and pull-requests: read, which a workflow's default token has unless its
@@ -44,6 +46,16 @@ inputs:
       out only its own repository.
     required: false
     default: ''
+  evidence:
+    description: >-
+      What must have passed on the pull request, in a run that concluded success. run, the default:
+      every job of the run and every step of each, so a job skipped there means false. job: this job
+      and every step of it, whatever the others did. job is the caller's word that this job's result
+      does not depend on another job of the run (it reads no output, artifact or cache one made), and
+      that no other job is skipped because of this one's answer. Any other value, an empty one too,
+      and the answer is false.
+    required: false
+    default: run
   default-branch:
     description: The repository's default branch. A caller passes none.
     required: false
@@ -51,7 +63,7 @@ inputs:
 
 outputs:
   tested:
-    description: "true when this tree already passed this workflow, with every job and step, and this job ran there on exactly this tree; else false."
+    description: "true when this tree already passed this workflow, with every job and step (with evidence: job, every step of this job), and this job ran there on exactly this tree; else false."
   run:
     description: The run that tested it, when tested is true.
 

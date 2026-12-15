@@ -4,6 +4,8 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { factsOf, notEligible, mergedAs, runAtHead, jobsProblem, contains, thisJob, runnerProblem, checkoutMerge, pinnedList, decide, main } from './check.mjs';
 
 let pass = 0;
@@ -240,6 +242,40 @@ for (const [name, over, re, envOver] of [
   check('a pull request run makes no request at all', p.tested === false && w2.calls.length === 0);
   const thrown = await decide(env(), { fetch: async () => { throw new Error('network down'); } });
   check('a fetch that throws is tested in full', thrown.tested === false && /network down; tested in full/.test(thrown.why));
+}
+
+console.log('\n  evidence: job, where this job alone has to have passed there');
+{
+  const theirs = (jobs) => ({ [`/repos/${REPO}/actions/runs/900/jobs`]: { total_count: jobs.length, jobs } });
+  const byDesign = [job('validate', 'success', [step('Set up job'), step('Forks only', 'skipped')]), job('unit'), job('image smoke', 'skipped')];
+  const asJob = env({ EVIDENCE: 'job' });
+  check('evidence is run when it is not set', factsOf(env()).evidence === 'run' && factsOf(asJob).evidence === 'job');
+  check('any other evidence, empty or blank too, is tested in full, with no request', await (async () => {
+    for (const v of ['', ' ', 'jobs', 'JOB', 'none', 'true']) {
+      const w = world();
+      const d = await decide(env({ EVIDENCE: v }), w);
+      if (d.tested || w.calls.length || !/not run or job/.test(d.why)) return false;
+    }
+    return true;
+  })());
+  const d = await decide(asJob, world(theirs(byDesign)));
+  check('another job, and another job\'s step, skipped there: tested, and the reason claims this job alone', d.tested === true && /every step of that job passed$/.test(d.why));
+  check('the same run without evidence: job is tested in full', (await decide(env(), world(theirs(byDesign)))).tested === false);
+  for (const [name, over, re] of [
+    ['a step of this job was skipped there', theirs([job('unit', 'success', [step('Set up job'), step('Integration tests', 'skipped')]), job('e2e')]), /unit: Integration tests skipped/],
+    ['this job was skipped there', theirs([job('unit', 'skipped'), job('e2e')]), /unit: skipped/],
+    ['this job did not run there', theirs([job('e2e')]), /did not run it/],
+    ['the run there failed on another job', { ...theirs([job('unit'), job('e2e', 'failure')]), [`/repos/${REPO}/actions/workflows/ci.yml/runs`]: { workflow_runs: [run({ conclusion: 'failure' })] } }, /ended failure/],
+    ['this job ran on another runner there', theirs([job('unit', 'success', undefined, ['ubuntu-latest'])]), /another machine/],
+    ['this job tested a merge into a base the head does not hold', { [`/repos/${REPO}/compare/${BASE}...${HEAD}`]: { status: 'diverged' } }, /does not hold/],
+  ]) {
+    const r = await decide(asJob, world(over));
+    check(`${name}: tested in full`, r.tested === false && re.test(r.why));
+  }
+  // The action's entry hands the input over; a pull request run answers without a request.
+  const entry = fileURLToPath(new URL('../../actions/tree-tested/main.mjs', import.meta.url));
+  const said = (evidence) => spawnSync(process.execPath, [entry], { encoding: 'utf8', env: { ...env({ GITHUB_EVENT_NAME: 'pull_request' }), 'INPUT_SAME-ON-PULL-REQUEST': 'true', 'INPUT_DEFAULT-BRANCH': 'main', INPUT_EVIDENCE: evidence } }).stdout;
+  check('the action passes its evidence input on', /evidence is "x", not run or job/.test(said('x')) && /evidence is "", not run or job/.test(said('')) && /a pull_request is tested in full/.test(said('job')));
 }
 
 console.log('\n  every page of jobs is read');

@@ -34,6 +34,12 @@
 //      on its latest attempt, and every job in it, and every step of every job, concluded success,
 //      all pages of them. A job or a step that was skipped did not test anything (a step that runs
 //      only on push, a job a change did not need), so a run with one is not taken.
+//      With the action's evidence input set to job, the run must still have concluded success, and
+//      "every job" is this job alone: the one of rule 5 and every step of it. That is the caller's
+//      word that this job's result does not depend on another job: it reads no output, artifact or
+//      cache that another job of the run made. A workflow with a job that a pull request skips by
+//      design never passes the rule for the whole run. The caller that leaves evidence alone may
+//      count on it: other jobs can be skipped on this job's answer.
 //   5. This job, the one asking (found in this run by its runner's name), has a name no other job
 //      of this run has, and exactly one job of that run has it. A job the push runs and the pull
 //      request did not is not there, and two jobs under one display name (a matrix whose entries
@@ -85,12 +91,15 @@ export function factsOf(env) {
     runnerName: text('RUNNER_NAME'),
     declared: text('SAME_ON_PULL_REQUEST'),
     pinned: text('PINNED_CHECKOUTS'),
+    // Absent is the default. Set but empty (an expression that came out empty) is not a value.
+    evidence: env?.EVIDENCE === undefined ? 'run' : text('EVIDENCE'),
   };
 }
 
 /** Why this run is not one to look up at all, or '' when it is. Pure. */
 export function notEligible(f) {
   if (f.declared !== 'true') return 'the caller has not declared this job the same on a push as on a pull request (same-on-pull-request: true)';
+  if (f.evidence !== 'run' && f.evidence !== 'job') return `evidence is ${JSON.stringify(f.evidence)}, not run or job`;
   if (!REPO_RE.test(f.repo)) return `GITHUB_REPOSITORY is not owner/name (${JSON.stringify(f.repo)})`;
   if (f.event !== 'push') return `a ${f.event || 'run with no event'} is tested in full`;
   if (!f.defaultBranch || f.ref !== `refs/heads/${f.defaultBranch}`) return `a push to ${f.ref || 'no ref'} is tested in full; only a push to the default branch repeats a pull request's run`;
@@ -321,7 +330,7 @@ export async function decide(env, io = { fetch: globalThis.fetch }) {
     if (run.conclusion !== 'success') return { tested: false, why: `${f.workflowFile} ended ${run.conclusion} at #${pr.number}'s head (${run.html_url ?? run.id})` };
     const theirs = await allJobs(io, env, f.repo, run.id);
     if (theirs.why) return { tested: false, why: theirs.why };
-    const bad = jobsProblem(theirs.jobs);
+    const bad = f.evidence === 'job' ? '' : jobsProblem(theirs.jobs);
     if (bad) return { tested: false, why: `${bad} in ${run.html_url ?? run.id}` };
     // This job, and the job of the same name there.
     const ours = await allJobs(io, env, f.repo, f.runId);
@@ -332,6 +341,8 @@ export async function decide(env, io = { fetch: globalThis.fetch }) {
     if (namesakes !== 1) return { tested: false, why: `${namesakes} jobs of this run are named "${me.name}", so the one the pull request ran cannot be told apart` };
     const twins = theirs.jobs.filter((j) => j?.name === me.name);
     if (twins.length !== 1) return { tested: false, why: `the job "${me.name}" is ${twins.length ? 'not one job' : 'not a job'} in ${run.html_url ?? run.id}: the pull request did not run it` };
+    const badTwin = jobsProblem(twins);
+    if (badTwin) return { tested: false, why: `${badTwin} in ${run.html_url ?? run.id}` };
     const elsewhere = runnerProblem(me, twins[0]);
     if (elsewhere) return { tested: false, why: `${elsewhere} (${run.html_url ?? run.id})` };
     // What that job checked out.
@@ -343,7 +354,7 @@ export async function decide(env, io = { fetch: globalThis.fetch }) {
     if (!contains(cmp)) {
       return { tested: false, why: `"${me.name}" there tested #${pr.number}'s head merged into ${tBase.slice(0, 7)}, which the head does not hold (${cmp?.status ?? 'no status'}), so it tested another tree` };
     }
-    return { tested: true, why: `#${pr.number}'s head ${head.slice(0, 7)} has this tree, "${me.name}" tested it there (merged into ${tBase.slice(0, 7)}, which the head holds), and every job and step of that run passed`, run: run.html_url ?? String(run.id) };
+    return { tested: true, why: `#${pr.number}'s head ${head.slice(0, 7)} has this tree, "${me.name}" tested it there (merged into ${tBase.slice(0, 7)}, which the head holds), and every ${f.evidence === 'job' ? 'step of that job' : 'job and step of that run'} passed`, run: run.html_url ?? String(run.id) };
   } catch (e) {
     return { tested: false, why: `${e.message}; tested in full` };
   }

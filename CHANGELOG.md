@@ -13,6 +13,13 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- `actions/tree-tested` takes `evidence`. `run`, the default, is the rule as it was: every job of
+  the pull request's run, and every step of each, passed. `job` asks that of this job alone, in a
+  run that concluded success, for a workflow with a job or a step that pull requests skip by design,
+  which the whole-run rule never takes. It is the caller's word that the job does not depend on
+  another job of the run. Replayed over askalf/dario's 14 pushes to master from 2026-12-14, the
+  default skipped none of the 56 `build` and `test` jobs and `job` 32: all of those on the 8 pushes
+  whose pull request ran on the same runners.
 - redline: the first review approves a pull request that only moves pins of this repository with
   no model call, as the second lens already did. Every pin must move in place, to a commit on main
   that is ahead of the one it replaces (`pinApproval`), the commit must be the whole YAML value,
