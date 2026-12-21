@@ -325,6 +325,10 @@ when all of these hold:
   a completed run; an artifact's name and whether it expired), and a verdict
   artifact that is expired, malformed or for another head, may each hide a request, and the head
   is read;
+- a page of a listing that comes back as no list fails the run, and the page after the last page
+  of posted reviews must come back empty, since GitHub gives no count for them;
+- the pull request's base is the same ref and commit when the approval is given as when the diff
+  was measured; a retarget or a new base commit in between has the head read;
 - no dispatched Redline run of the pull request at another head is still unfinished, since it
   may yet ask for a change. The unfinished runs are listed before the finished ones, and a
   listing that does not show it is whole has the head read.

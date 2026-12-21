@@ -1750,10 +1750,26 @@ export async function ghAll(ctx, path, max = 30) {
   const out = [];
   for (let page = 1; page <= max; page++) {
     const rows = await gh(ctx, `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+    // A page that is no list says nothing of the rows there: it is no empty page.
+    if (!Array.isArray(rows)) throw new Error(`page ${page} of ${path.split('?')[0]} is no list`);
     out.push(...rows);
     if (rows.length < 100) break;
   }
   return out;
+}
+
+/**
+ * Whether the page of `path` after the `count` rows ghAll read is an empty list. A listing that
+ * gives no count (the posted reviews) shows that a short page was its last only so: a page cut
+ * short leaves rows on the next. A failed read is not empty.
+ */
+export async function nextPageEmpty(ctx, path, count) {
+  try {
+    const rows = await gh(ctx, `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${Math.floor(count / 100) + 2}`);
+    return Array.isArray(rows) && rows.length === 0;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -2903,6 +2919,7 @@ export async function runReview(ctx) {
   // is one or the other.
   const smallAsked = ctx.smallLines > 0 && !ctx.reread;
   const unfinished = smallAsked ? await pendingElsewhere(ctx, { pr, headSha }) : null;
+  const reviewsEnded = smallAsked && await nextPageEmpty(ctx, `/repos/${repo}/pulls/${n}/reviews`, postedReviews.length);
   const history = {};
   const reviews = mergeVerdicts(postedReviews, await earlierVerdicts(ctx, { pr, history }));
   // A re-read reviews the head again: the verdict standing there is the one being reconsidered. A
@@ -2986,29 +3003,37 @@ export async function runReview(ctx) {
   // (smallChange). A pull request Redline has asked to change is read, since what it asked for
   // may sit in the lines that are left, and so is a re-read: a person asked for a model's read.
   // That no change was asked is only known when the earlier verdicts were all read: the posted
-  // reviews (reviewsWhole) and the runs' verdicts (history.whole), with no run of another head
+  // reviews (reviewsWhole, and an empty page after them: nextPageEmpty) and the runs' verdicts (history.whole), with no run of another head
   // still running (pendingElsewhere). A listing or an artifact that failed or came back short may
   // hold a request, so the head is read.
   // The change is measured on the diff of the head the approval names, not on the PR's file list,
   // and that diff must hold the files and lines the pull request counts (smallChange).
   if (smallAsked && rounds === 0) {
-    const why = !(history.whole && reviewsWhole(postedReviews)) ? 'the earlier verdicts of this pull request could not all be read'
+    const why = !(history.whole && reviewsWhole(postedReviews) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
       : !unfinished.whole ? 'the unfinished runs of this pull request could not all be listed'
         : unfinished.pending ? 'a run of this pull request at another head is not finished' : '';
     const diff = why ? { why } : await headDiff(ctx, pr.base.sha, headSha);
     const small = diff.files ? smallChange({ pr, repo, files: diff.files, limit: ctx.smallLines }) : { ok: false, why: diff.why };
-    if (small.ok) {
-      const body = renderSmallApprovalBody({ lines: small.lines, files: diff.files.length, limit: ctx.smallLines }, headSha);
-      ctx.log?.(`a small change (${small.lines} changed lines, fewer than ${ctx.smallLines}); approved without a model call`);
-      if (ctx.dryRun) return { outcome: 'dry-run', verdict: 'APPROVE', body };
-      const now = await gh(ctx, `/repos/${repo}/pulls/${n}`);
-      if (now.head.sha !== headSha) return { outcome: 'skipped', reason: `head moved to ${now.head.sha.slice(0, 7)} while the change was measured` };
+    const approved = `a small change (${small.lines} changed lines, fewer than ${ctx.smallLines}); approved without a model call`;
+    const body = small.ok ? renderSmallApprovalBody({ lines: small.lines, files: diff.files.length, limit: ctx.smallLines }, headSha) : '';
+    if (small.ok && ctx.dryRun) {
+      ctx.log?.(approved);
+      return { outcome: 'dry-run', verdict: 'APPROVE', body };
+    }
+    // The diff measured is of the base and the head read first. A head that moved is read on its
+    // own run; a base that changed (a retarget, or a new commit on it) may hold other files, so the
+    // head is read here.
+    const now = small.ok ? await gh(ctx, `/repos/${repo}/pulls/${n}`) : null;
+    if (now && now.head?.sha !== headSha) return { outcome: 'skipped', reason: `head moved to ${String(now.head?.sha).slice(0, 7)} while the change was measured` };
+    const baseMoved = now && (now.base?.ref !== pr.base.ref || now.base?.sha !== pr.base.sha);
+    if (small.ok && !baseMoved) {
+      ctx.log?.(approved);
       const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, event: 'APPROVE', body, comments: [], posted: wasPosted });
       if (!ctx.reviewToken) return { outcome: 'small-approved', verdict: 'APPROVE', record: record(false) };
       const p = await gh(ctx, `/repos/${repo}/pulls/${n}/reviews`, { token: ctx.reviewToken, method: 'POST', body: { commit_id: headSha, event: 'APPROVE', body } });
       return { outcome: 'small-approved', verdict: 'APPROVE', url: p.html_url, record: record(true) };
     }
-    ctx.log?.(`not approved as a small change: ${small.why}`);
+    ctx.log?.(`not approved as a small change: ${baseMoved ? 'the base of the pull request changed while the change was measured' : small.why}`);
   }
 
   routeModel(ctx, files);

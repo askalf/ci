@@ -461,7 +461,7 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
-function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [], diff = null, counts } = {}) {
+function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [], diff = null, counts, bases = [{ ref: 'main', sha: BASE }], laterReviews = [] } = {}) {
   const calls = { posted: [], model: [], keys: [], sleeps: 0 };
   // What the pull request counts of itself: counts as given, null for none, or else those of files when a list.
   const prCounts = counts === null ? {} : counts ?? (Array.isArray(files) ? { changed_files: files.length, additions: files.reduce((n, f) => n + (Number.isInteger(f?.changes) ? f.changes : 0), 0), deletions: 0 } : {});
@@ -486,8 +486,9 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     }
     const p = u.pathname;
     if (init.method === 'POST' && p.endsWith('/reviews')) { const b = JSON.parse(init.body); calls.posted.push({ ...b, auth: init.headers.authorization }); return json({ html_url: 'https://x/review/1' }); }
-    if (/\/pulls\/7$/.test(p)) { const sha = heads[Math.min(headReads++, heads.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, ...prCounts, ...(association === null ? {} : { author_association: association }), head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: 'main', sha: BASE, repo: { full_name: 'askalf/r', default_branch: 'main' } } }); }
-    if (p.endsWith('/reviews')) return json(u.searchParams.get('page') === '1' ? reviews : []);
+    if (/\/pulls\/7$/.test(p)) { const read = headReads++; const sha = heads[Math.min(read, heads.length - 1)]; const b = bases[Math.min(read, bases.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, ...prCounts, ...(association === null ? {} : { author_association: association }), head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: b.ref, sha: b.sha, repo: { full_name: 'askalf/r', default_branch: 'main' } } }); }
+    // reviews as { raw }: that answer as it is, for a page that is no list.
+    if (p.endsWith('/reviews')) return json(u.searchParams.get('page') === '1' ? (Array.isArray(reviews) ? reviews : reviews.raw) : laterReviews);
     // trust: null for no entry at the path, a text for a regular file holding it, a number for that
     // status, { file } for that entry as GraphQL gives one, anything else as the whole answer.
     if (p === '/graphql') {
@@ -4004,7 +4005,7 @@ console.log('\n  carried approval');
     check('a re-read is read by the model', r.outcome === 'posted' && calls.model.length === 1);
   }
   {
-    const asked = { user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: OLD, body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T01:00:00Z' };
+    const asked = { id: 3, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: OLD, body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T01:00:00Z' };
     const { ctx, calls } = world(opts({ reviews: [asked] }));
     const r = await runReview({ ...ctx, smallLines: 30 });
     check('a pull request Redline asked to change is read by the model, however small it is now', r.outcome === 'posted' && calls.model.length === 1 && (calls.headDiffs ?? 0) === 0);
@@ -4144,6 +4145,28 @@ console.log('\n  carried approval');
     const MOVED = '6'.repeat(40);
     const { ctx, calls } = world(opts({ heads: [HEAD, MOVED] }));
     const r = await runReview({ ...ctx, smallLines: 30 });
+    const retarget = world(opts({ bases: [{ ref: 'main', sha: BASE }, { ref: 'feature', sha: BASE }] }));
+    const retargetLines = [];
+    const rr = await runReview({ ...retarget.ctx, smallLines: 30, log: (l) => retargetLines.push(l) });
+    check('a pull request retargeted while the change was measured, its head unchanged, is read by the model and gets no unread approval',
+      rr.outcome === 'posted' && retarget.calls.model.length === 1 && retarget.calls.posted.length === 1 && retarget.calls.posted[0].body !== body
+      && retargetLines.includes('not approved as a small change: the base of the pull request changed while the change was measured')
+      && !retargetLines.some((l) => l.includes('approved without a model call')));
+    const newBase = world(opts({ bases: [{ ref: 'main', sha: BASE }, { ref: 'main', sha: '7'.repeat(40) }] }));
+    const rb = await runReview({ ...newBase.ctx, smallLines: 30 });
+    check('and so is one whose base moved to another commit', rb.outcome === 'posted' && newBase.calls.model.length === 1);
+    const comment = { id: 4, state: 'COMMENTED', user: { login: 'someone' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: 'Looks fine to me.' };
+    const request = { id: 5, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: OLD, body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T01:30:00Z' };
+    const cut = world(opts({ reviews: [comment], laterReviews: [request] }));
+    const cutLines = [];
+    const rcut = await runReview({ ...cut.ctx, smallLines: 30, log: (l) => cutLines.push(l) });
+    check('a first page of posted reviews cut short, with a request left on the next, is not read as the whole list: the head is read',
+      rcut.outcome === 'posted' && cut.calls.model.length === 1 && (cut.calls.headDiffs ?? 0) === 0
+      && cutLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
+    const blank = world(opts({ reviews: { raw: '' } }));
+    const err = await runReview({ ...blank.ctx, smallLines: 30 }).then(() => '', (e) => e.message);
+    check('a page of posted reviews that comes back as the empty string is no empty page: the run fails, and nothing is approved or posted',
+      err === 'page 1 of /repos/askalf/r/pulls/7/reviews is no list' && blank.calls.posted.length === 0 && blank.calls.model.length === 0);
     check('a head that moved while the change was measured gets no approval', r.outcome === 'skipped' && r.reason === 'head moved to 6666666 while the change was measured' && calls.posted.length === 0 && calls.model.length === 0);
   }
 }
