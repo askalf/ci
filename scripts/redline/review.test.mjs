@@ -544,7 +544,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
   };
   let t = 0;
   const ctx = { repo: 'askalf/r', pr: 7, headSha: HEAD, checkout: root, readToken: 'read', reviewToken: 'review', darioUrl: 'http://dario/', darioKey: 'k',
-    model: 'm', system: 'sys', fetch, sleep: async () => { calls.sleeps++; }, now: () => (t += 1000) };
+    model: 'm', system: 'sys', fetch, sleep: async () => { calls.sleeps++; }, now: () => (t += 1000), dispatchOnly: true };
   return { ctx, calls };
 }
 const use = (name, input, id = name) => [{ type: 'tool_use', id, name, input }];
@@ -1890,10 +1890,13 @@ console.log('\n  the reusable workflow');
     && ['REDLINE_LENS: second', "REDLINE_PIN_APPROVAL: '1'", 'REDLINE_REVIEWER_LOGIN: ${{ inputs.second-reviewer-login }}', 'REDLINE_ENV_FILE: ${{ inputs.second-env-file }}',
       'REDLINE_PROMPT_FILE: ${{ inputs.second-prompt-file }}', 'REDLINE_VERDICT_FILE: ${{ github.workspace }}/redline-verdict-second/verdict.json']
       .every((l) => second.includes(`          ${l}\n`)));
+  check('the review says every review is a dispatch exactly when the job\'s if skips the pull_request call: a dispatch, a self-hosted runner, in askalf',
+    (steps[reviewAt] ?? '').includes("\n          REDLINE_DISPATCH_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.runner-label != '' && github.repository_owner == 'askalf' && '1' || '0' }}\n")
+    && wf.includes("(github.event_name == 'pull_request' && (inputs.runner-label == '' || github.repository_owner != 'askalf')"));
   check('the first review approves a pin-only move with no model call too, as the second lens does',
     (steps[reviewAt] ?? '').includes("\n          REDLINE_PIN_APPROVAL: '1'\n"));
   check('it reads the same PR, head and mode as the review step',
-    ['REPO', 'PR', 'HEAD_SHA', 'REDLINE_REREAD', 'REDLINE_FORK', 'CHECKOUT', 'GH_READ_TOKEN', 'REDLINE_CI_REPO', 'REDLINE_DISPATCH_ACTOR', 'REDLINE_PIN_APPROVAL']
+    ['REPO', 'PR', 'HEAD_SHA', 'REDLINE_REREAD', 'REDLINE_FORK', 'CHECKOUT', 'GH_READ_TOKEN', 'REDLINE_CI_REPO', 'REDLINE_DISPATCH_ACTOR', 'REDLINE_PIN_APPROVAL', 'REDLINE_DISPATCH_ONLY']
       .every((k) => { const line = new RegExp(`\\n          ${k}: (.*)\\n`); const a = line.exec(steps[reviewAt] ?? '')?.[1]; return a !== undefined && a === line.exec(second)?.[1]; }));
   check('the second lens holds no secret', !second.includes('secrets.') && !secondUpload.includes('secrets.'));
   check('the second files default to host paths next to the first',
@@ -4188,6 +4191,12 @@ console.log('\n  carried approval');
       rod.outcome === 'posted' && otherDefault.calls.model.length === 1 && odLines.includes('not approved as a small change: the repository and the pull request do not give one default branch'));
     const repoDown = world(opts({ repoInfo: 503 }));
     check('and so does a repository that cannot be read', (await runReview({ ...repoDown.ctx, smallLines: 30 })).outcome === 'posted' && repoDown.calls.model.length === 1);
+    const bothEvents = world(opts());
+    const beLines = [];
+    const rbe = await runReview({ ...bothEvents.ctx, smallLines: 30, dispatchOnly: false, log: (l) => beLines.push(l) });
+    check('a caller that is reviewed on pull_request too gets no small change approval: the head is read, and the log says why',
+      rbe.outcome === 'posted' && bothEvents.calls.model.length === 1 && (bothEvents.calls.headDiffs ?? 0) === 0
+      && beLines.includes('not approved as a small change: this repository is reviewed on pull_request too, and those runs\' verdicts are in no history read here'));
     const human = world(opts({ reviews: [{ id: 4, state: 'COMMENTED', user: { login: 'someone' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: 'Looks fine to me.' }] }));
     const rh = await runReview({ ...human.ctx, smallLines: 30 });
     check('a whole posted comment of a person leaves the small change approved', rh.outcome === 'small-approved' && human.calls.model.length === 0);

@@ -301,6 +301,10 @@ The file may set `REDLINE_SMALL_LINES` too. Unset or 0, every change is read. Se
 number from 1 to 999, it has a small change approved without a model call. A change is small
 when all of these hold:
 
+- every review of the repository is a dispatch: the caller is in askalf and runs on a
+  self-hosted runner, so its pull_request call skips the job (`REDLINE_DISPATCH_ONLY`, which
+  redline-review.yml sets). A pull_request run's verdict is in no history the review reads, so a
+  caller reviewed on pull_request too has every change read;
 - its author is the repository's owner, a member or a collaborator, and its branch is in the
   repository itself;
 - the pull request read shows it is this one (its number, a whole opening time, its base

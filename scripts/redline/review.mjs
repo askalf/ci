@@ -3068,9 +3068,10 @@ export async function runReview(ctx) {
   // change. It is asked before the finished runs are listed, so a run that finishes in between
   // is one or the other.
   const smallAsked = ctx.smallLines > 0 && !ctx.reread;
-  const identity = smallAsked ? await pullIdentity(ctx, pr) : null;
-  const unfinished = smallAsked ? await pendingElsewhere(ctx, { pr, headSha }) : null;
-  const reviewsEnded = smallAsked && await nextPageEmpty(ctx, `/repos/${repo}/pulls/${n}/reviews`, postedReviews.length);
+  const smallReadable = smallAsked && ctx.dispatchOnly === true;
+  const identity = smallReadable ? await pullIdentity(ctx, pr) : null;
+  const unfinished = smallReadable ? await pendingElsewhere(ctx, { pr, headSha }) : null;
+  const reviewsEnded = smallReadable && await nextPageEmpty(ctx, `/repos/${repo}/pulls/${n}/reviews`, postedReviews.length);
   const history = {};
   const fromRuns = await earlierVerdicts(ctx, { pr, history });
   const reviews = mergeVerdicts(postedReviews, fromRuns);
@@ -3165,7 +3166,8 @@ export async function runReview(ctx) {
   // The change is measured on the diff of the head the approval names, not on the PR's file list,
   // and that diff must hold the files and lines the pull request counts (smallChange).
   if (smallAsked && rounds === 0) {
-    const why = !identity.ok ? identity.why
+    const why = !smallReadable ? 'this repository is reviewed on pull_request too, and those runs\' verdicts are in no history read here'
+      : !identity.ok ? identity.why
       : !(history.whole && reviewsWhole(postedReviews, { repo, pr: n }) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
       : hiddenRequest(postedReviews, fromRuns) ? 'Redline asked for changes at a head it also approved'
       : !unfinished.whole ? 'the unfinished runs of this pull request could not all be listed'
@@ -3461,6 +3463,11 @@ async function main() {
     pinApproval: env.REDLINE_PIN_APPROVAL === '1',
     // The host's env file and models file set it; the job's environment does not.
     smallLines: smallLinesOf(secrets[SMALL_LINES_KEY]),
+    // Whether every review of this repository is a dispatch (redline-review.yml says so: a caller
+    // in askalf on a self-hosted runner, whose pull_request call skips the job). A pull_request
+    // run's verdict is in no listing the history reads, so only such a caller has a small change
+    // approved unread.
+    dispatchOnly: env.REDLINE_DISPATCH_ONLY === '1',
     roundCap: roundCapOf(secrets.REDLINE_ROUND_CAP ?? env.REDLINE_ROUND_CAP),
     localReads,
     grounds: grounds.grounds,
