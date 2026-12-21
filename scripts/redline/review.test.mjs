@@ -2906,20 +2906,35 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const noName = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 1, artifacts: [{ id: 101, expired: false }] } } } });
     const overCount = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 0, artifacts: art(1) } } }, zips: zipsOf([1]) });
     check('an artifact that is no row or has no name, or a list longer than its count, leaves the history not whole', nullArtifact.whole === false && noName.whole === false && overCount.whole === false && overCount.got === 1);
-    const { runRowWhole, reviewsWhole, POSTED_REVIEWS_MAX } = reviewModule;
+    const { runRowWhole, reviewsWhole, artifactsWhole, REVIEW_STATES, POSTED_REVIEWS_MAX } = reviewModule;
     check('runRowWhole: a finished run and one not finished are whole; a row without an id is not', runRowWhole(run(1)) && runRowWhole({ ...run(1), status: 'in_progress', conclusion: null }) && !runRowWhole({ ...run(1), id: '1' }) && !runRowWhole({ ...run(1), conclusion: undefined }) && !runRowWhole(undefined));
     check('runRowWhole: a completed run with no conclusion or one GitHub does not give, a run not finished that has one, and a status GitHub does not give are not whole',
       !runRowWhole({ ...run(1), conclusion: null }) && !runRowWhole({ ...run(1), conclusion: 'fine' }) && !runRowWhole({ ...run(1), status: 'in_progress', conclusion: 'success' })
       && !runRowWhole({ ...run(1), status: 'paused', conclusion: null }) && runRowWhole({ ...run(1), conclusion: 'cancelled' }) && runRowWhole({ ...run(1), status: 'queued', conclusion: null }));
-    const row = { state: 'COMMENTED', user: { login: 'someone' }, commit_id: sha(1), submitted_at: '2026-11-08T01:00:00Z', body: '' };
+    const row = { id: 1, state: 'COMMENTED', user: { login: 'someone' }, commit_id: sha(1), submitted_at: '2026-11-08T01:00:00Z', body: '' };
+    const rows = (k) => Array.from({ length: k }, (_, i) => ({ ...row, id: i + 1 }));
     check('runRowWhole: a row without a creation time it can be placed by is not whole',
       !runRowWhole({ ...run(1), created_at: undefined }) && !runRowWhole({ ...run(1), created_at: 'yesterday' }));
     check('reviewsWhole: a row without its head, a head that is no full sha, no submission time or one that is no time, or no body is not whole',
       !reviewsWhole([{ ...row, commit_id: null }]) && !reviewsWhole([{ ...row, commit_id: '1111111' }]) && !reviewsWhole([{ ...row, submitted_at: undefined }])
       && !reviewsWhole([{ ...row, submitted_at: 'soon' }]) && !reviewsWhole([{ ...row, body: null }]));
     check('reviewsWhole: rows with a state and an author are whole; a row without either, a list at the limit, or no list is not',
-      reviewsWhole([]) && reviewsWhole([row]) && !reviewsWhole([row, {}]) && !reviewsWhole([{ ...row, user: null }]) && !reviewsWhole([{ ...row, state: undefined }]) && !reviewsWhole(null)
-      && !reviewsWhole(Array.from({ length: POSTED_REVIEWS_MAX }, () => row)) && reviewsWhole(Array.from({ length: POSTED_REVIEWS_MAX - 1 }, () => row)));
+      reviewsWhole([]) && reviewsWhole([row]) && !reviewsWhole([row, { id: 2 }]) && !reviewsWhole([{ ...row, user: null }]) && !reviewsWhole([{ ...row, state: undefined }]) && !reviewsWhole(null)
+      && !reviewsWhole(rows(POSTED_REVIEWS_MAX)) && reviewsWhole(rows(POSTED_REVIEWS_MAX - 1)));
+    check('reviewsWhole: a request with an empty state or one GitHub does not give, an author with an empty login or one that is no login, a row with no id, or two rows with one id is not whole',
+      !reviewsWhole([{ ...row, state: '' }]) && !reviewsWhole([{ ...row, state: 'approved-ish' }]) && !reviewsWhole([{ ...row, user: { login: '' } }]) && !reviewsWhole([{ ...row, user: { login: 'a b' } }])
+      && !reviewsWhole([{ ...row, id: undefined }]) && !reviewsWhole([row, row]) && REVIEW_STATES.every((state) => reviewsWhole([{ ...row, state }])));
+    check('runRowWhole: an empty actor login, title, path, event or branch, a blank triggering actor and a repository with no name are not whole',
+      !runRowWhole({ ...run(1), actor: { login: '' } }) && ['display_title', 'path', 'event', 'head_branch'].every((k) => !runRowWhole({ ...run(1), [k]: ' ' }))
+      && !runRowWhole({ ...run(1), triggering_actor: { login: '' } }) && !runRowWhole({ ...run(1), repository: { full_name: '' } }) && runRowWhole({ ...run(1), triggering_actor: undefined, repository: undefined }));
+    check('artifactsWhole: an artifact with an empty name, no word on whether it expired, or an id another has is not whole',
+      artifactsWhole({ total_count: 1, artifacts: art(1) }) && !artifactsWhole({ total_count: 1, artifacts: [{ ...art(1)[0], name: '' }] }) && !artifactsWhole({ total_count: 1, artifacts: [{ ...art(1)[0], expired: undefined }] })
+      && !artifactsWhole({ total_count: 2, artifacts: [...art(1), ...art(1)] }) && !artifactsWhole(null));
+    const blankName = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 1, artifacts: [{ id: 101, name: '', expired: false }] } } } });
+    const twice = await read({ runs: { raw: { total_count: 2, workflow_runs: [run(1), run(1)] } }, artifacts: artsOf([1]), zips: zipsOf([1]) });
+    const blankActor = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), actor: { login: '' } }] } } });
+    check('earlierVerdicts: an artifact with an empty name, a run listed twice on one page, or a run with an empty actor login leaves the history not whole',
+      blankName.whole === false && twice.whole === false && blankActor.whole === false);
     check('nor does one that is not JSON, one for another head, or one that expired; an artifact of another name is no verdict artifact',
       notJson.whole === false && notJson.got === 0 && otherHead.whole === false && otherHead.got === 0 && expired.whole === false && expired.got === 0 && otherName.whole === true && otherName.got === 0);
   }
@@ -3902,6 +3917,11 @@ console.log('\n  carried approval');
       && !patchShows({ ...file('a.js', 2), changes: 3 }) && !patchShows({ patch: '@@ -1 +1 @@\n a', additions: 0, deletions: 0, changes: 0 }) && !patchShows(null));
     check('smallChange: a file whose patch holds fewer lines than it counts is not small', !judge([file('src/a.js', 5, { patch: patchOf(2) })]).ok);
   }
+  {
+    const twice = judge([file('README.md', 1), file('README.md', 1)], { ...ours, changed_files: 2, additions: 2, deletions: 0 });
+    check('smallChange: a diff that lists one file twice is not small, though its rows and lines match the pull request\'s counts',
+      !twice.ok && twice.why === 'the diff lists a file more than once');
+  }
   check('smallChange: nor is a file renamed from such a path', !judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: 'src/auth.js' })]).ok);
   {
     const renamedNoOld = judge([file('src/plain.js', 3, { status: 'renamed' })]);
@@ -4009,6 +4029,12 @@ console.log('\n  carried approval');
     const ro = await runReview({ ...oddReview.ctx, smallLines: 30 });
     check('and when a posted review has no state and no author', ro.outcome === 'posted' && oddReview.calls.model.length === 1 && (oddReview.calls.headDiffs ?? 0) === 0);
     const earlierAsk = { user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T01:00:00Z' };
+    const emptyState = world(opts({ reviews: [{ ...earlierAsk, id: 9, commit_id: OLD, state: '' }] }));
+    const res = await runReview({ ...emptyState.ctx, smallLines: 30 });
+    check('a posted request that comes back with an empty state sends the head to the model', res.outcome === 'posted' && emptyState.calls.model.length === 1 && (emptyState.calls.headDiffs ?? 0) === 0);
+    const human = world(opts({ reviews: [{ id: 4, state: 'COMMENTED', user: { login: 'someone' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: 'Looks fine to me.' }] }));
+    const rh = await runReview({ ...human.ctx, smallLines: 30 });
+    check('a whole posted comment of a person leaves the small change approved', rh.outcome === 'small-approved' && human.calls.model.length === 0);
     const noCommit = world(opts({ reviews: [earlierAsk] }));
     const noCommitLines = [];
     const rnc = await runReview({ ...noCommit.ctx, smallLines: 30, log: (l) => noCommitLines.push(l) });

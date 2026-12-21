@@ -1162,6 +1162,14 @@ export function dispatchTitleRe(repo, pr) {
 
 /** Whether a value is a time Date.parse reads. Pure. */
 const isTime = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v));
+/** Whether a value is a GitHub login. Pure. */
+const isLogin = (v) => typeof v === 'string' && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/.test(v);
+/** Whether a value is a string with something in it besides spaces. Pure. */
+const isNamed = (v) => typeof v === 'string' && v.trim() !== '';
+/** Whether every row has an id, a whole number, and no two share one. Pure. */
+const idsDistinct = (rows) => rows.every((r) => Number.isInteger(r?.id)) && new Set(rows.map((r) => r.id)).size === rows.length;
+/** The states GitHub gives a pull request review. */
+export const REVIEW_STATES = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'];
 
 /** The statuses of a run that is not finished, as the runs listing filters by them. */
 export const UNFINISHED_RUN_STATUSES = ['requested', 'queued', 'pending', 'waiting', 'in_progress'];
@@ -1177,22 +1185,36 @@ export const RUN_CONCLUSIONS = ['success', 'failure', 'cancelled', 'skipped', 't
  * verdict, or sorted as the oldest verdict, and it may be none of those. Pure.
  */
 export function runRowWhole(r) {
-  if (!Number.isInteger(r?.id) || !['status', 'path', 'event', 'head_branch', 'display_title'].every((k) => typeof r[k] === 'string')) return false;
-  if (typeof r.actor?.login !== 'string' || !isTime(r.created_at)) return false;
+  if (!Number.isInteger(r?.id) || !['status', 'path', 'event', 'head_branch', 'display_title'].every((k) => isNamed(r[k]))) return false;
+  if (!isLogin(r.actor?.login) || !isTime(r.created_at)) return false;
+  // reviewRunsOf reads the triggering actor and the repository when they are given.
+  if (r.triggering_actor != null && !isLogin(r.triggering_actor.login)) return false;
+  if (r.repository != null && !isNamed(r.repository.full_name)) return false;
   if (r.status === 'completed') return RUN_CONCLUSIONS.includes(r.conclusion);
   return UNFINISHED_RUN_STATUSES.includes(r.status) && r.conclusion === null;
 }
 
 /**
- * Whether the posted reviews came back whole: fewer rows than the listing reads at most, each
- * with the state and the author a round is counted from, the head it was given at, the time it
- * was submitted (mergeVerdicts places it by that) and a body. A row without one may be a request
- * that counts as no round, or that sorts as the oldest verdict. Pure.
+ * Whether the posted reviews came back whole: fewer rows than the listing reads at most, no two
+ * with one id, each with a state GitHub gives and an author's login (a round is counted from
+ * those), the head it was given at, the time it was submitted (mergeVerdicts places it by that)
+ * and a body. A row without one may be a request that counts as no round, or that sorts as the
+ * oldest verdict, and a repeated row may stand where another was left out. Pure.
  */
 export const POSTED_REVIEWS_MAX = 3000;
 export function reviewsWhole(rows) {
-  return Array.isArray(rows) && rows.length < POSTED_REVIEWS_MAX && rows.every((r) => typeof r?.state === 'string' && typeof r?.user?.login === 'string'
+  return Array.isArray(rows) && rows.length < POSTED_REVIEWS_MAX && idsDistinct(rows) && rows.every((r) => REVIEW_STATES.includes(r.state) && isLogin(r.user?.login)
     && typeof r.commit_id === 'string' && /^[0-9a-f]{40}$/.test(r.commit_id) && isTime(r.submitted_at) && typeof r.body === 'string');
+}
+
+/**
+ * Whether a run's listing of artifacts came back whole: a list as long as the count given with
+ * it, no two with one id, each with a name and whether it expired. An artifact without a name may
+ * be the verdict, and a repeated one may stand where another was left out. Pure.
+ */
+export function artifactsWhole(arts) {
+  const rows = arts?.artifacts;
+  return Array.isArray(rows) && arts.total_count === rows.length && idsDistinct(rows) && rows.every((x) => isNamed(x.name) && typeof x.expired === 'boolean');
 }
 
 /**
@@ -1217,7 +1239,7 @@ export async function pendingElsewhere(ctx, { pr, headSha }) {
       return { pending: false, whole: false };
     }
     const rows = listed?.workflow_runs;
-    if (!Array.isArray(rows) || listed.total_count !== rows.length || !rows.every(runRowWhole)) return { pending: false, whole: false };
+    if (!Array.isArray(rows) || listed.total_count !== rows.length || !idsDistinct(rows) || !rows.every(runRowWhole)) return { pending: false, whole: false };
     for (const r of rows) {
       if (r.status === 'completed' || r.path !== '.github/workflows/redline.yml' || r.event !== 'workflow_dispatch' || r.head_branch !== defaultBranch) continue;
       const m = title.exec(r.display_title);
@@ -1380,6 +1402,8 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
         cut = true;
       }
       const fresh = [];
+      // A run listed twice on one page may stand where another was left out.
+      if (!idsDistinct(rows)) cut = true;
       for (const r of rows) {
         // A row that lacks what tells whose run it is may be a run of this PR.
         if (!runRowWhole(r)) cut = true;
@@ -1432,7 +1456,7 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
       // Only a list of all the run's artifacts, each with its name, shows that it left no
       // verdict: an answer with no list, with a count that is not the number of artifacts it
       // lists, or with an artifact that has no name says nothing of the rest.
-      if (!Array.isArray(arts?.artifacts) || arts.total_count !== arts.artifacts.length || !arts.artifacts.every((x) => typeof x?.name === 'string')) {
+      if (!artifactsWhole(arts)) {
         ctx.log?.(`earlier verdicts: the artifacts of run ${run.id} were not all listed; its verdict, if any, is not read`);
         cut = true;
         if (!Array.isArray(arts?.artifacts)) continue;
@@ -2535,6 +2559,8 @@ export function smallChange({ pr, repo, files, limit }) {
   if (!repo || pr?.head?.repo?.full_name !== repo) return no('the head is not a branch of this repository');
   if (!FIRST_PARTY.has(pr?.author_association)) return no('the author is not an owner, a member or a collaborator of this repository');
   if (!Array.isArray(files) || files.length === 0) return no('the diff lists no file');
+  // A file listed twice may stand where another was left out.
+  if (new Set(files.map((f) => f?.filename)).size !== files.length) return no('the diff lists a file more than once');
   let lines = 0;
   for (const f of files) {
     if (typeof f?.filename !== 'string' || f.filename === '' || !FILE_STATUSES.has(f.status)) return no('a file has no name or no known status');

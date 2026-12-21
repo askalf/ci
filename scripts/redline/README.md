@@ -307,8 +307,8 @@ when all of these hold:
   added and removed lines as the file counts, at least one, and changes fewer lines in all than
   the number set. A binary file, a rename or a mode change alone, and a diff too large to show
   have no patch or an empty one, so a change with one is read;
-- that diff holds as many files and changed lines as the pull request itself counts. A diff that
-  came back short is not measured, and the head is read;
+- that diff holds as many files and changed lines as the pull request itself counts, and no file
+  twice. A diff that came back short is not measured, and the head is read;
 - every file has a name and a status GitHub gives, and a renamed or copied file names the file
   it came from; a diff that does not is read;
 - no file, under either name of a rename, is on a path the deep model reads, or is a dependency
@@ -319,9 +319,10 @@ when all of these hold:
   not a re-read. The earlier verdicts must all have been read for that, and only an answer that
   shows it is whole counts as read: a listing of the posted reviews, of the runs or of a run's
   artifacts that failed, came back as no list, holds another number of rows than the count
-  GitHub gives with it, or has a row without the fields it is told by (a posted review's state,
-  author, commit, submission time and body; a run's creation time, and a conclusion GitHub gives
-  for a completed run, among them), and a verdict
+  GitHub gives with it, lists one row twice, or has a row without the fields it is told by (a
+  posted review's state, one GitHub gives, its author's login, commit, submission time and body;
+  a run's actor, title, path, event, branch and creation time, and a conclusion GitHub gives for
+  a completed run; an artifact's name and whether it expired), and a verdict
   artifact that is expired, malformed or for another head, may each hide a request, and the head
   is read;
 - no dispatched Redline run of the pull request at another head is still unfinished, since it
