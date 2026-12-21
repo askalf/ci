@@ -2869,7 +2869,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     && !capBody.includes('redline:head=4444') && capBody.includes(`rule:${ROUND_CAP_RULE}`) && capBody.endsWith(`<!-- redline:head=${HEAD} -->`) && /reread/.test(capBody));
 
   // A private repository: nothing posted, two earlier runs with verdict artifacts.
-  const art = (id) => [{ id: 100 + id, name: VERDICT_ARTIFACT, expired: false }];
+  const art = (id) => [{ id: 100 + id, name: VERDICT_ARTIFACT, expired: false, workflow_run: { id } }];
   const zipsOf = (ids, mk = vr) => Object.fromEntries(ids.map((id) => [100 + id, makeZip('verdict.json', JSON.stringify(mk(sha(id))))]));
   const artsOf = (ids) => Object.fromEntries(ids.map((id) => [id, art(id)]));
   {
@@ -2958,6 +2958,15 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const negative = await read({ runs: { raw: { total_count: -1, workflow_runs: [] } } });
     check('earlierVerdicts: a search over more than one page of runs is read but not whole; one page of 99 is whole; a negative count is not',
       overPage.whole === false && fewer.whole === true && negative.whole === false);
+    // A re-read whose listing repeats the earlier run's approval artifact at the same head.
+    const approvalZip = { 101: makeZip('verdict.json', JSON.stringify(vr(sha(1), 'APPROVE', 'Fine.'))) };
+    const rereadRun = run(2, { display_title: title(sha(1), ' (re-read)') });
+    const repeated = await read({ runs: [rereadRun, run(1)], artifacts: { 1: art(1), 2: art(1) }, zips: approvalZip });
+    const foreignRun = await read({ runs: [rereadRun, run(1)], artifacts: { 1: art(1), 2: [{ ...art(2)[0], workflow_run: { id: 1 } }] }, zips: { ...approvalZip, ...zipsOf([2]) } });
+    const twoVerdicts = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 2, artifacts: [...art(1), { ...art(1)[0], id: 201 }] } } }, zips: zipsOf([1]) });
+    const noRunNamed = await read({ runs: [run(1)], artifacts: { 1: [{ ...art(1)[0], workflow_run: undefined }] }, zips: zipsOf([1]) });
+    check('earlierVerdicts: a listing that repeats another run\'s artifact, a verdict artifact that names another run or none, or two verdict artifacts in one run leaves the history not whole',
+      repeated.whole === false && foreignRun.whole === false && twoVerdicts.whole === false && noRunNamed.whole === false);
     const { dispatchRowWhole } = reviewModule;
     const q = { repo: 'askalf/r', defaultBranch: 'main' };
     check('dispatchRowWhole: a status or a window of creation times the query names must hold; one it does not name is not asked',

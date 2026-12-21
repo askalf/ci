@@ -1505,6 +1505,7 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
     }
     if (!ended && runs.length < LIMITS.earlierRuns) ctx.log?.(`earlier verdicts: listed runs ${LIMITS.runPages} times, as many as are made; this PR's runs older than those, if any, are not read`);
     if (!ended || runs.length > LIMITS.earlierRuns) cut = true;
+    const seenArtifacts = new Set();
     for (const run of runs.slice(0, LIMITS.earlierRuns)) {
       const arts = await gh(ctx, `/repos/${repo}/actions/runs/${run.id}/artifacts?per_page=100`);
       // Only a list of all the run's artifacts, each with its name, shows that it left no
@@ -1516,6 +1517,15 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
         if (!Array.isArray(arts?.artifacts)) continue;
       }
       const named = arts.artifacts.filter((x) => x?.name === VERDICT_ARTIFACT);
+      // A run leaves one verdict artifact, its own: one that names another run, a second one, or
+      // an artifact another run's listing gave too may stand where this run's verdict was left out.
+      // The verdict is still read for the rounds, and the history is not whole.
+      const recurring = arts.artifacts.some((x) => seenArtifacts.has(x?.id));
+      for (const x of arts.artifacts) if (Number.isInteger(x?.id)) seenArtifacts.add(x.id);
+      if (named.length > 1 || recurring || !named.every((x) => x.workflow_run?.id === run.id)) {
+        ctx.log?.(`earlier verdicts: the artifacts of run ${run.id} do not show one verdict of its own; the history is not whole`);
+        cut = true;
+      }
       const a = named.find((x) => x.expired !== true && Number.isInteger(x.id));
       // A run that left no verdict artifact gave no verdict. One that left an artifact nothing can
       // be read from (expired, malformed, for another PR or head) gave a verdict that is not known.
@@ -1540,12 +1550,6 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
 }
 
 /**
- * The posted reviews and the runs' verdicts as one list, oldest first: a head with a posted
- * Redline verdict keeps it, a head with none takes the run's. A carried approval is not one
- * here, nor is the approval of a small change: a re-read's verdict at the same head is kept with
- * it, and the newer of the two stands. Pure.
- */
-/**
  * Whether mergeVerdicts left out a request a run made after Redline's newest posted verdict at
  * that head, an approval: a re-read whose request was never posted. The standing verdict there is
  * still the posted one, but the pull request was asked to change, so it is no small change. Pure.
@@ -1561,6 +1565,12 @@ export function hiddenRequest(posted, fromRuns) {
   });
 }
 
+/**
+ * The posted reviews and the runs' verdicts as one list, oldest first: a head with a posted
+ * Redline verdict keeps it, a head with none takes the run's. A carried approval is not one
+ * here, nor is the approval of a small change: a re-read's verdict at the same head is kept with
+ * it, and the newer of the two stands. Pure.
+ */
 export function mergeVerdicts(posted, fromRuns) {
   const postedHeads = new Set((posted ?? []).filter((r) => isReviewer(r) && !isCarriedApproval(r) && !isSmallApproval(r) && (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED')).map((r) => r.commit_id));
   const extra = (fromRuns ?? []).filter((r) => !postedHeads.has(r.commit_id));
