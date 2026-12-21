@@ -424,6 +424,23 @@ console.log('\n  a fork: ci-repo and reviewer-login');
   const secondLens = lensProbe('second');
   check('as the second lens, the review and the post both read and write redline-verdict-second',
     secondLens.status === 0 && secondLens.stdout.trim() === JSON.stringify({ lens: 'second', artifact: 'redline-verdict-second', post: 'redline-verdict-second' }));
+  // The second lens's earlier verdicts, with one earlier dispatch of the pull request that succeeded
+  // and left only the first lens's verdict: the second lens's review or its upload failed, which
+  // the run's conclusion does not show.
+  const secondHistory = (artifactName) => spawnSync(process.execPath, ['--input-type=module', '-e', [
+    `const r = await import(${JSON.stringify(new URL('./review.mjs', import.meta.url).href)});`,
+    `const run = { id: 5, status: 'completed', conclusion: 'success', run_attempt: 1, event: 'workflow_dispatch', path: '.github/workflows/redline.yml', display_title: 'Redline review askalf/r#7 @ ${'a'.repeat(40)}', head_branch: 'main', actor: { login: r.DISPATCH_ACTOR }, triggering_actor: { login: r.DISPATCH_ACTOR }, repository: { full_name: 'askalf/r' }, created_at: '2026-11-08T01:00:00Z' };`,
+    `const arts = ${JSON.stringify(artifactName)} ? [{ id: 9, name: ${JSON.stringify(artifactName)}, expired: false, workflow_run: { id: 5 } }] : [];`,
+    'const json = (b) => ({ ok: true, status: 200, headers: new Headers(), json: async () => b, text: async () => JSON.stringify(b) });',
+    'const fetch = async (url) => { const p = new URL(url).pathname; return p.endsWith("/runs") ? json({ total_count: 1, workflow_runs: [run] }) : p.endsWith("/artifacts") ? json({ total_count: arts.length, artifacts: arts }) : json({ message: "no" }); };',
+    'const history = {};',
+    "await r.earlierVerdicts({ repo: 'askalf/r', pr: 7, readToken: 't', fetch, sleep: async () => {}, now: () => 0, wallNow: () => Date.parse('2026-11-09T00:00:00Z') }, { pr: { created_at: '2026-11-08T00:00:00Z', base: { repo: { default_branch: 'main' } } }, history });",
+    'console.log(JSON.stringify({ whole: history.whole }));',
+  ].join('\n')], { env: { ...process.env, REDLINE_CI_REPO: '', REDLINE_REVIEWER_LOGIN: '', REDLINE_LENS: 'second' }, encoding: 'utf8' });
+  const onlyFirst = secondHistory('redline-verdict');
+  const noneAtAll = secondHistory('');
+  check('as the second lens, an earlier run that succeeded with only the first lens\'s verdict, or none, leaves its history not whole',
+    onlyFirst.status === 0 && onlyFirst.stdout.trim() === '{"whole":false}' && noneAtAll.status === 0 && noneAtAll.stdout.trim() === '{"whole":false}');
   const badLens = lensProbe('redline-verdict');
   check('a lens that is not one stops the script as it loads', badLens.status !== 0 && /REDLINE_LENS must be empty or second/.test(badLens.stderr));
   const bad = probe({ REDLINE_CI_REPO: 'nope' });
@@ -461,8 +478,10 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
-function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [], diff = null } = {}) {
+function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [], diff = null, counts, bases = [{ ref: 'main', sha: BASE }], laterReviews = [], repoInfo = { full_name: 'askalf/r', default_branch: 'main' }, prOver = {} } = {}) {
   const calls = { posted: [], model: [], keys: [], sleeps: 0 };
+  // What the pull request counts of itself: counts as given, null for none, or else those of files when a list.
+  const prCounts = counts === null ? {} : counts ?? (Array.isArray(files) ? { changed_files: files.length, additions: files.reduce((n, f) => n + (Number.isInteger(f?.changes) ? f.changes : 0), 0), deletions: 0 } : {});
   let headReads = 0;
   const json = (body, status = 200, headers = {}) => ({ ok: status < 300, status, headers: new Headers(headers), json: async () => body, text: async () => JSON.stringify(body) });
   const fetch = async (url, init = {}) => {
@@ -484,8 +503,13 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     }
     const p = u.pathname;
     if (init.method === 'POST' && p.endsWith('/reviews')) { const b = JSON.parse(init.body); calls.posted.push({ ...b, auth: init.headers.authorization }); return json({ html_url: 'https://x/review/1' }); }
-    if (/\/pulls\/7$/.test(p)) { const sha = heads[Math.min(headReads++, heads.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, ...(association === null ? {} : { author_association: association }), head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: 'main', sha: BASE, repo: { full_name: 'askalf/r', default_branch: 'main' } } }); }
-    if (p.endsWith('/reviews')) return json(u.searchParams.get('page') === '1' ? reviews : []);
+    if (/\/pulls\/7$/.test(p)) { const read = headReads++; const sha = heads[Math.min(read, heads.length - 1)]; const b = bases[Math.min(read, bases.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, ...prCounts, ...(association === null ? {} : { author_association: association }), head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: b.ref, sha: b.sha, repo: { full_name: 'askalf/r', default_branch: 'main' } }, ...(read === 0 ? prOver : {}) }); }
+    // reviews as { raw }: that answer as it is, for a page that is no list.
+    if (p === '/repos/askalf/r') return typeof repoInfo === 'number' ? json({ message: 'down' }, repoInfo) : json(repoInfo);
+    if (p.endsWith('/reviews')) (calls.reviewLists ??= []).push(u.searchParams.toString());
+    // Each review row names its pull request, as GitHub's do, unless a case gives it otherwise.
+    const ofPr = (rows) => (Array.isArray(rows) ? rows.map((r) => (r && typeof r === 'object' && !('pull_request_url' in r) ? { ...r, pull_request_url: 'https://api.github.com/repos/askalf/r/pulls/7' } : r)) : rows);
+    if (p.endsWith('/reviews')) return json(ofPr(u.searchParams.get('page') === '1' ? (Array.isArray(reviews) ? reviews : reviews.raw) : laterReviews));
     // trust: null for no entry at the path, a text for a regular file holding it, a number for that
     // status, { file } for that entry as GraphQL gives one, anything else as the whole answer.
     if (p === '/graphql') {
@@ -501,6 +525,8 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     if (p.endsWith('/commits')) return json(u.searchParams.get('page') === '1' ? (commits ?? [{ sha: HEAD, commit: { message: 'feat: add token' } }]) : []);
     if (/\/issues\/7\/events$/.test(p)) { const page = Number(u.searchParams.get('page')); return typeof events === 'number' ? json({ message: 'down' }, events) : json(events.slice((page - 1) * 100, page * 100)); }
     if (p.endsWith('/actions/workflows/redline.yml/runs') && runs) {
+      // runs as { raw }: that answer as it is, for a listing that is no list.
+      if (!Array.isArray(runs)) return json(runs.raw);
       const s = u.searchParams;
       (calls.lists ??= []).push(s.toString());
       // created as GitHub reads it: >=from, <=to, or from..to, both ends included.
@@ -510,13 +536,16 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
         && (!s.get('branch') || r.head_branch === s.get('branch'))
         && (!lo || Date.parse(r.created_at) >= Date.parse(lo)) && (!hi || Date.parse(r.created_at) <= Date.parse(hi)));
       const size = Number(s.get('per_page') ?? 30); const page = Number(s.get('page') ?? 1);
-      return json({ total_count: kept.length, workflow_runs: kept.slice((page - 1) * size, page * size) });
+      // A listed run is on its first attempt unless the fixture says otherwise.
+      return json({ total_count: kept.length, workflow_runs: kept.slice((page - 1) * size, page * size).map((r) => (r && !('run_attempt' in r) ? { ...r, run_attempt: 1 } : r)) });
     }
     if (/\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}$/.test(p) && compare) { calls.compares = (calls.compares ?? 0) + 1; const out = typeof compare === 'function' ? compare(p) : compare; return json(Array.isArray(out) ? { status: 'ahead', files: out } : out); }
     // With pins set, the diff of the reviewed head: diff (a list, or a status) or else the PR's files.
     if (pins && p === `/repos/askalf/r/compare/${BASE}...${HEAD}`) {
       calls.headDiffs = (calls.headDiffs ?? 0) + 1;
-      return typeof diff === 'number' ? json({ message: 'down' }, diff) : json({ status: 'ahead', files: diff ?? files });
+      // As GitHub answers it: the base commit asked for and every commit, the head last, unless diff is a whole answer ({ raw }).
+      if (diff && !Array.isArray(diff) && typeof diff === 'object') return json(diff.raw);
+      return typeof diff === 'number' ? json({ message: 'down' }, diff) : json({ status: 'ahead', base_commit: { sha: BASE }, total_commits: 1, commits: [{ sha: HEAD }], files: diff ?? files });
     }
     const pinCompare = /^\/repos\/askalf\/ci\/compare\/([0-9a-f]{40})\.\.\.(main|[0-9a-f]{40})$/.exec(p);
     if (pinCompare && pins) {
@@ -525,14 +554,15 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
       return typeof st === 'number' ? json({ message: 'down' }, st) : json({ status: st });
     }
     const arts = /\/actions\/runs\/(\d+)\/artifacts$/.exec(p);
-    if (arts && runs) { const rows = artifacts[arts[1]]; return typeof rows === 'number' ? json({ message: 'down' }, rows) : json({ artifacts: rows ?? [] }); }
+    // A run's artifacts: its rows, an HTTP status, or { raw } for that answer as it is.
+    if (arts && runs) { const rows = artifacts[arts[1]]; return typeof rows === 'number' ? json({ message: 'down' }, rows) : rows && !Array.isArray(rows) ? json(rows.raw) : json({ total_count: (rows ?? []).length, artifacts: rows ?? [] }); }
     const zipOf = /\/actions\/artifacts\/(\d+)\/zip$/.exec(p);
     if (zipOf && runs) { const z = zips[zipOf[1]]; return typeof z === 'number' ? json({ message: 'gone' }, z) : { ok: true, status: 200, headers: new Headers(), arrayBuffer: async () => z, json: async () => ({}), text: async () => '' }; }
     return json({ message: `unexpected ${p}` }, 404);
   };
   let t = 0;
   const ctx = { repo: 'askalf/r', pr: 7, headSha: HEAD, checkout: root, readToken: 'read', reviewToken: 'review', darioUrl: 'http://dario/', darioKey: 'k',
-    model: 'm', system: 'sys', fetch, sleep: async () => { calls.sleeps++; }, now: () => (t += 1000) };
+    model: 'm', system: 'sys', fetch, sleep: async () => { calls.sleeps++; }, now: () => (t += 1000), dispatchOnly: true, runAttempt: 1, wallNow: () => Date.parse('2026-11-09T00:00:00Z') };
   return { ctx, calls };
 }
 const use = (name, input, id = name) => [{ type: 'tool_use', id, name, input }];
@@ -1703,6 +1733,11 @@ console.log('\n  CLI');
   check('a round cap in the models file that is not a count: exit 2, the error names the key, and neither file of an earlier run is left',
     badCap.status === 2 && badCap.stderr.includes('::error::REDLINE_ROUND_CAP in ') && badCap.stderr.includes('must be a whole number from 0 to 999 (0 is no cap); got eight') && left() === 0);
   leave();
+  writeFileSync(capModels, 'REDLINE_SMALL_LINES=sk-live-0123456789\n');
+  const badSmall = run({ ...base, REDLINE_MODELS_OUT: staleModels, REDLINE_ENV_FILE: capEnv, REDLINE_PROMPT_FILE: PROMPT_FIXTURE });
+  check('a small-change limit in the models file that is not a count: exit 2, the error names the key and not the value, and neither file of an earlier run is left',
+    badSmall.status === 2 && badSmall.stderr.includes('::error::REDLINE_SMALL_LINES in ') && badSmall.stderr.includes('must be a whole number from 0 to 999 (0 reads every change)') && !badSmall.stderr.includes('sk-live') && left() === 0);
+  leave();
   const groundsEnv = join(dir, 'grounds.env');
   writeFileSync(groundsEnv, 'DARIO_URL=http://127.0.0.1:9\nREDLINE_BLOCKING_RULES=sk-PASTED_BY_MISTAKE\n');
   const badGrounds = run({ ...base, REDLINE_MODELS_OUT: staleModels, REDLINE_ENV_FILE: groundsEnv, REDLINE_PROMPT_FILE: PROMPT_FIXTURE });
@@ -1873,10 +1908,13 @@ console.log('\n  the reusable workflow');
     && ['REDLINE_LENS: second', "REDLINE_PIN_APPROVAL: '1'", 'REDLINE_REVIEWER_LOGIN: ${{ inputs.second-reviewer-login }}', 'REDLINE_ENV_FILE: ${{ inputs.second-env-file }}',
       'REDLINE_PROMPT_FILE: ${{ inputs.second-prompt-file }}', 'REDLINE_VERDICT_FILE: ${{ github.workspace }}/redline-verdict-second/verdict.json']
       .every((l) => second.includes(`          ${l}\n`)));
+  check('the review says every review is a dispatch exactly when the job\'s if skips the pull_request call: a dispatch, a self-hosted runner, in askalf',
+    (steps[reviewAt] ?? '').includes("\n          REDLINE_DISPATCH_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.runner-label != '' && github.repository_owner == 'askalf' && '1' || '0' }}\n")
+    && wf.includes("(github.event_name == 'pull_request' && (inputs.runner-label == '' || github.repository_owner != 'askalf')"));
   check('the first review approves a pin-only move with no model call too, as the second lens does',
     (steps[reviewAt] ?? '').includes("\n          REDLINE_PIN_APPROVAL: '1'\n"));
   check('it reads the same PR, head and mode as the review step',
-    ['REPO', 'PR', 'HEAD_SHA', 'REDLINE_REREAD', 'REDLINE_FORK', 'CHECKOUT', 'GH_READ_TOKEN', 'REDLINE_CI_REPO', 'REDLINE_DISPATCH_ACTOR', 'REDLINE_PIN_APPROVAL']
+    ['REPO', 'PR', 'HEAD_SHA', 'REDLINE_REREAD', 'REDLINE_FORK', 'CHECKOUT', 'GH_READ_TOKEN', 'REDLINE_CI_REPO', 'REDLINE_DISPATCH_ACTOR', 'REDLINE_PIN_APPROVAL', 'REDLINE_DISPATCH_ONLY']
       .every((k) => { const line = new RegExp(`\\n          ${k}: (.*)\\n`); const a = line.exec(steps[reviewAt] ?? '')?.[1]; return a !== undefined && a === line.exec(second)?.[1]; }));
   check('the second lens holds no secret', !second.includes('secrets.') && !secondUpload.includes('secrets.'));
   check('the second files default to host paths next to the first',
@@ -2857,9 +2895,262 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     && !capBody.includes('redline:head=4444') && capBody.includes(`rule:${ROUND_CAP_RULE}`) && capBody.endsWith(`<!-- redline:head=${HEAD} -->`) && /reread/.test(capBody));
 
   // A private repository: nothing posted, two earlier runs with verdict artifacts.
-  const art = (id) => [{ id: 100 + id, name: VERDICT_ARTIFACT, expired: false }];
+  const art = (id) => [{ id: 100 + id, name: VERDICT_ARTIFACT, expired: false, workflow_run: { id } }];
   const zipsOf = (ids, mk = vr) => Object.fromEntries(ids.map((id) => [100 + id, makeZip('verdict.json', JSON.stringify(mk(sha(id))))]));
   const artsOf = (ids) => Object.fromEntries(ids.map((id) => [id, art(id)]));
+  {
+    // history.whole: whether every verdict the runs left was read. A caller that approves on the
+    // absence of a request (the approval of a small change) asks for it.
+    const prOf = { created_at: '2026-11-08T00:00:00Z', base: { repo: { default_branch: 'main' } } };
+    const read = async (opts) => { const history = {}; const got = await reviewModule.earlierVerdicts(world(opts).ctx, { pr: prOf, history }); return { whole: history.whole, got: got.length }; };
+    const both = await read({ runs: [run(2), run(1)], artifacts: artsOf([1, 2]), zips: zipsOf([1, 2]) });
+    check('earlierVerdicts: two runs whose verdicts are read leave the history whole', both.whole === true && both.got === 2);
+    const noArtifact = await read({ runs: [run(2, { conclusion: 'success' }), run(1)], artifacts: { 1: art(1), 2: [] }, zips: zipsOf([1]) });
+    check('a run that succeeded and left no verdict artifact gave no verdict: the history is whole', noArtifact.whole === true && noArtifact.got === 1);
+    // A request fails the run, and so does an upload of its verdict that failed: a failed run with no
+    // verdict artifact may have asked for changes.
+    // The second lens's review and its upload may fail without failing the run: a successful run
+    // that holds only the first lens's verdict says nothing of the second's.
+    const secondRead = async (opts) => { const history = {}; await reviewModule.earlierVerdicts({ ...world(opts).ctx, lens: 'second' }, { pr: prOf, history }); return history.whole; };
+    const firstOnly = [{ id: 101, name: 'redline-verdict', expired: false, workflow_run: { id: 1 } }];
+    const secondToo = [...firstOnly, { id: 201, name: 'redline-verdict-second', expired: false, workflow_run: { id: 1 } }];
+    check('earlierVerdicts: on the second lens, a successful run with only the first lens\'s verdict artifact leaves the history not whole; with its own, it is whole',
+      await secondRead({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: { raw: { total_count: 1, artifacts: firstOnly } } } }) === false
+      && await secondRead({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: { raw: { total_count: 2, artifacts: secondToo } } }, zips: { 201: makeZip('verdict.json', JSON.stringify(vr(sha(1), 'APPROVE', 'Fine.'))) } }) === true
+      && (await read({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: { raw: { total_count: 1, artifacts: [{ ...firstOnly[0], name: 'redline-verdict-second' }] } } } })).whole === true);
+    const failedBare = await read({ runs: [run(2), run(1)], artifacts: { 1: art(1), 2: [] }, zips: zipsOf([1]) });
+    check('a run that failed and left no verdict artifact gave a verdict that is not known: the history is not whole', failedBare.whole === false && failedBare.got === 1);
+    const corrupt = await read({ runs: [run(2), run(1)], artifacts: artsOf([1, 2]), zips: { ...zipsOf([1]), 102: Buffer.from('not a zip at all') } });
+    check('a verdict artifact whose download is no readable zip leaves the history not whole', corrupt.whole === false && corrupt.got === 1);
+    const notJson = await read({ runs: [run(1)], artifacts: artsOf([1]), zips: { 101: makeZip('verdict.json', '{"version": 1,') } });
+    const otherHead = await read({ runs: [run(1)], artifacts: artsOf([1]), zips: zipsOf([1], () => vr(sha(9))) });
+    const expired = await read({ runs: [run(1)], artifacts: { 1: [{ id: 101, name: VERDICT_ARTIFACT, expired: true }] } });
+    const otherName = await read({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: [{ id: 101, name: 'coverage', expired: false, workflow_run: { id: 1 } }] } });
+    const noList = await read({ runs: [run(1)], artifacts: { 1: { raw: {} } } });
+    const notAll = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 40, artifacts: art(1) } } }, zips: zipsOf([1]) });
+    const noCount = await read({ runs: [run(1)], artifacts: { 1: { raw: { artifacts: [] } } } });
+    check('a run whose artifacts come back as no list, as fewer than the count given, or with no count leaves the history not whole',
+      noList.whole === false && noList.got === 0 && notAll.whole === false && notAll.got === 1 && noCount.whole === false && noCount.got === 0);
+    const noRuns = await read({ runs: { raw: {} } });
+    const noId = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), id: undefined }] } } });
+    check('a listing of runs that comes back as no list, or with a row that has no id, leaves the history not whole', noRuns.whole === false && noId.whole === false);
+    const shortPage = await read({ runs: { raw: { total_count: 1, workflow_runs: [] } } });
+    const noTotal = await read({ runs: { raw: { workflow_runs: [] } } });
+    const emptyPage = await read({ runs: { raw: { total_count: 0, workflow_runs: [] } } });
+    check('a first page that reports one run and returns none, or gives no count, leaves the history not whole; a count of none with no rows is whole',
+      shortPage.whole === false && noTotal.whole === false && emptyPage.whole === true);
+    const noTitle = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), display_title: undefined }] } } });
+    const noActor = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), actor: null }] } } });
+    const nullRow = await read({ runs: { raw: { total_count: 1, workflow_runs: [null] } } });
+    check('a run row without its title or its actor, or a row that is no row, leaves the history not whole', noTitle.whole === false && noActor.whole === false && nullRow.whole === false);
+    const nullArtifact = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 1, artifacts: [null] } } } });
+    const noName = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 1, artifacts: [{ id: 101, expired: false }] } } } });
+    const overCount = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 0, artifacts: art(1) } } }, zips: zipsOf([1]) });
+    check('an artifact that is no row or has no name, or a list longer than its count, leaves the history not whole', nullArtifact.whole === false && noName.whole === false && overCount.whole === false && overCount.got === 1);
+    const { runRowWhole, reviewsWhole, artifactsWhole, REVIEW_STATES, POSTED_REVIEWS_MAX } = reviewModule;
+    check('runRowWhole: a finished run and one not finished are whole; a row without an id is not', runRowWhole(run(1)) && runRowWhole({ ...run(1), status: 'in_progress', conclusion: null }) && !runRowWhole({ ...run(1), id: '1' }) && !runRowWhole({ ...run(1), conclusion: undefined }) && !runRowWhole(undefined));
+    check('runRowWhole: a completed run with no conclusion or one GitHub does not give, a run not finished that has one, and a status GitHub does not give are not whole',
+      !runRowWhole({ ...run(1), conclusion: null }) && !runRowWhole({ ...run(1), conclusion: 'fine' }) && !runRowWhole({ ...run(1), status: 'in_progress', conclusion: 'success' })
+      && !runRowWhole({ ...run(1), status: 'paused', conclusion: null }) && runRowWhole({ ...run(1), conclusion: 'cancelled' }) && runRowWhole({ ...run(1), status: 'queued', conclusion: null }));
+    const row = { id: 1, state: 'COMMENTED', user: { login: 'someone' }, commit_id: sha(1), submitted_at: '2026-11-08T01:00:00Z', body: '' };
+    const rows = (k) => Array.from({ length: k }, (_, i) => ({ ...row, id: i + 1 }));
+    check('runRowWhole: a row without a creation time it can be placed by is not whole',
+      !runRowWhole({ ...run(1), created_at: undefined }) && !runRowWhole({ ...run(1), created_at: 'yesterday' }));
+    check('reviewsWhole: a submission time that is not whole, the year or the day alone, is not whole',
+      !reviewsWhole([{ ...row, submitted_at: '2026' }]) && !reviewsWhole([{ ...row, submitted_at: '2026-11-08' }]) && reviewsWhole([{ ...row, submitted_at: '2026-11-08T01:00:00.123Z' }]));
+    check('runRowWhole: and so is a creation time of the year alone', !runRowWhole({ ...run(1), created_at: '2026' }));
+    check('reviewsWhole: a row without its head, a head that is no full sha, no submission time or one that is no time, or no body is not whole',
+      !reviewsWhole([{ ...row, commit_id: null }]) && !reviewsWhole([{ ...row, commit_id: '1111111' }]) && !reviewsWhole([{ ...row, submitted_at: undefined }])
+      && !reviewsWhole([{ ...row, submitted_at: 'soon' }]) && !reviewsWhole([{ ...row, body: null }]));
+    check('reviewsWhole: rows with a state and an author are whole; a row without either, a list at the limit, or no list is not',
+      reviewsWhole([]) && reviewsWhole([row]) && !reviewsWhole([row, { id: 2 }]) && !reviewsWhole([{ ...row, user: null }]) && !reviewsWhole([{ ...row, state: undefined }]) && !reviewsWhole(null)
+      && !reviewsWhole(rows(POSTED_REVIEWS_MAX)) && reviewsWhole(rows(POSTED_REVIEWS_MAX - 1)));
+    check('reviewsWhole: a request with an empty state or one GitHub does not give, an author with an empty login or one that is no login, a row with no id, or two rows with one id is not whole',
+      !reviewsWhole([{ ...row, state: '' }]) && !reviewsWhole([{ ...row, state: 'approved-ish' }]) && !reviewsWhole([{ ...row, user: { login: '' } }]) && !reviewsWhole([{ ...row, user: { login: 'a b' } }])
+      && !reviewsWhole([{ ...row, id: undefined }]) && !reviewsWhole([row, row]) && REVIEW_STATES.every((state) => reviewsWhole([{ ...row, state }])));
+    check('runRowWhole: an empty actor login, title, path, event or branch, a blank triggering actor and a repository with no name are not whole',
+      !runRowWhole({ ...run(1), actor: { login: '' } }) && ['display_title', 'path', 'event', 'head_branch'].every((k) => !runRowWhole({ ...run(1), [k]: ' ' }))
+      && !runRowWhole({ ...run(1), triggering_actor: { login: '' } }) && !runRowWhole({ ...run(1), repository: { full_name: '' } }) && runRowWhole({ ...run(1), triggering_actor: undefined, repository: undefined }));
+    check('artifactsWhole: an artifact with an empty name, no word on whether it expired, or an id another has is not whole',
+      artifactsWhole({ total_count: 1, artifacts: art(1) }) && !artifactsWhole({ total_count: 1, artifacts: [{ ...art(1)[0], name: '' }] }) && !artifactsWhole({ total_count: 1, artifacts: [{ ...art(1)[0], expired: undefined }] })
+      && !artifactsWhole({ total_count: 2, artifacts: [...art(1), ...art(1)] }) && !artifactsWhole(null));
+    const blankName = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 1, artifacts: [{ id: 101, name: '', expired: false }] } } } });
+    const twice = await read({ runs: { raw: { total_count: 2, workflow_runs: [run(1), run(1)] } }, artifacts: artsOf([1]), zips: zipsOf([1]) });
+    const blankActor = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), actor: { login: '' } }] } } });
+    const cutTitle = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), display_title: run(1).display_title.slice(0, -1) }] } } });
+    const otherRepo = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), display_title: `Redline review askalf/other#7 @ ${sha(1)}` }] } } });
+    const otherPr = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), display_title: `Redline review askalf/r#8 @ ${sha(1)}` }] } } });
+    const prRun = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), event: 'pull_request', display_title: 'feat: a title a person wrote' }] } } });
+    const cutPath = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), path: '.github/workflows/redline.ym' }] } } });
+    const otherBranch = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), head_branch: 'feature' }] } } });
+    const foreign = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), repository: { full_name: 'askalf/other' } }] } } });
+    check('earlierVerdicts: a dispatch whose title lost the last character of its head, or names another repository, leaves the history not whole; one of another pull request does not',
+      cutTitle.whole === false && otherRepo.whole === false && otherPr.whole === true && otherPr.got === 0);
+    const unfinished = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), status: 'in_progress', conclusion: null }] } } });
+    const tooOld = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), created_at: '2026-11-07T00:00:00Z' }] } } });
+    check('earlierVerdicts: a run in the completed-runs listing that says it is in progress, or one made before the window asked for, leaves the history not whole',
+      unfinished.whole === false && tooOld.whole === false);
+    // 101 runs of another pull request, each listed whole: more than one page holds.
+    const many = Array.from({ length: 101 }, (_, i) => run(1, { id: 1000 + i, display_title: `Redline review askalf/r#8 @ ${sha(1)}`, created_at: new Date(Date.parse('2026-11-08T01:00:00Z') + i * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z') }));
+    const overPage = await read({ runs: many });
+    const fewer = await read({ runs: many.slice(0, 99) });
+    const negative = await read({ runs: { raw: { total_count: -1, workflow_runs: [] } } });
+    check('earlierVerdicts: a search over more than one page of runs is read but not whole; one page of 99 is whole; a negative count is not',
+      overPage.whole === false && fewer.whole === true && negative.whole === false);
+    // A re-read whose listing repeats the earlier run's approval artifact at the same head.
+    const approvalZip = { 101: makeZip('verdict.json', JSON.stringify(vr(sha(1), 'APPROVE', 'Fine.'))) };
+    const rereadRun = run(2, { display_title: title(sha(1), ' (re-read)') });
+    const repeated = await read({ runs: [rereadRun, run(1)], artifacts: { 1: art(1), 2: art(1) }, zips: approvalZip });
+    const foreignRun = await read({ runs: [rereadRun, run(1)], artifacts: { 1: art(1), 2: [{ ...art(2)[0], workflow_run: { id: 1 } }] }, zips: { ...approvalZip, ...zipsOf([2]) } });
+    const twoVerdicts = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 2, artifacts: [...art(1), { ...art(1)[0], id: 201 }] } } }, zips: zipsOf([1]) });
+    const noRunNamed = await read({ runs: [run(1)], artifacts: { 1: [{ ...art(1)[0], workflow_run: undefined }] }, zips: zipsOf([1]) });
+    check('earlierVerdicts: a listing that repeats another run\'s artifact, a verdict artifact that names another run or none, or two verdict artifacts in one run leaves the history not whole',
+      repeated.whole === false && foreignRun.whole === false && twoVerdicts.whole === false && noRunNamed.whole === false);
+    const modelsOnly = await read({ runs: [run(1)], artifacts: { 1: [{ id: 301, name: 'redline-models', expired: false, workflow_run: { id: 99 } }] } });
+    const emptyListing = await read({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: [] } });
+    check('earlierVerdicts: a listing holding only another run\'s models artifact leaves the history not whole; a listing that is empty is whole',
+      modelsOnly.whole === false && emptyListing.whole === true);
+    const cancelledWithVerdict = await read({ runs: [run(1, { conclusion: 'cancelled' })], artifacts: artsOf([1]), zips: zipsOf([1]) });
+    const cancelledEmpty = await read({ runs: [run(1, { conclusion: 'cancelled' })], artifacts: { 1: [] } });
+    const timedOutUnlisted = await read({ runs: [run(1, { conclusion: 'timed_out' })], artifacts: { 1: { raw: {} } } });
+    const cancelledOtherPr = await read({ runs: [run(1, { conclusion: 'cancelled', display_title: `Redline review askalf/r#8 @ ${sha(1)}` })], artifacts: artsOf([1]) });
+    const agedRead = async (opts) => { const history = {}; const w = world(opts); await reviewModule.earlierVerdicts({ ...w.ctx, wallNow: () => Date.parse('2026-12-08T00:00:00Z') }, { pr: prOf, history }); return history.whole; };
+    check('earlierVerdicts: a cancelled dispatch, or a finished one, 29 days old with no artifact listed leaves the history not whole',
+      await agedRead({ runs: [run(1, { conclusion: 'cancelled' })], artifacts: { 1: [] } }) === false && await agedRead({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: [] } }) === false);
+    // A dispatch that timed out during its verdict upload lists no artifact, though it made a verdict.
+    const timedOutEmpty = await read({ runs: [run(1, { conclusion: 'timed_out' })], artifacts: { 1: [] } });
+    check('earlierVerdicts: a stopped dispatch of this PR leaves the history not whole, with a verdict artifact, with none listed, or with artifacts that cannot be listed; one of another PR does not',
+      cancelledWithVerdict.whole === false && cancelledWithVerdict.got === 0 && cancelledEmpty.whole === false && timedOutEmpty.whole === false
+      && timedOutUnlisted.whole === false && cancelledOtherPr.whole === true);
+    {
+      // A re-read dispatched at 01:00, a small change approval posted at 01:30 at the same head,
+      // and the re-read's request, its post failed, only in its artifact: dated by its run, before
+      // the approval.
+      const smallAt1 = { id: 1, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: sha(1), submitted_at: '2026-11-08T01:30:00Z', body: reviewModule.renderSmallApprovalBody({ lines: 1, files: 1, limit: 30, base: { ref: 'main', sha: BASE } }, sha(1)) };
+      const one = { filename: 'docs/b.md', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
+      const w = world({ reviews: [smallAt1], runs: [run(1, { display_title: title(sha(1), ' (re-read)') })], artifacts: artsOf([1]), zips: zipsOf([1]), files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const lines = [];
+      const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
+      check('a re-read dispatched before a small change approval posted at its head, its request only in its artifact, is not cleared by the approval: the next small push is read',
+        r.outcome === 'posted' && w.calls.model.length === 1 && lines.includes('not approved as a small change: Redline asked for changes at a head it also approved'));
+      // The same, repeated at that head: the approval is not handed back as the standing verdict.
+      const smallAtHead = { ...smallAt1, commit_id: HEAD, body: reviewModule.renderSmallApprovalBody({ lines: 1, files: 1, limit: 30, base: { ref: 'main', sha: BASE } }, HEAD) };
+      const again = world({ reviews: [smallAtHead], runs: [run(1, { display_title: title(HEAD, ' (re-read)') })], artifacts: artsOf([1]), zips: { 101: makeZip('verdict.json', JSON.stringify(vr(HEAD))) }, files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const againLines = [];
+      const ra = await runReview({ ...again.ctx, smallLines: 30, log: (l) => againLines.push(l) });
+      // The same repeat, the newer request's artifacts unreadable: the older approval is not handed back either.
+      const unread = world({ reviews: [smallAtHead], runs: [run(1, { display_title: title(HEAD, ' (re-read)') })], artifacts: { 1: { raw: { total_count: 1 } } }, files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const unreadLines = [];
+      const ru = await runReview({ ...unread.ctx, smallLines: 30, log: (l) => unreadLines.push(l) });
+      check('a repeat run whose newer request cannot be read does not hand back the older small change approval: the head is read again',
+        ru.outcome === 'posted' && unread.calls.model.length === 1 && unreadLines.includes('the small change approval at this head does not stand: the earlier verdicts of this pull request could not all be read'));
+      // A second attempt of a run, with a small change approval standing at the head: its first
+      // attempt's verdict is in no listing, so the approval is not handed back.
+      const retried = world({ reviews: [smallAtHead], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const retriedLines = [];
+      const rre = await runReview({ ...retried.ctx, smallLines: 30, runAttempt: 2, log: (l) => retriedLines.push(l) });
+      const kept = world({ reviews: [smallAtHead], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const rk = await runReview({ ...kept.ctx, smallLines: 30 });
+      check('a second attempt of a run does not hand back a small change approval at the head; a first attempt does',
+        rre.outcome === 'posted' && retried.calls.model.length === 1
+        && retriedLines.includes('the small change approval at this head does not stand: this is not the first attempt of its run, and an earlier attempt\'s verdict is in no history read here')
+        && rk.outcome === 'existing' && kept.calls.model.length === 0);
+      // Run 1 asked for changes at head A; head B (sha(2)) was approved at 02:00; the branch went
+      // back to A and run 1's failed job was retried there, asking again. The retry keeps run 1's
+      // creation time (01:00), so its request is dated before B's approval and no round counts it.
+      const approvedB = { id: 3, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: sha(2), submitted_at: '2026-11-08T02:00:00Z', body: '**Verdict: approve.** Fine.' };
+      const retriedRun = (attempt) => world({ reviews: [approvedB], runs: [run(1, { run_attempt: attempt })], artifacts: artsOf([1]), zips: zipsOf([1]), files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const retry = retriedRun(2);
+      const retryLines = [];
+      const rrt = await runReview({ ...retry.ctx, smallLines: 30, log: (l) => retryLines.push(l) });
+      const firstTry = retriedRun(1);
+      const rft = await runReview({ ...firstTry.ctx, smallLines: 30 });
+      check('a finished second attempt asking for changes, dated by its first before an approval at another head, sends the next small push to the model; the same run on its first attempt does not',
+        rrt.outcome === 'posted' && retry.calls.model.length === 1 && (retry.calls.headDiffs ?? 0) === 0
+        && retryLines.includes('not approved as a small change: a finished run of this pull request is not on its first attempt, and an earlier attempt\'s verdict is in no history read here')
+        && rft.outcome === 'small-approved' && firstTry.calls.model.length === 0);
+      // The same retry seen by the search of finished runs alone (it finished between the two listings).
+      const late = retriedRun(1);
+      const lateFetch = late.ctx.fetch;
+      const lateCtx = { ...late.ctx, fetch: async (url, init) => {
+        const res = await lateFetch(url, init);
+        const u = new URL(url);
+        if (!(u.pathname.endsWith('/actions/workflows/redline.yml/runs') && u.searchParams.get('status') === 'completed')) return res;
+        const body = await res.json();
+        return { ...res, json: async () => ({ ...body, workflow_runs: body.workflow_runs.map((r) => ({ ...r, run_attempt: 2 })) }) };
+      } };
+      const rlt = await runReview({ ...lateCtx, smallLines: 30 });
+      check('and so does a retry only the search of finished runs shows', rlt.outcome === 'posted' && late.calls.model.length === 1 && (late.calls.headDiffs ?? 0) === 0);
+      // The branch taken back to a small approved head after Redline asked for changes at another.
+      const askedLater = { id: 2, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: sha(3), submitted_at: '2026-11-08T02:00:00Z', body: '**Verdict: request changes.** The loop skips the last item.' };
+      const back = world({ reviews: [smallAtHead, askedLater], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const backLines = [];
+      const rback = await runReview({ ...back.ctx, smallLines: 30, log: (l) => backLines.push(l) });
+      check('a branch taken back to a small approved head after a request at another head does not get the approval back: the head is read',
+        rback.outcome === 'posted' && back.calls.model.length === 1 && backLines.includes('the small change approval at this head does not stand: Redline asked for changes since, at another head'));
+      const off = world({ reviews: [smallAtHead], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const ro = await runReview({ ...off.ctx, smallLines: 0 });
+      check('nor does a host that no longer sets the limit hand it back', ro.outcome === 'posted' && off.calls.model.length === 1);
+      const lowered = world({ reviews: [{ ...smallAtHead, body: reviewModule.renderSmallApprovalBody({ lines: 20, files: 1, limit: 30, base: { ref: 'main', sha: BASE } }, HEAD) }], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const lowLines = [];
+      const rlow = await runReview({ ...lowered.ctx, smallLines: 5, log: (l) => lowLines.push(l) });
+      check('nor does a host that lowered its limit below the lines the approval counted: the head is measured again on the new limit',
+        rlow.outcome === 'small-approved' && lowered.calls.posted.length === 1 && lowered.calls.posted[0].body.includes('changes 1 line in 1 file, fewer than the 5 this host sets')
+        && lowLines.includes('the small change approval at this head does not stand: it counted as many lines as the limit set now, or more'));
+      const { smallApprovalLines } = reviewModule;
+      check('smallApprovalLines: the count an approval gives, and NaN for any other body',
+        smallApprovalLines(smallAtHead.body) === 1 && smallApprovalLines(reviewModule.renderSmallApprovalBody({ lines: 20, files: 2, limit: 30, base: { ref: 'main', sha: BASE } }, HEAD)) === 20 && Number.isNaN(smallApprovalLines('**Verdict: approve.** Fine.')));
+      check('a repeat run at the head of that small change approval does not hand it back: the head is read again',
+        ra.outcome === 'posted' && again.calls.model.length === 1 && againLines.includes('the small change approval at this head does not stand: Redline asked for changes at a head it also approved'));
+      const { hiddenRequest } = reviewModule;
+      check('hiddenRequest: a request at a head holding a small change approval is hidden whichever is dated first',
+        hiddenRequest([smallAt1], [{ ...smallAt1, state: 'CHANGES_REQUESTED', body: 'asked', submitted_at: '2026-11-08T01:00:00Z', from_run: true }])
+        && hiddenRequest([smallAt1], [{ ...smallAt1, state: 'CHANGES_REQUESTED', body: 'asked', submitted_at: '2026-11-08T02:00:00Z', from_run: true }])
+        && !hiddenRequest([smallAt1], []));
+    }
+    {
+      // A carried approval posted at 01:30 after a re-read dispatched at 01:00 at the same head,
+      // whose request is only in its artifact.
+      const carriedAt1 = { id: 1, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: sha(1), submitted_at: '2026-11-08T01:30:00Z', body: reviewModule.renderCarriedBody(sha(2), 'main', sha(1)) };
+      const one = { filename: 'docs/b.md', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
+      const w = world({ reviews: [carriedAt1], runs: [run(1, { display_title: title(sha(1), ' (re-read)') })], artifacts: artsOf([1]), zips: zipsOf([1]), files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const lines = [];
+      const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
+      check('a re-read dispatched before a carried approval posted at its head, its request only in its artifact, is not cleared by the carry: the next small push is read',
+        r.outcome === 'posted' && w.calls.model.length === 1 && lines.includes('not approved as a small change: Redline asked for changes at a head it also approved'));
+    }
+    const stoppedRepeat = await read({ runs: [run(2), run(1, { conclusion: 'cancelled' })], artifacts: { 2: [{ id: 500, name: 'redline-models', expired: false, workflow_run: { id: 2 } }], 1: [{ id: 500, name: 'redline-models', expired: false, workflow_run: { id: 1 } }] } });
+    check('earlierVerdicts: a stopped dispatch whose listing repeats an artifact id another run\'s gave leaves the history not whole', stoppedRepeat.whole === false);
+    const { dispatchRowWhole } = reviewModule;
+    const q = { repo: 'askalf/r', defaultBranch: 'main' };
+    check('dispatchRowWhole: a status or a window of creation times the query names must hold; one it does not name is not asked',
+      dispatchRowWhole(run(1), q) && dispatchRowWhole(run(1), { ...q, status: 'completed', from: '2026-11-08T01:00:00Z', to: '2026-11-08T01:00:00Z' })
+      && !dispatchRowWhole(run(1), { ...q, status: 'queued' }) && !dispatchRowWhole(run(1), { ...q, from: '2026-11-08T01:00:01Z' }) && !dispatchRowWhole(run(1), { ...q, to: '2026-11-08T00:59:59Z' })
+      && dispatchRowWhole({ ...run(1), status: 'in_progress', conclusion: null }, q));
+    check('earlierVerdicts: a row that contradicts the query (a path cut short, another event, another branch, another repository) leaves the history not whole',
+      cutPath.whole === false && prRun.whole === false && otherBranch.whole === false && foreign.whole === false);
+    const { dispatchTitleOf } = reviewModule;
+    check('dispatchTitleOf: a whole title, with or without the re-read mark, and nothing short of one',
+      dispatchTitleOf(`Redline review askalf/r#7 @ ${sha(1)}`)?.head === sha(1) && dispatchTitleOf(`Redline review askalf/r#7 @ ${sha(1)} (re-read)`)?.reread === true
+      && dispatchTitleOf(`Redline review askalf/r#7 @ ${sha(1).slice(0, 39)}`) === null && dispatchTitleOf(`Redline review askalf/r#0 @ ${sha(1)}`) === null && dispatchTitleOf(undefined) === null);
+    check('earlierVerdicts: an artifact with an empty name, a run listed twice on one page, or a run with an empty actor login leaves the history not whole',
+      blankName.whole === false && twice.whole === false && blankActor.whole === false);
+    {
+      // An approval posted at a head, then a re-read there that asked for changes and whose post
+      // failed: the request is only in its run's artifact, and the standing verdict is the approval.
+      const approvedAt1 = { id: 1, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: sha(1), submitted_at: '2026-11-08T00:30:00Z', body: '**Verdict: approve.** Fine.' };
+      const reread = run(1, { display_title: title(sha(1), ' (re-read)') });
+      const one = { filename: 'docs/b.md', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
+      const w = world({ reviews: [approvedAt1], runs: [reread], artifacts: artsOf([1]), zips: zipsOf([1]), files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const lines = [];
+      const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
+      check('a small push after a posted approval and a later re-read request found only in its artifact is read by the model',
+        r.outcome === 'posted' && w.calls.model.length === 1
+        && lines.includes('not approved as a small change: Redline asked for changes at a head it also approved'));
+    }
+    check('nor does one that is not JSON, one for another head, or one that expired; an artifact of another name is no verdict artifact',
+      notJson.whole === false && notJson.got === 0 && otherHead.whole === false && otherHead.got === 0 && expired.whole === false && expired.got === 0 && otherName.whole === true && otherName.got === 0);
+  }
   {
     const { ctx, calls } = world({ runs: [run(2), run(1)], artifacts: artsOf([1, 2]), zips: zipsOf([1, 2]), turns: [submit(APPROVE)] });
     const r = await runReview(ctx);
@@ -3248,7 +3539,8 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
         !('standing_since' in verdictRecord(base)) && !('standing_since' in verdictRecord({ ...base, standingSince: '' })) && !('standing_since' in verdictRecord({ ...base, standingSince: 5 }))
         && verdictRecord({ ...base, standingSince: '2026-11-08T04:00:00Z' }).standing_since === '2026-11-08T04:00:00Z'
         && verdictProblem(verdictRecord(base)) === null && verdictProblem(verdictRecord({ ...base, standingSince: '2026-11-08T04:00:00Z' })) === null
-        && verdictProblem({ ...verdictRecord(base), standing_since: 'soon' }) === 'standing_since must be a time' && verdictProblem({ ...verdictRecord(base), standing_since: 5 }) === 'standing_since must be a time');
+        && verdictProblem({ ...verdictRecord(base), standing_since: 'soon' }) === 'standing_since must be a time as GitHub writes one' && verdictProblem({ ...verdictRecord(base), standing_since: 5 }) === 'standing_since must be a time as GitHub writes one'
+        && verdictProblem({ ...verdictRecord(base), standing_since: '2026' }) !== null && !('standing_since' in verdictRecord({ ...base, standingSince: '2026' })));
     }
     check('localReadsDir: unset or blank is no directory, a path is read trimmed, and one that is not absolute is refused',
       localReadsDir(undefined) === '' && localReadsDir('') === '' && localReadsDir('  ') === '' && localReadsDir(' /var/lib/reads ') === '/var/lib/reads'
@@ -3682,7 +3974,7 @@ console.log('\n  carried approval');
   const routes = (over = {}) => (p) => {
     if (p.endsWith(`/compare/${BASE}...${BASE}`)) return over.onBase ?? { status: 'identical', files: [] };
     if (p.endsWith(`/compare/${A}...${BASE}`)) return { status: 'diverged', merge_base_commit: { sha: B0 }, files: [] };
-    return [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: PATCH }];
+    return [{ filename: 'docs/b.md', status: 'modified', additions: 1, deletions: 0, patch: PATCH }];
   };
   const setup = (over = {}) => {
     const w = world({ reviews: [approved], commits: [atA, merge], compare: routes(over), turns: [submit(APPROVE)], ...over.world });
@@ -3792,6 +4084,531 @@ console.log('\n  carried approval');
   check('cleanMergeTree: the approved edit moved to the other function is another tree', made !== movedTree);
   check('cleanMergeTree: a commit it cannot fetch makes nothing', cleanMergeTree(repo, base0, approvedHead, '9'.repeat(40)) === null && cleanMergeTree(null, base0, approvedHead, tip) === null);
   rmSync(repo, { recursive: true, force: true });
+}
+
+// ---------- the approval of a small change ----------
+{
+  const { smallChange, smallLinesOf, renderSmallApprovalBody, isSmallApproval, SMALL_APPROVAL, SMALL_LINES_KEY, lastJudged, verdictAtHead, withModelsFile, isDeterministicApproval } = reviewModule;
+  // A patch that adds n lines, as the compare gives one for a file that adds them.
+  const patchOf = (n) => `@@ -1 +1,${n + 1} @@\n${'+export const x = 1;\n'.repeat(Math.max(0, Number.isInteger(n) ? n : 0))} const y = 2;`;
+  const file = (filename, changes = 3, more = {}) => ({ filename, status: 'modified', additions: changes, deletions: 0, changes, patch: patchOf(changes), ...more });
+  const ours = { author_association: 'COLLABORATOR', head: { repo: { full_name: 'askalf/r' } } };
+  // The pull request counts what the diff holds, unless a case says otherwise.
+  const countsOf = (files) => ({ changed_files: Array.isArray(files) ? files.length : 0, additions: Array.isArray(files) ? files.reduce((n, f) => n + (Number.isInteger(f?.changes) ? f.changes : 0), 0) : 0, deletions: 0 });
+  const judge = (files, pr = ours, limit = 30) => smallChange({ pr: { ...countsOf(files), ...pr }, repo: 'askalf/r', files, limit });
+  const small = judge([file('docs/b.md', 20), file('docs/a.md', 9)]);
+  check('smallChange: a first-party change of 29 lines against a limit of 30 is small, and says how many lines', small.ok && small.lines === 29 && small.why === '');
+  const even = judge([file('docs/b.md', 20), file('docs/a.md', 10)]);
+  check('smallChange: 30 lines against a limit of 30 is not, and the why gives both counts', !even.ok && even.lines === 30 && even.why === 'the diff changes 30 lines, and a small change is fewer than 30');
+  check('smallChange: no limit, or a limit that is no whole number from 1 up, is never small', !judge([file('docs/b.md')], ours, 0).ok && !smallChange({ pr: ours, repo: 'askalf/r', files: [file('docs/b.md')] }).ok && !judge([file('docs/b.md')], ours, 2.5).ok && !judge([file('docs/b.md')], ours, '30').ok);
+  check('smallChange: a head in another repository is not small', !judge([file('docs/b.md')], { ...ours, head: { repo: { full_name: 'someone/r' } } }).ok && !judge([file('docs/b.md')], { ...ours, head: {} }).ok);
+  check('smallChange: an author who is a contributor, no one, or not named is not first-party',
+    ['CONTRIBUTOR', 'NONE', 'FIRST_TIME_CONTRIBUTOR', undefined].every((a) => !judge([file('docs/b.md')], { ...ours, author_association: a }).ok)
+    && ['OWNER', 'MEMBER', 'COLLABORATOR'].every((a) => judge([file('docs/b.md')], { ...ours, author_association: a }).ok));
+  check('smallChange: a diff with no file is not small', !judge([]).ok && !judge(null).ok);
+  const two = [file('README.md', 1), file('docs/b.md', 2)];
+  check('smallChange: a diff that holds fewer files than the pull request counts is not small, and the why names no file',
+    judge(two).ok && !judge([two[0]], { ...ours, ...countsOf(two) }).ok && judge([two[0]], { ...ours, ...countsOf(two) }).why === 'the diff does not hold the files and lines the pull request counts');
+  check('smallChange: nor is one whose changed lines are not the additions and deletions the pull request counts',
+    !judge(two, { ...ours, changed_files: 2, additions: 40, deletions: 2 }).ok && judge(two, { ...ours, changed_files: 2, additions: 1, deletions: 2 }).ok);
+  check('smallChange: a pull request that gives no count, or one that is no whole number, is not small',
+    !smallChange({ pr: ours, repo: 'askalf/r', files: two, limit: 30 }).ok && smallChange({ pr: ours, repo: 'askalf/r', files: two, limit: 30 }).why === 'the pull request gives no count of its files and lines'
+    && !judge(two, { ...ours, changed_files: '2' }).ok && !judge(two, { ...ours, additions: undefined }).ok && !judge(two, { ...ours, deletions: -1 }).ok);
+  const noPatch = file('img/logo.png', 0); delete noPatch.patch;
+  const noCount = file('docs/b.md'); delete noCount.changes;
+  check('smallChange: a file with no patch, or with no count of changed lines, is not small', !judge([file('docs/b.md'), noPatch]).ok && !judge([noCount]).ok && !judge([file('docs/b.md', -1)]).ok && !judge([file('docs/b.md', 1.5)]).ok);
+  check('smallChange: a workflow, a shell script, a Dockerfile and a path that names auth or a token are not small',
+    ['.github/workflows/ci.yml', 'scripts/run.sh', 'Dockerfile', 'src/auth.js', 'src/token-store.js', '.github/redline-trust.md'].every((name) => !judge([file(name)]).ok));
+  {
+    const { patchShows } = reviewModule;
+    const binary = judge([file('vendor/a.wasm', 0, { patch: '' })]);
+    check('smallChange: a binary file replaced with an empty patch and no counted lines is not small, and says so',
+      !binary.ok && binary.why === 'a file has no patch that shows its counted lines');
+    check('patchShows: a patch whose added and removed lines number the counts shows them',
+      patchShows(file('a.js', 4)) && patchShows({ patch: '@@ -1,2 +1,2 @@\n-a\n+b\n c', additions: 1, deletions: 1, changes: 2 }));
+    check('patchShows: an empty patch, one with no hunk, one that holds other counts, counts that do not sum, or no changed line does not',
+      !patchShows({ ...file('a.js', 1), patch: '' }) && !patchShows({ ...file('a.js', 1), patch: '+a' }) && !patchShows({ ...file('a.js', 2), patch: patchOf(1) })
+      && !patchShows({ ...file('a.js', 2), changes: 3 }) && !patchShows({ patch: '@@ -1 +1 @@\n a', additions: 0, deletions: 0, changes: 0 }) && !patchShows(null));
+    check('smallChange: a file whose patch holds fewer lines than it counts is not small', !judge([file('docs/a.md', 5, { patch: patchOf(2) })]).ok);
+  }
+  {
+    const twice = judge([file('README.md', 1), file('README.md', 1)], { ...ours, changed_files: 2, additions: 2, deletions: 0 });
+    check('smallChange: a diff that lists one file twice is not small, though its rows and lines match the pull request\'s counts',
+      !twice.ok && twice.why === 'the diff lists a file more than once');
+  }
+  {
+    const { boundedFile } = reviewModule;
+    const outsized = ['.npmrc', '.yarnrc.yml', 'pip.conf', '.gitmodules', 'setup.py', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Makefile', 'CODEOWNERS', 'docs/CODEOWNERS',
+      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm', 'docs/conf.py', 'sitecustomize.py',
+      'requirements/base.txt', 'requirements/prod.txt', 'dev-requirements.txt', 'test-requirements.txt', 'constraints.txt', 'deps/pins.txt', 'notes.txt',
+      'knexfile.js', 'db/knexfile.ts', 'knexfile.cjs', 'ormconfig.ts', 'dangerfile.js', 'Package@swift-5.9.swift', 'pkg/Package@swift-6.swift', 'karma.conf.js',
+      // Source of every kind, and documentation that runs (MDX) or that an agent reads as its instructions.
+      'src/a.ts', 'lib/x.py', 'cmd/main.go', 'src/lib.rs', 'web/app.tsx', 'src/b.js', 'gems.rb', 'conanfile.py', 'config/importmap.rb', 'docs/guide.mdx', 'docs/a.adoc',
+      'CLAUDE.md', 'apps/web/CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'GEMINI.md', 'skills/x/SKILL.md', 'prompts/review.md', 'agents/reviewer.md', '.github/ISSUE_TEMPLATE/bug.md'];
+    check('boundedFile: source, configuration, build, package, ownership, submodule, action and tool files, MDX, agents\' instructions, dotted paths and other kinds are not documentation a small change may hold',
+      outsized.every((name) => !boundedFile(name)));
+    check('boundedFile: Markdown and reStructuredText documentation is', ['README.md', 'docs/b.md', 'docs/guide.rst', 'CHANGES.markdown', 'changelog.d/x.md', 'docs/agent-notes.md'].every(boundedFile));
+    const kinds = outsized.map((name) => judge([file(name, 1)]));
+    check('smallChange: a one-line change of any of them is not small, and the why names no file',
+      kinds.every((k) => !k.ok) && kinds.every((k, i) => !k.why.includes(outsized[i])) && judge([file('.npmrc', 1)]).why === 'a file is not documentation a small change may hold');
+    const renamedToTool = judge([file('setup.py', 1, { status: 'renamed', previous_filename: 'docs/plain.md' })]);
+    const renamedFromCode = judge([file('docs/plain.md', 1, { status: 'renamed', previous_filename: 'src/plain.js' })]);
+    check('smallChange: nor is a document renamed to one, or code renamed to a document', !renamedToTool.ok && !renamedFromCode.ok);
+    const pointer = judge([{ filename: 'lib/sub.md', status: 'modified', additions: 1, deletions: 1, changes: 2, patch: '@@ -1 +1 @@\n-Subproject commit ' + '1'.repeat(40) + '\n+Subproject commit ' + '2'.repeat(40) }]);
+    check('smallChange: a submodule pointer is not small, whatever its path', !pointer.ok && pointer.why === 'a file is a submodule pointer');
+  }
+  check('smallChange: nor is a file renamed from such a path', !judge([file('docs/plain.md', 3, { status: 'renamed', previous_filename: 'src/auth.js' })]).ok);
+  {
+    const renamedNoOld = judge([file('docs/plain.md', 3, { status: 'renamed' })]);
+    const renamedEmptyOld = judge([file('docs/plain.md', 3, { status: 'renamed', previous_filename: '' })]);
+    const copiedNoOld = judge([file('docs/plain.md', 3, { status: 'copied', previous_filename: null })]);
+    check('smallChange: an edited rename or a copy that does not name the file it came from is not small, and says so',
+      !renamedNoOld.ok && !renamedEmptyOld.ok && !copiedNoOld.ok && renamedNoOld.why === 'a renamed or copied file does not name the file it came from');
+    const modifiedFromAuth = judge([file('docs/plain.md', 3, { previous_filename: 'src/auth.js' })]);
+    check('smallChange: a modified file that names a file it came from contradicts its status and is not small, whatever that name',
+      !modifiedFromAuth.ok && modifiedFromAuth.why === 'a file that is no rename or copy names a file it came from' && !judge([file('docs/plain.md', 3, { previous_filename: 'docs/old.md' })]).ok);
+    check('smallChange: an edited rename that names a plain file it came from is small', judge([file('docs/plain.md', 3, { status: 'renamed', previous_filename: 'docs/old.md' })]).ok);
+    const noName = judge([file('', 3)]);
+    const noStatus = judge([file('docs/plain.md', 3, { status: undefined })]);
+    const oddStatus = judge([file('docs/plain.md', 3, { status: 'moved' })]);
+    check('smallChange: a file with an empty name, no status or a status GitHub does not give is not small',
+      !noName.ok && !noStatus.ok && !oddStatus.ok && noName.why === 'a file has no name or no known status');
+  }
+  check('smallChange: a dependency file is not small, at the root or in a folder, under either name of a rename',
+    ['package.json', 'package-lock.json', 'apps/web/package.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'deno.lock', 'apps/web/flake.lock', 'truecopy.lock', 'Pipfile.lock', 'requirements-dev.txt', 'pyproject.toml', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'Gemfile', 'composer.json'].every((name) => !judge([file(name)]).ok)
+    && !judge([file('notes/old.json', 3, { status: 'renamed', previous_filename: 'package.json' })]).ok);
+  check('smallChange: a file whose name only holds such a name is small', judge([file('src/package.json.md')]).ok && judge([file('docs/my-go.mod.md')]).ok && judge([file('docs/unlock.md')]).ok && judge([file('docs/lock.md')]).ok);
+  check('smallChange: a why never holds a file name', ['src/auth.js', 'package.json', 'img/logo.png'].every((name) => !judge([name === 'img/logo.png' ? noPatch : file(name)]).why.includes(name)));
+
+  check('smallLinesOf: a whole number from 1 to 999 is the limit; anything else is 0',
+    smallLinesOf('30') === 30 && smallLinesOf(' 12 ') === 12 && smallLinesOf('999') === 999 && smallLinesOf('0') === 0
+    && smallLinesOf('') === 0 && smallLinesOf(undefined) === 0 && smallLinesOf('thirty') === 0 && smallLinesOf('1000') === 0 && smallLinesOf('-5') === 0 && smallLinesOf('3.5') === 0);
+  check('SMALL_LINES_KEY is the setting\'s name', SMALL_LINES_KEY === 'REDLINE_SMALL_LINES');
+  const from = (text, envFile = {}) => withModelsFile({ ...envFile, REDLINE_MODELS_FILE: '/m.env' }, () => text);
+  check('the models file may set the limit, and it replaces the env file\'s', from('REDLINE_SMALL_LINES=30\n').secrets.REDLINE_SMALL_LINES === '30' && from('REDLINE_SMALL_LINES=30\n', { REDLINE_SMALL_LINES: '8' }).secrets.REDLINE_SMALL_LINES === '30');
+  check('a models file that does not set it leaves the env file\'s', from('REDLINE_MODEL=m\n', { REDLINE_SMALL_LINES: '8' }).secrets.REDLINE_SMALL_LINES === '8' && from('REDLINE_MODEL=m\n').secrets.REDLINE_SMALL_LINES === undefined);
+  const badLimit = from('REDLINE_SMALL_LINES=sk-live-0123456789\n');
+  check('a limit there that is no whole number from 0 to 999 ends the run, and the error does not repeat the value',
+    badLimit.error === 'REDLINE_SMALL_LINES in /m.env must be a whole number from 0 to 999 (0 reads every change)' && from('REDLINE_SMALL_LINES=\n').error !== undefined && from('REDLINE_SMALL_LINES=1000\n').error !== undefined && from('REDLINE_SMALL_LINES=0\n').secrets.REDLINE_SMALL_LINES === '0');
+
+  const MEASURED = { ref: 'main', sha: BASE };
+  const body = renderSmallApprovalBody({ lines: 4, files: 1, limit: 30, base: MEASURED }, HEAD);
+  const { smallApprovalBase, sameSmallBase } = reviewModule;
+  check('the approval names the base it was measured on, and smallApprovalBase reads it back',
+    body.includes(`<!-- redline:base=main@${BASE} -->`) && smallApprovalBase(body)?.ref === 'main' && smallApprovalBase(body)?.sha === BASE
+    && smallApprovalBase(renderSmallApprovalBody({ lines: 1, files: 1, limit: 9, base: { ref: 'feat/a b', sha: BASE } }, HEAD))?.ref === 'feat/a b');
+  check('smallApprovalBase: a body that is no small change approval, or one that names no base, gives none',
+    smallApprovalBase('**Verdict: approve.** Fine.\n\n<!-- redline:base=main@' + BASE + ' -->') === null && smallApprovalBase(`${SMALL_APPROVAL}.** Fine.`) === null && smallApprovalBase(null) === null);
+  check('sameSmallBase: the same ref at the same commit only',
+    sameSmallBase(MEASURED, { ref: 'main', sha: BASE }) && !sameSmallBase(MEASURED, { ref: 'feature', sha: BASE }) && !sameSmallBase(MEASURED, { ref: 'main', sha: '7'.repeat(40) }) && !sameSmallBase(null, { ref: 'main', sha: BASE }) && !sameSmallBase(MEASURED, undefined));
+  const asReview = (more = {}) => ({ user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: HEAD, body, submitted_at: '2026-11-08T02:00:00Z', ...more });
+  check('the approval opens as a small change approval, gives the counts, says no model read the head and carries the head marker',
+    body.startsWith(`${SMALL_APPROVAL}.** This pull request changes 4 lines in 1 file, fewer than the 30 this host sets,`) && body.includes('No model read this head.') && body.endsWith(`<!-- redline:head=${HEAD} -->`));
+  check('one line in two files reads as one line and two files', renderSmallApprovalBody({ lines: 1, files: 2, limit: 9, base: MEASURED }, HEAD).includes('changes 1 line in 2 files, fewer than the 9 this host sets'));
+  check('isSmallApproval: the reviewer\'s approval that opens so, and nothing else',
+    isSmallApproval(asReview()) && !isSmallApproval(asReview({ state: 'CHANGES_REQUESTED' })) && !isSmallApproval(asReview({ user: { login: 'someone' } }))
+    && !isSmallApproval(asReview({ body: '**Verdict: approve.** Fine.' })) && !isSmallApproval(null) && !isDeterministicApproval(asReview()));
+  check('it stands as the verdict at its head', verdictAtHead([asReview()], HEAD) !== null && verdictAtHead([asReview()], HEAD).state === 'APPROVED');
+  const OLD = '5'.repeat(40);
+  check('and it is not a head a later round reads its delta from', lastJudged([asReview({ commit_id: OLD })], HEAD) === null
+    && lastJudged([asReview({ commit_id: OLD, body: '**Verdict: approve.** Fine.' })], HEAD)?.commit_id === OLD);
+
+  {
+    // A re-read asked for changes at the head a small approval was posted at, and its verdict is
+    // only in its run's artifact: the head moved before the post.
+    const { mergeVerdicts, roundsAsked } = reviewModule;
+    const rereadAsked = { user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: OLD, body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T03:00:00Z', from_run: true };
+    const kept = mergeVerdicts([asReview({ commit_id: OLD })], [rereadAsked]);
+    check('mergeVerdicts: a run\'s request at the head of a posted small approval is kept, stands there as the newer, and is a round',
+      kept.length === 2 && verdictAtHead(kept, OLD) === rereadAsked && roundsAsked(kept, HEAD) === 1);
+    const { hiddenRequest } = reviewModule;
+    const posted = asReview({ commit_id: OLD, body: '**Verdict: approve.** Fine.' });
+    check('hiddenRequest: a request at a head that also holds an approval is hidden, dated after it or before it; one at a head with no approval is not',
+      hiddenRequest([posted], [rereadAsked]) && hiddenRequest([posted], [{ ...rereadAsked, submitted_at: '2026-11-08T01:00:00Z' }])
+      && !hiddenRequest([], [rereadAsked]) && !hiddenRequest([{ ...posted, state: 'CHANGES_REQUESTED', body: '**Verdict: request changes.** x' }], [rereadAsked])
+      && hiddenRequest([posted], [{ ...rereadAsked, submitted_at: 'later' }]) && !hiddenRequest([posted], [{ ...rereadAsked, commit_id: HEAD }]));
+    const dropped = mergeVerdicts([asReview({ commit_id: OLD, body: '**Verdict: approve.** Fine.' })], [rereadAsked]);
+    check('mergeVerdicts: at the head of a posted approval a model gave, the run\'s verdict is still left out', dropped.length === 1 && roundsAsked(dropped, HEAD) === 0);
+  }
+
+  const tiny = [file('docs/b.md', 4)];
+  const opts = (more = {}) => ({ files: tiny, pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)], ...more });
+  {
+    const { ctx, calls } = world(opts());
+    const lines = [];
+    const r = await runReview({ ...ctx, smallLines: 30, log: (l) => lines.push(l) });
+    check('with a limit set, a small first-party change is approved without a model call and posted as the reviewer',
+      r.outcome === 'small-approved' && r.verdict === 'APPROVE' && calls.model.length === 0 && calls.headDiffs === 1
+      && calls.posted.length === 1 && calls.posted[0].event === 'APPROVE' && calls.posted[0].commit_id === HEAD && calls.posted[0].body === body && calls.posted[0].auth === 'Bearer review');
+    check('its record is a verdict that says it was posted', verdictProblem(r.record) === null && r.record.posted === true && r.record.event === 'APPROVE' && r.record.head_sha === HEAD && r.record.body === body);
+    check('and the log says why no model read it', lines.some((l) => l === 'a small change (4 changed lines, fewer than 30); approved without a model call'));
+  }
+  {
+    const { ctx, calls } = world(opts());
+    const r = await runReview(ctx);
+    check('with no limit set the same change is read by the model', r.outcome === 'posted' && calls.model.length === 1 && (calls.headDiffs ?? 0) === 0);
+    const zero = world(opts());
+    const rz = await runReview({ ...zero.ctx, smallLines: 0 });
+    check('and with a limit of 0', rz.outcome === 'posted' && zero.calls.model.length === 1);
+  }
+  {
+    const { ctx, calls } = world(opts());
+    const r = await runReview({ ...ctx, smallLines: 30, reread: true });
+    check('a re-read is read by the model', r.outcome === 'posted' && calls.model.length === 1);
+  }
+  {
+    const asked = { id: 3, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: OLD, body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T01:00:00Z' };
+    const { ctx, calls } = world(opts({ reviews: [asked] }));
+    const r = await runReview({ ...ctx, smallLines: 30 });
+    check('a pull request Redline asked to change is read by the model, however small it is now', r.outcome === 'posted' && calls.model.length === 1 && (calls.headDiffs ?? 0) === 0);
+  }
+  {
+    const { ctx, calls } = world(opts({ runs: null }));
+    const lines = [];
+    const r = await runReview({ ...ctx, smallLines: 30, log: (l) => lines.push(l) });
+    check('when the runs cannot be listed, an earlier request may be unread, so the head is read by the model',
+      r.outcome === 'posted' && calls.model.length === 1 && (calls.headDiffs ?? 0) === 0 && lines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
+    const asRun = { id: 11, status: 'completed', conclusion: 'failure', event: 'workflow_dispatch', path: '.github/workflows/redline.yml', display_title: `Redline review askalf/r#7 @ ${OLD}`, head_branch: 'main', actor: { login: reviewModule.DISPATCH_ACTOR }, triggering_actor: { login: reviewModule.DISPATCH_ACTOR }, created_at: '2026-11-08T01:00:00Z' };
+    const lost = world(opts({ runs: [asRun], artifacts: { 11: 500 } }));
+    const rl = await runReview({ ...lost.ctx, smallLines: 30 });
+    check('and when a run\'s artifacts cannot be read', rl.outcome === 'posted' && lost.calls.model.length === 1 && (lost.calls.headDiffs ?? 0) === 0);
+    const garbled = world(opts({ runs: [asRun], artifacts: { 11: [{ id: 111, name: reviewModule.VERDICT_ARTIFACT, expired: false }] }, zips: { 111: Buffer.from('not a zip at all') } }));
+    const rg = await runReview({ ...garbled.ctx, smallLines: 30 });
+    check('and when a run\'s verdict artifact downloads but cannot be read', rg.outcome === 'posted' && garbled.calls.model.length === 1 && (garbled.calls.headDiffs ?? 0) === 0);
+    const shortRuns = world(opts({ runs: { raw: { total_count: 1, workflow_runs: [] } } }));
+    const rs = await runReview({ ...shortRuns.ctx, smallLines: 30 });
+    check('and when the first page of runs reports one run and returns none', rs.outcome === 'posted' && shortRuns.calls.model.length === 1 && (shortRuns.calls.headDiffs ?? 0) === 0);
+    const oddReview = world(opts({ reviews: [{ id: 5, body: 'x' }] }));
+    const ro = await runReview({ ...oddReview.ctx, smallLines: 30 });
+    check('and when a posted review has no state and no author', ro.outcome === 'posted' && oddReview.calls.model.length === 1 && (oddReview.calls.headDiffs ?? 0) === 0);
+    const earlierAsk = { user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T01:00:00Z' };
+    const emptyState = world(opts({ reviews: [{ ...earlierAsk, id: 9, commit_id: OLD, state: '' }] }));
+    const res = await runReview({ ...emptyState.ctx, smallLines: 30 });
+    check('a posted request that comes back with an empty state sends the head to the model', res.outcome === 'posted' && emptyState.calls.model.length === 1 && (emptyState.calls.headDiffs ?? 0) === 0);
+    const otherPrsPage = world(opts({ reviews: [{ id: 4, state: 'COMMENTED', user: { login: 'someone' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: 'Fine.', pull_request_url: 'https://api.github.com/repos/askalf/r/pulls/8' }] }));
+    const rop2 = await runReview({ ...otherPrsPage.ctx, smallLines: 30 });
+    check('a page of posted reviews that holds another pull request\'s review sends the head to the model', rop2.outcome === 'posted' && otherPrsPage.calls.model.length === 1);
+    check('reviewsWhole: with the pull request named, a review of another or one that names none is not whole',
+      reviewModule.reviewsWhole([{ id: 1, state: 'COMMENTED', user: { login: 'a' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: '', pull_request_url: 'https://api.github.com/repos/askalf/r/pulls/7' }], { repo: 'askalf/r', pr: 7 })
+      && !reviewModule.reviewsWhole([{ id: 1, state: 'COMMENTED', user: { login: 'a' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: '' }], { repo: 'askalf/r', pr: 7 }));
+    const compareOf = (more) => world(opts({ diff: { raw: { status: 'ahead', base_commit: { sha: BASE }, total_commits: 1, commits: [{ sha: HEAD }], files: tiny, ...more } } }));
+    const lines2 = [];
+    const otherBase = compareOf({ base_commit: { sha: '7'.repeat(40) } });
+    const rob = await runReview({ ...otherBase.ctx, smallLines: 30, log: (l) => lines2.push(l) });
+    const otherHead = compareOf({ commits: [{ sha: OLD }] });
+    const roh = await runReview({ ...otherHead.ctx, smallLines: 30 });
+    const cutCommits = compareOf({ total_commits: 300 });
+    const rcc = await runReview({ ...cutCommits.ctx, smallLines: 30 });
+    const named = compareOf({});
+    const rnm = await runReview({ ...named.ctx, smallLines: 30 });
+    check('a compare answer for another base, one whose last commit is not the head, or one that does not list every commit it counts sends the head to the model; the comparison asked for does not',
+      rob.outcome === 'posted' && roh.outcome === 'posted' && rcc.outcome === 'posted' && rnm.outcome === 'small-approved'
+      && lines2.includes('not approved as a small change: the diff does not show it is the comparison of the base and the head'));
+    const otherNumber = world(opts({ prOver: { number: 8, created_at: '2026-11-09T00:00:00Z' } }));
+    const onLines = [];
+    const ron = await runReview({ ...otherNumber.ctx, smallLines: 30, log: (l) => onLines.push(l) });
+    check('a first read of the pull request that names another number, with the same head and base and a later opening time, sends the head to the model',
+      ron.outcome === 'posted' && otherNumber.calls.model.length === 1 && onLines.includes('not approved as a small change: the pull request read does not show its number and opening time'));
+    const yearOpened = world(opts({ prOver: { created_at: '2026' } }));
+    check('and so does one whose opening time is not whole', (await runReview({ ...yearOpened.ctx, smallLines: 30 })).outcome === 'posted' && yearOpened.calls.model.length === 1);
+    const otherDefault = world(opts({ repoInfo: { full_name: 'askalf/r', default_branch: 'master' } }));
+    const odLines = [];
+    const rod = await runReview({ ...otherDefault.ctx, smallLines: 30, log: (l) => odLines.push(l) });
+    check('a repository read that gives another default branch than the pull request does sends the head to the model',
+      rod.outcome === 'posted' && otherDefault.calls.model.length === 1 && odLines.includes('not approved as a small change: the repository and the pull request do not give one default branch'));
+    const repoDown = world(opts({ repoInfo: 503 }));
+    check('and so does a repository that cannot be read', (await runReview({ ...repoDown.ctx, smallLines: 30 })).outcome === 'posted' && repoDown.calls.model.length === 1);
+    const bothEvents = world(opts());
+    const beLines = [];
+    const rbe = await runReview({ ...bothEvents.ctx, smallLines: 30, dispatchOnly: false, log: (l) => beLines.push(l) });
+    check('a caller that is reviewed on pull_request too gets no small change approval: the head is read, and the log says why',
+      rbe.outcome === 'posted' && bothEvents.calls.model.length === 1 && (bothEvents.calls.headDiffs ?? 0) === 0
+      && beLines.includes('not approved as a small change: this repository is reviewed on pull_request too, and those runs\' verdicts are in no history read here'));
+    const pinned = world(opts());
+    const pinLines = [];
+    const rpin = await runReview({ ...pinned.ctx, smallLines: 30, context: '{"parts":[]}', log: (l) => pinLines.push(l) });
+    check('a run handed the change a moved pin brings in is read by the model, however small its diff',
+      rpin.outcome === 'posted' && pinned.calls.model.length === 1 && (pinned.calls.headDiffs ?? 0) === 0
+      && pinLines.includes('not approved as a small change: the pull request moves a pin, and what the pin brings in is read with it'));
+    const human = world(opts({ reviews: [{ id: 4, state: 'COMMENTED', user: { login: 'someone' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: 'Looks fine to me.' }] }));
+    const rh = await runReview({ ...human.ctx, smallLines: 30 });
+    check('a whole posted comment of a person leaves the small change approved', rh.outcome === 'small-approved' && human.calls.model.length === 0);
+    const noCommit = world(opts({ reviews: [earlierAsk] }));
+    const noCommitLines = [];
+    const rnc = await runReview({ ...noCommit.ctx, smallLines: 30, log: (l) => noCommitLines.push(l) });
+    check('a posted request with no commit, which counts as no round, sends the head to the model',
+      rnc.outcome === 'posted' && noCommit.calls.model.length === 1 && (noCommit.calls.headDiffs ?? 0) === 0
+      && noCommitLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
+    const approvedEarlier = { id: 7, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: '8'.repeat(40), body: '**Verdict: approve.** Fine.', submitted_at: '2026-10-08T01:00:00Z' };
+    const yearOnly = world(opts({ reviews: [approvedEarlier, { ...earlierAsk, id: 8, commit_id: OLD, submitted_at: '2026' }] }));
+    const ryo = await runReview({ ...yearOnly.ctx, smallLines: 30 });
+    check('a request after an earlier approval whose submission time comes back as the year alone sends the head to the model',
+      ryo.outcome === 'posted' && yearOnly.calls.model.length === 1 && (yearOnly.calls.headDiffs ?? 0) === 0);
+    const nullRead = world(opts());
+    const ghOf = nullRead.ctx.fetch;
+    let prReads = 0;
+    const nulled = { ...nullRead.ctx, fetch: async (url, init) => (/\/pulls\/7$/.test(new URL(url).pathname) && ++prReads === 2 ? { ok: true, status: 200, headers: new Headers(), json: async () => null, text: async () => 'null' } : ghOf(url, init)) };
+    const rnr = await runReview({ ...nulled, smallLines: 30 });
+    check('a final read of the pull request that comes back as null gives no approval', rnr.outcome === 'skipped' && nullRead.calls.posted.length === 0);
+    const noTime = world(opts({ reviews: [{ ...earlierAsk, commit_id: OLD, submitted_at: undefined }] }));
+    const rnt = await runReview({ ...noTime.ctx, smallLines: 30 });
+    check('and so does a posted review with no submission time', rnt.outcome === 'posted' && noTime.calls.model.length === 1 && (noTime.calls.headDiffs ?? 0) === 0);
+    const unconcluded = world(opts({ runs: [{ ...asRun, conclusion: null }], artifacts: { 11: [] } }));
+    const unconcludedLines = [];
+    const run0 = await runReview({ ...unconcluded.ctx, smallLines: 30, log: (l) => unconcludedLines.push(l) });
+    check('a completed run of the pull request with no conclusion may have left a request: the head is read',
+      run0.outcome === 'posted' && unconcluded.calls.model.length === 1 && (unconcluded.calls.headDiffs ?? 0) === 0
+      && unconcludedLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
+    const undated = world(opts({ runs: { raw: { total_count: 1, workflow_runs: [{ ...asRun, created_at: undefined }] } }, artifacts: { 11: [] } }));
+    const rud = await runReview({ ...undated.ctx, smallLines: 30 });
+    check('and so does a run of the pull request with no creation time', rud.outcome === 'posted' && undated.calls.model.length === 1 && (undated.calls.headDiffs ?? 0) === 0);
+    const missing = world(opts({ files: [file('README.md', 1), file('docs/b.md', 2)], diff: [file('README.md', 1)] }));
+    const rm = await runReview({ ...missing.ctx, smallLines: 30 });
+    check('a compare that gives one of the two files the pull request counts is not measured: the model reads the head', rm.outcome === 'posted' && missing.calls.model.length === 1 && missing.calls.headDiffs === 1);
+    const uncounted = world(opts({ counts: null }));
+    const rc = await runReview({ ...uncounted.ctx, smallLines: 30 });
+    check('and so is the head of a pull request that gives no counts', rc.outcome === 'posted' && uncounted.calls.model.length === 1);
+    const unlisted = world(opts({ runs: [asRun], artifacts: { 11: { raw: {} } } }));
+    const ru = await runReview({ ...unlisted.ctx, smallLines: 30 });
+    check('and when a run\'s artifacts come back as no list at all', ru.outcome === 'posted' && unlisted.calls.model.length === 1 && (unlisted.calls.headDiffs ?? 0) === 0);
+    const okRun = { ...asRun, conclusion: 'success' };
+    const none = world(opts({ runs: [okRun], artifacts: { 11: [] } }));
+    const rn = await runReview({ ...none.ctx, smallLines: 30 });
+    check('a run that succeeded and left no verdict is no failed read: the small change is approved', rn.outcome === 'small-approved' && none.calls.model.length === 0);
+    // A prior dispatch that succeeded with only the first lens's verdict: the second lens's upload was lost.
+    const secondLost = world(opts({ runs: [okRun], artifacts: { 11: [{ id: 111, name: 'redline-verdict', expired: false, workflow_run: { id: 11 } }] } }));
+    const secondLostLines = [];
+    const rsl = await runReview({ ...secondLost.ctx, lens: 'second', smallLines: 30, log: (l) => secondLostLines.push(l) });
+    check('on the second lens, a successful prior dispatch with only the first lens\'s verdict artifact sends the follow-up to the model',
+      rsl.outcome === 'posted' && secondLost.calls.model.length === 1 && (secondLost.calls.headDiffs ?? 0) === 0
+      && secondLostLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
+    // A re-read that asked for changes, its verdict upload failed: the run failed, and no artifact is listed.
+    const lostUpload = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
+    const lostLines = [];
+    const rlu = await runReview({ ...lostUpload.ctx, smallLines: 30, log: (l) => lostLines.push(l) });
+    check('a run that failed and left no verdict artifact sends the head to the model',
+      rlu.outcome === 'posted' && lostUpload.calls.model.length === 1 && (lostUpload.calls.headDiffs ?? 0) === 0
+      && lostLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
+    // The same run 29 days on: its verdict artifact, kept 30 days, may have been deleted, so an empty
+    // listing no longer shows it left none.
+    const aged = world(opts({ runs: [okRun], artifacts: { 11: [] } }));
+    const agedLines = [];
+    const rag = await runReview({ ...aged.ctx, smallLines: 30, wallNow: () => Date.parse('2026-12-07T01:00:00Z'), log: (l) => agedLines.push(l) });
+    const younger = world(opts({ runs: [okRun], artifacts: { 11: [] } }));
+    const ryng = await runReview({ ...younger.ctx, smallLines: 30, wallNow: () => Date.parse('2026-12-07T00:59:59Z') });
+    check('a run old enough that its verdict artifact may have been deleted, listing none, sends the head to the model; a day younger, it does not',
+      rag.outcome === 'posted' && aged.calls.model.length === 1 && (aged.calls.headDiffs ?? 0) === 0
+      && agedLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read')
+      && ryng.outcome === 'small-approved' && younger.calls.model.length === 0);
+    // A run of this pull request still running at another head may yet ask for changes.
+    const running = (head, more = {}) => ({ ...asRun, id: 12, status: 'queued', conclusion: null, display_title: `Redline review askalf/r#7 @ ${head}`, ...more });
+    const queued = world(opts({ runs: [running(OLD)] }));
+    const queuedLines = [];
+    const rq = await runReview({ ...queued.ctx, smallLines: 30, log: (l) => queuedLines.push(l) });
+    const queuedLists = (queued.calls.lists ?? []).map((l) => new URLSearchParams(l));
+    check('a run of the pull request at another head that is not finished sends the head to the model, and the log says why',
+      rq.outcome === 'posted' && queued.calls.model.length === 1 && (queued.calls.headDiffs ?? 0) === 0
+      && queuedLines.includes('not approved as a small change: another run of this pull request is not finished')
+      && queuedLists.some((q) => !q.has('status') && q.get('created') === '>=2026-11-08T00:00:00Z' && q.get('event') === 'workflow_dispatch' && q.get('branch') === 'main'));
+    const inProgress = world(opts({ runs: [running(OLD, { status: 'in_progress' })] }));
+    const rip = await runReview({ ...inProgress.ctx, smallLines: 30 });
+    check('and so does one in progress', rip.outcome === 'posted' && inProgress.calls.model.length === 1);
+    const self = world(opts({ runs: [running(HEAD, { status: 'in_progress' })] }));
+    const rself = await runReview({ ...self.ctx, smallLines: 30, runId: 12 });
+    check('this run, told by its run id, is no other run: the small change is approved', rself.outcome === 'small-approved' && self.calls.model.length === 0);
+    // A re-run of a re-read at this head, queued in its own concurrency group beside an older small
+    // approval: it may yet ask for changes, though it reads the same head.
+    const sameHeadLines = [];
+    const sameHead = world(opts({ runs: [running(HEAD, { id: 13, display_title: `Redline review askalf/r#7 @ ${HEAD} (re-read)` }), running(HEAD, { status: 'in_progress' })] }));
+    const rsh = await runReview({ ...sameHead.ctx, smallLines: 30, runId: 12, log: (l) => sameHeadLines.push(l) });
+    check('a queued re-run of a re-read at this head, beside this run, sends the head to the model',
+      rsh.outcome === 'posted' && sameHead.calls.model.length === 1 && (sameHead.calls.headDiffs ?? 0) === 0
+      && sameHeadLines.includes('not approved as a small change: another run of this pull request is not finished'));
+    // An ordinary second attempt of a run, its own id in progress and no finished run listed: its
+    // first attempt may have asked for changes, in an artifact this attempt's upload replaces.
+    const secondLines = [];
+    const second = world(opts({ runs: [running(HEAD, { status: 'in_progress', run_attempt: 2 })] }));
+    const rsa = await runReview({ ...second.ctx, smallLines: 30, runId: 12, runAttempt: 2, log: (l) => secondLines.push(l) });
+    const unknownAttempt = world(opts({ runs: [running(HEAD, { status: 'in_progress' })] }));
+    const rua = await runReview({ ...unknownAttempt.ctx, smallLines: 30, runId: 12, runAttempt: null });
+    check('a second attempt of a run, or one whose attempt is not known, sends the head to the model',
+      rsa.outcome === 'posted' && second.calls.model.length === 1 && (second.calls.headDiffs ?? 0) === 0
+      && secondLines.includes('not approved as a small change: this is not the first attempt of its run, and an earlier attempt\'s verdict is in no history read here')
+      && rua.outcome === 'posted' && unknownAttempt.calls.model.length === 1);
+    const noId = world(opts({ runs: [running(HEAD, { status: 'in_progress' })] }));
+    const rni = await runReview({ ...noId.ctx, smallLines: 30 });
+    check('with no id for this run, an unfinished run at this head may be another: the head is read', rni.outcome === 'posted' && noId.calls.model.length === 1);
+    // A finished run of this pull request a maintainer re-ran: the search of finished runs does not
+    // trust its triggering actor, so its artifacts are never checked.
+    const otherActorLines = [];
+    const otherActor = world(opts({ runs: [{ ...asRun, triggering_actor: { login: 'maintainer' } }], artifacts: { 11: [] } }));
+    const roa = await runReview({ ...otherActor.ctx, smallLines: 30, log: (l) => otherActorLines.push(l) });
+    check('a finished run of the pull request re-run by another actor, whose artifacts are never checked, sends the head to the model',
+      roa.outcome === 'posted' && otherActor.calls.model.length === 1 && (otherActor.calls.headDiffs ?? 0) === 0
+      && otherActorLines.includes('not approved as a small change: a finished run of this pull request is not one whose artifacts were checked for a verdict'));
+    const otherPr = world(opts({ runs: [running(OLD, { display_title: `Redline review askalf/r#8 @ ${OLD}` })] }));
+    const rop = await runReview({ ...otherPr.ctx, smallLines: 30 });
+    check('and so is a change while a run of another pull request is not finished', rop.outcome === 'small-approved' && otherPr.calls.model.length === 0);
+    const untitled = world(opts({ runs: [running(OLD, { display_title: undefined })] }));
+    const untitledLines = [];
+    const rut = await runReview({ ...untitled.ctx, smallLines: 30, log: (l) => untitledLines.push(l) });
+    check('an unfinished run whose row lacks its title may be one of this pull request: the head is read',
+      rut.outcome === 'posted' && untitled.calls.model.length === 1 && untitledLines.includes('not approved as a small change: the runs of this pull request could not all be listed at once'));
+    const truncated = world(opts({ runs: [running(OLD, { display_title: `Redline review askalf/r#7 @ ${OLD.slice(0, 39)}` })] }));
+    const truncatedLines = [];
+    const rtr = await runReview({ ...truncated.ctx, smallLines: 30, log: (l) => truncatedLines.push(l) });
+    check('an unfinished dispatch whose title lost the last character of its head may be this pull request\'s: the head is read',
+      rtr.outcome === 'posted' && truncated.calls.model.length === 1 && truncatedLines.includes('not approved as a small change: the runs of this pull request could not all be listed at once'));
+    const finishedCut = world(opts({ runs: [{ ...asRun, display_title: `Redline review askalf/r#7 @ ${OLD.slice(0, 39)}` }], artifacts: { 11: [] } }));
+    const rfc = await runReview({ ...finishedCut.ctx, smallLines: 30 });
+    check('and so is a finished one, otherwise listed whole', rfc.outcome === 'posted' && finishedCut.calls.model.length === 1 && (finishedCut.calls.headDiffs ?? 0) === 0);
+    // A finished run of this pull request re-run between the snapshot and the search of finished runs:
+    // finished in the one, queued (so not listed) in the other.
+    const rerun = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
+    const rerunFetch = rerun.ctx.fetch;
+    const rerunCtx = { ...rerun.ctx, fetch: async (url, init) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith('/actions/workflows/redline.yml/runs') && u.searchParams.get('status') === 'completed') {
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ total_count: 0, workflow_runs: [] }), text: async () => '{}' };
+      }
+      return rerunFetch(url, init);
+    } };
+    const rerunLines = [];
+    const rrr = await runReview({ ...rerunCtx, smallLines: 30, log: (l) => rerunLines.push(l) });
+    check('a finished run of the pull request re-run between the two listings, so missing from the search of finished runs, sends the head to the model',
+      rrr.outcome === 'posted' && rerun.calls.model.length === 1 && rerunLines.includes('not approved as a small change: a finished run of this pull request is not one whose artifacts were checked for a verdict'));
+    const pathCut = world(opts({ runs: [running(OLD, { path: '.github/workflows/redline.ym' })] }));
+    const rpc = await runReview({ ...pathCut.ctx, smallLines: 30 });
+    check('an unfinished dispatch whose path is cut short is no evidence of another workflow\'s run: the head is read', rpc.outcome === 'posted' && pathCut.calls.model.length === 1);
+    const { dispatchSnapshot } = reviewModule;
+    const prOf = { created_at: '2026-11-08T00:00:00Z', base: { repo: { default_branch: 'main' } } };
+    const snapOf = (w, pr = prOf) => dispatchSnapshot(w.ctx, { pr });
+    const shortList = await snapOf(world({ runs: { raw: { total_count: 1, workflow_runs: [] } } }));
+    const noList = await snapOf(world({ runs: { raw: {} } }));
+    const noBranch = await snapOf(world({}), { created_at: prOf.created_at, base: { repo: {} } });
+    const noOpening = await snapOf(world({}), { base: prOf.base });
+    const fullPage = await snapOf(world({ runs: { raw: { total_count: 100, workflow_runs: Array.from({ length: 100 }, (_, i) => ({ ...asRun, id: 2000 + i, display_title: `Redline review askalf/r#8 @ ${OLD}` })) } } }));
+    const nothing = await snapOf(world({}));
+    const finishedOne = await snapOf(world({ runs: [asRun] }));
+    const retriedOne = await snapOf(world({ runs: [{ ...asRun, run_attempt: 2 }] }));
+    const noAttempt = await snapOf(world({ runs: { raw: { total_count: 1, workflow_runs: [asRun] } } }));
+    check('dispatchSnapshot: a finished run of the PR on a later attempt, or with no attempt given, is retried; one on its first is not',
+      retriedOne.whole === true && retriedOne.retried === true && noAttempt.retried === true && finishedOne.retried === false);
+    check('dispatchSnapshot: a listing short of its count, no list, no default branch, no opening time or a full page is not whole; none is whole and none pending; a finished run of the PR is named',
+      shortList.whole === false && noList.whole === false && noBranch.whole === false && noOpening.whole === false && fullPage.whole === false
+      && nothing.whole === true && nothing.pending === false && finishedOne.whole === true && finishedOne.finished.join() === '11');
+    const { earlierVerdicts } = reviewModule;
+    const whole = async (w, pr = prOf) => { const history = {}; await earlierVerdicts(w.ctx, { pr, history }); return history.whole; };
+    check('earlierVerdicts: history.whole is true for a search that ended on its own, and false for a failed listing, a failed artifact read and an unknown default branch',
+      await whole(world({})) === true && await whole(world({ runs: [{ ...asRun, conclusion: 'success' }], artifacts: { 11: [] } })) === true
+      && await whole(world({ runs: null })) === false && await whole(world({ runs: [asRun], artifacts: { 11: 500 } })) === false && await whole(world({}), { created_at: prOf.created_at, base: { repo: {} } }) === false);
+  }
+  {
+    const { ctx, calls } = world(opts({ reviews: [{ ...asReview(), id: 9 }] }));
+    const r = await runReview({ ...ctx, smallLines: 30 });
+    check('a run at a head that holds the approval gives it once: nothing is posted again', r.outcome === 'existing' && r.verdict === 'APPROVE' && calls.posted.length === 0 && calls.model.length === 0);
+  }
+  {
+    const { ctx, calls } = world(opts({ files: [file('docs/b.md', 30)] }));
+    const lines = [];
+    const r = await runReview({ ...ctx, smallLines: 30, log: (l) => lines.push(l) });
+    check('a change at the limit is read by the model, and the log says why it was not approved unread',
+      r.outcome === 'posted' && calls.model.length === 1 && lines.includes('not approved as a small change: the diff changes 30 lines, and a small change is fewer than 30'));
+  }
+  {
+    const { ctx, calls } = world(opts({ association: 'CONTRIBUTOR' }));
+    const r = await runReview({ ...ctx, smallLines: 30 });
+    check('a contributor\'s small change is read by the model', r.outcome === 'posted' && calls.model.length === 1);
+    const dep = world(opts({ files: [file('package.json', 1)] }));
+    const rd = await runReview({ ...dep.ctx, smallLines: 30 });
+    check('and so is a one-line change of package.json', rd.outcome === 'posted' && dep.calls.model.length === 1);
+  }
+  {
+    const { ctx, calls } = world(opts({ diff: [file('docs/b.md', 4), file('docs/c.md', 40)], counts: { changed_files: 2, additions: 44, deletions: 0 } }));
+    const r = await runReview({ ...ctx, smallLines: 30 });
+    check('the change is measured on the diff of the head, not on the PR\'s file list', r.outcome === 'posted' && calls.model.length === 1 && calls.headDiffs === 1);
+    const down = world(opts({ diff: 502 }));
+    const rdn = await runReview({ ...down.ctx, smallLines: 30 });
+    check('a diff that cannot be read sends the head to the model', rdn.outcome === 'posted' && down.calls.model.length === 1);
+  }
+  {
+    const { ctx, calls } = world(opts());
+    const r = await runReview({ ...ctx, smallLines: 30, reviewToken: '' });
+    check('with no reviewer token the approval is left in the record for the post', r.outcome === 'small-approved' && calls.posted.length === 0 && calls.model.length === 0 && r.record.posted === false && r.record.body === body);
+    const dry = world(opts());
+    const rdry = await runReview({ ...dry.ctx, smallLines: 30, dryRun: true });
+    check('a dry run reports the approval and posts and records nothing', rdry.outcome === 'dry-run' && rdry.verdict === 'APPROVE' && rdry.body === body && rdry.record === undefined && dry.calls.posted.length === 0);
+  }
+  {
+    const MOVED = '6'.repeat(40);
+    const { ctx, calls } = world(opts({ heads: [HEAD, MOVED] }));
+    const r = await runReview({ ...ctx, smallLines: 30 });
+    const retarget = world(opts({ bases: [{ ref: 'main', sha: BASE }, { ref: 'feature', sha: BASE }] }));
+    const retargetLines = [];
+    const rr = await runReview({ ...retarget.ctx, smallLines: 30, log: (l) => retargetLines.push(l) });
+    check('a pull request retargeted while the change was measured, its head unchanged, stops the run: no approval, no read of the stale files, nothing posted',
+      rr.outcome === 'skipped' && rr.reason === 'the base of the pull request changed while the change was measured' && retarget.calls.model.length === 0 && retarget.calls.posted.length === 0
+      && !retargetLines.some((l) => l.includes('approved without a model call')));
+    const newBase = world(opts({ bases: [{ ref: 'main', sha: BASE }, { ref: 'main', sha: '7'.repeat(40) }] }));
+    const rb = await runReview({ ...newBase.ctx, smallLines: 30 });
+    check('and so does one whose base moved to another commit', rb.outcome === 'skipped' && newBase.calls.model.length === 0 && newBase.calls.posted.length === 0);
+    const swapped = world(opts());
+    const swapFetch = swapped.ctx.fetch;
+    let swapReads = 0;
+    const swappedCtx = { ...swapped.ctx, fetch: async (url, init) => {
+      const res = await swapFetch(url, init);
+      if (!/\/pulls\/7$/.test(new URL(url).pathname) || (init?.method ?? 'GET') !== 'GET' || ++swapReads !== 2) return res;
+      const body = await res.json();
+      return { ...res, json: async () => ({ ...body, number: 8 }) };
+    } };
+    const rsw = await runReview({ ...swappedCtx, smallLines: 30 });
+    check('a final read that names another pull request gives no approval', rsw.outcome === 'skipped' && rsw.reason === 'the final read of the pull request is not this one' && swapped.calls.posted.length === 0);
+    // Two reads of the same number, head and base that disagree on another field the approval rests on.
+    const disagree = async (field, value) => {
+      const w = world(opts());
+      const inner = w.ctx.fetch;
+      let n2 = 0;
+      const ctx2 = { ...w.ctx, fetch: async (url, init) => {
+        const res = await inner(url, init);
+        if (!/\/pulls\/7$/.test(new URL(url).pathname) || (init?.method ?? 'GET') !== 'GET' || ++n2 !== 2) return res;
+        const b = await res.json();
+        return { ...res, json: async () => ({ ...b, [field]: value }) };
+      } };
+      const r = await runReview({ ...ctx2, smallLines: 30 });
+      return r.outcome === 'skipped' && r.reason === 'the final read of the pull request does not agree with the first on what the approval rests on' && w.calls.posted.length === 0;
+    };
+    check('a final read that gives an earlier opening time than the first, which the history was searched from, gives no approval', await disagree('created_at', '2026-11-07T00:00:00Z'));
+    check('and so does one that gives other counts, or another standing for the author', await disagree('additions', 40) && await disagree('author_association', 'CONTRIBUTOR'));
+    const lostBase = world(opts({ bases: [{ ref: 'main', sha: BASE }, {}] }));
+    const rlb = await runReview({ ...lostBase.ctx, smallLines: 30 });
+    check('and so does a final read that gives no base', rlb.outcome === 'skipped' && lostBase.calls.posted.length === 0);
+    const elsewhere = renderSmallApprovalBody({ lines: 4, files: 1, limit: 30, base: { ref: 'feature', sha: BASE } }, HEAD);
+    const stale = world(opts({ reviews: [{ ...asReview({ body: elsewhere }), id: 6 }] }));
+    const staleLines = [];
+    const rst = await runReview({ ...stale.ctx, smallLines: 30, log: (l) => staleLines.push(l) });
+    check('a small change approval at this head measured on another base does not stand: the head is measured again and approved on this base',
+      rst.outcome === 'small-approved' && stale.calls.headDiffs === 1 && stale.calls.posted.length === 1 && stale.calls.posted[0].body === body
+      && staleLines.includes('the small change approval at this head was measured on another base; it does not stand'));
+    const fresh = world(opts({ reviews: [{ ...asReview(), id: 6 }] }));
+    const rfr = await runReview({ ...fresh.ctx, smallLines: 30 });
+    check('one measured on this base stands', rfr.outcome === 'existing' && fresh.calls.posted.length === 0);
+    const comment = { id: 4, state: 'COMMENTED', user: { login: 'someone' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: 'Looks fine to me.' };
+    const request = { id: 5, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: OLD, body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T01:30:00Z' };
+    const cut = world(opts({ reviews: [comment], laterReviews: [request] }));
+    const cutLines = [];
+    const rcut = await runReview({ ...cut.ctx, smallLines: 30, log: (l) => cutLines.push(l) });
+    check('a first page of posted reviews cut short, with a request left on the next, is not read as the whole list: the head is read',
+      rcut.outcome === 'posted' && cut.calls.model.length === 1 && (cut.calls.headDiffs ?? 0) === 0
+      && cutLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
+    const probe = new URLSearchParams(cut.calls.reviewLists.at(-1));
+    check('the probe reads the first position not read, one row to a page, so a first page cut to one of two rows shows the second',
+      probe.get('per_page') === '1' && probe.get('page') === '2');
+    const blank = world(opts({ reviews: { raw: '' } }));
+    const err = await runReview({ ...blank.ctx, smallLines: 30 }).then(() => '', (e) => e.message);
+    check('a page of posted reviews that comes back as the empty string is no empty page: the run fails, and nothing is approved or posted',
+      err === 'page 1 of /repos/askalf/r/pulls/7/reviews is no list' && blank.calls.posted.length === 0 && blank.calls.model.length === 0);
+    check('a head that moved while the change was measured gets no approval', r.outcome === 'skipped' && r.reason === 'head moved to 6666666 while the change was measured' && calls.posted.length === 0 && calls.model.length === 0);
+  }
 }
 
 rmSync(root, { recursive: true, force: true });

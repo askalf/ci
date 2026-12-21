@@ -11,9 +11,9 @@ import {
   parseDispatchTitle, pinOnlyPatchSha, callerPin, referencedPin, runFromApi, zipEntry, exitCode, postRun,
   ruleNotYetReviewed, rulePrRun, ruleDispatchRun, ruleNoCiChanges, ruleDispatchOnDefault, rulePinnedOnMain, ruleVerdictMatches,
   baseCallerChoice, CALLER_PATH, BASE_CALLER_COMMITS, plainLine, refusalReasons, commandData, logLine, literal, resultLines,
-  readsSinceRun,
+  readsSinceRun, ruleSmallBase, standingAtHead,
 } from './post.mjs';
-import { renderCapBody, renderCarriedBody, renderPinApprovalBody } from './review.mjs';
+import { renderCapBody, renderCarriedBody, renderPinApprovalBody, renderSmallApprovalBody, REVIEWER_LOGIN } from './review.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -231,6 +231,8 @@ console.log('\n  the rules');
       readsSinceRun([at('2026-11-01T10:00:02Z', { state: 'APPROVED', body: renderCarriedBody(Y, 'main', HEAD) })], C) === 0);
     check('readsSinceRun: nor is a deterministic approval of a pin move, posted after the dispatch',
       readsSinceRun([at('2026-11-01T10:00:02Z', { state: 'APPROVED', body: renderPinApprovalBody([Y], HEAD) })], C) === 0);
+    check('readsSinceRun: nor is the approval of a small change, posted after the dispatch',
+      readsSinceRun([at('2026-11-01T10:00:02Z', { state: 'APPROVED', body: renderSmallApprovalBody({ lines: 3, files: 1, limit: 30, base: { ref: 'main', sha: BASE_AT_RUN } }, HEAD) })], C) === 0);
     check('readsSinceRun: an approval after the dispatch is a read',
       readsSinceRun([at('2026-11-01T10:30:00Z', { state: 'APPROVED', body: '**Verdict: approve.** Fine.' })], C) === 1);
     check('readsSinceRun: reviews from before the dispatch are not counted', readsSinceRun([at('2026-11-01T09:59:59Z'), cap('2026-11-01T09:00:00Z')], C) === 0);
@@ -435,6 +437,48 @@ console.log('\n  postRun, pull_request');
   const w2 = world({ prs: [pr, { ...pr, base: { ref: 'release' } }] });
   const out2 = await postRun(w2.ctx);
   check('a base changed while this one read stops the post', out2[0].outcome === 'skipped' && /base changed/.test(out2[0].reason) && w2.posts().length === 0);
+  // A small change approval names the base it was measured on; the post holds both its reads to it.
+  const measured = { ref: 'main', sha: BASE_AT_RUN };
+  const small = verdict({ body: renderSmallApprovalBody({ lines: 3, files: 1, limit: 30, base: measured }, HEAD) });
+  const onBase = { ...pr, base: { ...measured } };
+  const ws = world({ verdict: small, prs: [onBase, onBase] });
+  const outS = await postRun(ws.ctx);
+  check('a small change approval is posted while the base is the one it was measured on', outS[0].outcome === 'posted' && ws.posts().length === 1);
+  const retargeted = { ...pr, base: { ref: 'feature', sha: BASE_LATER } };
+  const wr = world({ verdict: small, pr: retargeted, prs: [retargeted] });
+  const outR = await postRun(wr.ctx);
+  check('one whose pull request was retargeted after the record was written, before the post read it, is not posted',
+    outR[0].outcome === 'skipped' && /not the one the small change was measured on/.test(outR[0].reason) && wr.posts().length === 0);
+  const wc = world({ verdict: small, prs: [{ ...pr, base: { ref: 'main', sha: BASE_LATER } }] });
+  check('nor one whose base moved to another commit', (await postRun(wc.ctx))[0].outcome === 'skipped' && wc.posts().length === 0);
+  const unnamed = verdict({ body: renderSmallApprovalBody({ lines: 3, files: 1, limit: 30, base: measured }, HEAD).replace(/<!-- redline:base=[^>]*-->\n/, '') });
+  const wu = world({ verdict: unnamed, prs: [onBase, onBase] });
+  const outU = await postRun(wu.ctx);
+  check('nor one that names no base: it is refused', outU[0].outcome === 'refused' && /names no base/.test(outU[0].reason) && wu.posts().length === 0);
+  check('ruleSmallBase: any other review passes as it is, a small change approval only on its base in every read',
+    ruleSmallBase({ review: { event: 'APPROVE', body: '**Verdict: approve.** Fine.' }, bases: [{ ref: 'x' }] }).action === 'post'
+    && ruleSmallBase({ review: { event: 'APPROVE', body: small.body }, bases: [measured, measured] }).action === 'post'
+    && ruleSmallBase({ review: { event: 'APPROVE', body: small.body }, bases: [measured, { ref: 'main', sha: BASE_LATER }] }).action === 'skip');
+  // A small change approval posted on the old base, then a retarget at the same head: the new
+  // review's request replaces it, since the old approval no longer stands.
+  const REVIEWER = REVIEWER_LOGIN;
+  const oldApproval = { id: 1, user: { login: REVIEWER }, state: 'APPROVED', commit_id: HEAD, submitted_at: '2026-11-01T09:00:00Z', body: renderSmallApprovalBody({ lines: 3, files: 1, limit: 30, base: { ref: 'feature', sha: BASE_LATER } }, HEAD) };
+  const request = verdict({ event: 'REQUEST_CHANGES', body: '**Verdict: request changes.** The manifest change needs a read.' });
+  const wReplace = world({ verdict: request, run: prRunRaw({ conclusion: 'failure' }), pr: onBase, prs: [onBase, onBase], reviews: [[oldApproval]] });
+  const outReplace = await postRun(wReplace.ctx);
+  check('a request at the head of a small change approval measured on another base is posted in its place',
+    outReplace[0].outcome === 'posted' && wReplace.posts().length === 1);
+  const sameBase = { ...oldApproval, body: small.body };
+  check('standingAtHead: a small change approval keeps out only another small change approval, and only on its own base; any other review keeps out every post',
+    standingAtHead([oldApproval], measured, true).length === 0 && standingAtHead([sameBase], measured, true).length === 1
+    && standingAtHead([sameBase], measured).length === 0 && standingAtHead([{ ...oldApproval, body: '**Verdict: approve.** Fine.' }], measured).length === 1);
+  // A small change approval on this base at the head, and a fresh model read there asking for changes (review.mjs read the head again).
+  const wFresh = world({ verdict: request, run: prRunRaw({ conclusion: 'failure' }), pr: onBase, prs: [onBase, onBase], reviews: [[sameBase]] });
+  const outFresh = await postRun(wFresh.ctx);
+  check('a model\'s request at the head of a small change approval on the same base is posted', outFresh[0].outcome === 'posted' && wFresh.posts().length === 1);
+  const wTwice = world({ verdict: small, pr: onBase, prs: [onBase, onBase], reviews: [[], [sameBase]] });
+  const outTwice = await postRun(wTwice.ctx);
+  check('a small change approval is not posted twice: one on the same base that landed while this run read keeps it out', outTwice[0].outcome === 'skipped' && wTwice.posts().length === 0);
   const w3 = world({ prs: [pr, { ...pr, state: 'closed' }] });
   const out3 = await postRun(w3.ctx);
   check('a PR closed while this one read stops the post', out3[0].outcome === 'skipped' && /state changed/.test(out3[0].reason) && w3.posts().length === 0);

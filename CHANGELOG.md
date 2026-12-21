@@ -13,6 +13,25 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- redline: a host can have a small documentation change approved with no model call. `REDLINE_SMALL_LINES`, in
+  the env file or the models file, is the number of changed lines a pull request must stay under;
+  unset or 0, every change is read, as before. The author must be the owner, a member or a
+  collaborator, on a branch of the repository itself; every file must show a patch and be
+  Markdown or reStructuredText documentation, never code, MDX, an agent's instructions
+  (`CLAUDE.md`, `AGENTS.md`, `SKILL.md`, a prompt) or any other kind; no file may be on a path
+  the deep model reads or under a dotted directory;
+  a pin move is always read; only a caller reviewed by dispatch alone takes it; and Redline must not have asked the pull
+  request to change. The diff must hold the files and lines the pull request counts, and the
+  earlier verdicts must all have been read, each listing as long as GitHub's count for it; a
+  short or malformed answer, a run of the pull request that stopped before its conclusion, or one
+  with no verdict artifact listed that failed, that the second lens reads, or that is older than its verdict artifact is kept, sends
+  the head to the model, and so does any run of the pull request
+  other than this one that has not finished, at any head; only a run's first attempt takes it, and only while every finished run of the pull
+  request shows its first attempt. The approval opens with "Small change
+  approval", says no model read the head, names the base it was measured on (the post job posts it
+  only on that base),
+  and stands as Redline's verdict there, so a merge that waits on Redline's approval takes it. A
+  re-read is read by the model, and no later round reads its delta from a head approved this way.
 - `actions/tree-tested` takes `evidence`. `run`, the default, is the rule as it was: every job of
   the pull request's run, and every step of each, passed. `job` asks that of this job alone, in a
   run that concluded success, for a workflow with a job or a step that pull requests skip by design,

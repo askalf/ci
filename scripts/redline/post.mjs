@@ -68,7 +68,7 @@
 
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { gh, verdictProblem, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT, isWrittenCapNotice, isCarriedApproval, isDeterministicApproval } from './review.mjs';
+import { gh, verdictProblem, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT, isWrittenCapNotice, isCarriedApproval, isDeterministicApproval, isSmallApproval, smallApprovalBase, sameSmallBase, SMALL_APPROVAL } from './review.mjs';
 export { DISPATCH_ACTOR, VERDICT_ARTIFACT };
 import { CI_REPO } from './pin.mjs';
 import { zipEntry, MAX_ARTIFACT_BYTES } from './zip.mjs';
@@ -145,6 +145,18 @@ const short = (sha) => String(sha ?? '').slice(0, 7);
  * Rule 5. `reviewsSinceRun` (readsSinceRun) counts only for a re-read, which replaces the verdict at
  * the head.
  */
+/**
+ * Of the reviewer's reviews at the head, the ones that keep another from being posted there. A
+ * small change approval read nothing, so it never keeps a model's verdict out: review.mjs reads a
+ * head again when its small approval does not stand (another base, or a request at that head),
+ * and that read is posted. It keeps out only another small change approval, and only one measured
+ * on the pull request's base (review.mjs, smallApprovalBase and sameSmallBase). `smallToo` says
+ * the review to post is a small change approval. Pure.
+ */
+export function standingAtHead(mine, base, smallToo = false) {
+  return mine.filter((r) => !isSmallApproval(r) || (smallToo && sameSmallBase(smallApprovalBase(r.body), base)));
+}
+
 export function ruleNotYetReviewed({ prHead, reviewsAtHead, reviewsSinceRun = 0, reread = false }) {
   const n = reread ? reviewsSinceRun : reviewsAtHead;
   return n > 0 ? skip(`${REVIEWER_LOGIN} already reviewed ${short(prHead)}${reread ? ' since this re-read was dispatched' : ''}`) : null;
@@ -154,14 +166,15 @@ export function ruleNotYetReviewed({ prHead, reviewsAtHead, reviewsSinceRun = 0,
  * Of the reviewer's reviews at the head, the ones that answer a re-read: each one submitted at or
  * after the run was created (a time that cannot be read counts it), except a round-cap notice as
  * review.mjs writes it (isWrittenCapNotice) and an approval carried to a merge of the base
- * (isCarriedApproval), and a deterministic approval such as a pin move's (isDeterministicApproval).
- * None reads the head: a notice is what a re-read is dispatched past, a carry or a deterministic
- * approval is no model's read, and the PR's own run at the same head can post any of them after
- * the dispatch. Pure.
+ * (isCarriedApproval), a deterministic approval such as a pin move's (isDeterministicApproval) and
+ * the approval of a small change (isSmallApproval).
+ * None reads the head: a notice is what a re-read is dispatched past, a carry, a deterministic
+ * approval or the approval of a small change is no model's read, and the PR's own run at the same
+ * head can post any of them after the dispatch. Pure.
  */
 export function readsSinceRun(reviews, createdAt) {
   const created = Date.parse(String(createdAt ?? ''));
-  return reviews.filter((r) => !isWrittenCapNotice(r) && !isCarriedApproval(r) && !isDeterministicApproval(r) && !(Date.parse(String(r?.submitted_at ?? '')) < created)).length;
+  return reviews.filter((r) => !isWrittenCapNotice(r) && !isCarriedApproval(r) && !isDeterministicApproval(r) && !isSmallApproval(r) && !(Date.parse(String(r?.submitted_at ?? '')) < created)).length;
 }
 
 /** Rule 1, pull_request. */
@@ -353,6 +366,20 @@ export function ruleVerdictMatches({ repo, pr, prHead, run, artifact, verdictTex
       ...(v.comments.length ? { comments: v.comments.map((c) => ({ path: c.path, line: c.line, side: c.side, body: c.body })) } : {}),
     },
   };
+}
+
+/**
+ * Rule 5. A small change approval was measured on one base, which its body names (review.mjs,
+ * smallApprovalBase): it is posted only while the pull request's base is that ref at that commit
+ * in every read this run made, since a retarget or a new base commit may have brought in files no
+ * one measured. One that names no base is refused. Any other review passes as it is.
+ */
+export function ruleSmallBase({ review, bases }) {
+  if (review?.event !== 'APPROVE' || !String(review.body ?? '').trimStart().startsWith(SMALL_APPROVAL)) return { action: 'post', review };
+  const measured = smallApprovalBase(review.body);
+  if (!measured) return refuse('the small change approval names no base it was measured on');
+  if (!bases.every((b) => sameSmallBase(measured, b))) return skip('the base of the pull request is not the one the small change was measured on');
+  return { action: 'post', review };
 }
 
 // ---------- the artifact: zipEntry, in zip.mjs, shared with the review ----------
@@ -570,12 +597,12 @@ async function decideAndPost(ctx, run, number, mode, defaultBranch, reread) {
     defaultBranch, run,
   };
   let d;
-  const reviewsNow = async () => {
+  const reviewsNow = async (smallToo = false) => {
     const mine = await reviewerReviews(ctx, number, facts.prHead);
     if (mine === null) return retry('could not read the reviews');
     return ruleNotYetReviewed({
       prHead: facts.prHead, reread,
-      reviewsAtHead: mine.length,
+      reviewsAtHead: standingAtHead(mine, pr.base, smallToo).length,
       reviewsSinceRun: readsSinceRun(mine, run.createdAt),
     });
   };
@@ -614,7 +641,7 @@ async function decideAndPost(ctx, run, number, mode, defaultBranch, reread) {
   d = ruleVerdictMatches({ repo: ctx.repo, pr: number, prHead: facts.prHead, run, ...verdict });
   if (d.action !== 'post') return end(d);
   // Read again at the last moment: another post may have landed, or the PR moved, while this one read.
-  const again = await reviewsNow();
+  const again = await reviewsNow(isSmallApproval({ user: { login: REVIEWER_LOGIN }, state: 'APPROVED', body: d.review.body }) && d.review.event === 'APPROVE');
   if (again) return end(again);
   const now = await read(ctx, `/repos/${ctx.repo}/pulls/${number}`);
   if (!now) return at('failed', `could not read #${number} again before the post`);
@@ -622,6 +649,7 @@ async function decideAndPost(ctx, run, number, mode, defaultBranch, reread) {
     ['state', pr.state, now.state], ['head', pr.head?.sha, now.head?.sha], ['base', pr.base?.ref, now.base?.ref],
   ].find(([, was, is]) => String(was ?? '') !== String(is ?? ''));
   if (moved) return at('skipped', `#${number}'s ${moved[0]} changed while this run read (${String(moved[1] ?? '')} to ${String(moved[2] ?? '')})`);
+  if ((d = ruleSmallBase({ review: d.review, bases: [pr.base, now.base] })).action !== 'post') return end(d);
   const res = await postReview(ctx, number, d.review);
   if (!res.ok) return at('failed', `the post failed: ${res.why}`);
   return at('posted', `posted ${d.review.event} at ${short(facts.prHead)}`, { url: res.url });

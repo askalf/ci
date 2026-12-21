@@ -568,6 +568,11 @@ jobs:
           # A pull request that only moves pins of ci-repo, each in place and forward along its main,
           # is approved with no model call (pinApproval in review.mjs); anything else is read.
           REDLINE_PIN_APPROVAL: '1'
+          # Every review of the caller is a dispatch: an askalf caller on a self-hosted runner, whose
+          # pull_request call skips this job (the job's if). Only then may a small change be
+          # approved unread (REDLINE_SMALL_LINES): a pull_request run's verdict is in no history the
+          # review reads.
+          REDLINE_DISPATCH_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.runner-label != '' && github.repository_owner == 'askalf' && '1' || '0' }}
           # Hosted mode's two files, written above from the caller's secrets; otherwise the host's.
           REDLINE_ENV_FILE: ${{ steps.where.outputs.env-file || inputs.env-file }}
           # The reviewer's rubric lives on the host, root:<runner group> 640, never in a public
@@ -626,6 +631,7 @@ jobs:
           REDLINE_CI_REPO: ${{ inputs.ci-repo }}
           REDLINE_LENS: second
           REDLINE_PIN_APPROVAL: '1'
+          REDLINE_DISPATCH_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.runner-label != '' && github.repository_owner == 'askalf' && '1' || '0' }}
           REDLINE_REVIEWER_LOGIN: ${{ inputs.second-reviewer-login }}
           REDLINE_DISPATCH_ACTOR: ${{ inputs.dispatch-actor }}
           REDLINE_ENV_FILE: ${{ inputs.second-env-file }}

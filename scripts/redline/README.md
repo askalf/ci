@@ -297,6 +297,105 @@ The file may set `REDLINE_BLOCKING_RULES`, `REDLINE_CLOSING_RULES` and `REDLINE_
 prompt that defines them comes from. Each replaces the env file's, with no note in the log, and
 the three are judged together once both files are read.
 
+The file may set `REDLINE_SMALL_LINES` too. Unset or 0, every change is read. Set to a whole
+number from 1 to 999, it has a small documentation change approved without a model call: a change
+to code, configuration or anything else is always read. A change is small when all of these hold:
+
+- every review of the repository is a dispatch: the caller is in askalf and runs on a
+  self-hosted runner, so its pull_request call skips the job (`REDLINE_DISPATCH_ONLY`, which
+  redline-review.yml sets). A pull_request run's verdict is in no history the review reads, so a
+  caller reviewed on pull_request too has every change read;
+- its author is the repository's owner, a member or a collaborator, and its branch is in the
+  repository itself;
+- the pull request read shows it is this one (its number, a whole opening time, its base
+  repository, ref and commit), and a read of the repository gives the same default branch: the
+  history is searched over that window and that branch. The read made just before the approval
+  must give the same number, opening time, base, head, author's standing and counts, or the run
+  stops;
+- the diff of the head shows a patch for every file that opens with a hunk and holds as many
+  added and removed lines as the file counts, at least one, and changes fewer lines in all than
+  the number set. A binary file, a rename or a mode change alone, and a diff too large to show
+  have no patch or an empty one, so a change with one is read;
+- that diff holds as many files and changed lines as the pull request itself counts, and no file
+  twice, and shows it is the comparison asked for: its base commit is the base, and it lists
+  every commit it counts, the head last. A diff that came back short is not measured, and the
+  head is read;
+- every file has a name and a status GitHub gives, a renamed or copied file names the file it
+  came from, and no other file names one; a diff that does not is read;
+- every file, under either name of a rename, is documentation by its extension (`.md`,
+  `.markdown`, `.rst`), on no path the deep model reads, and under no directory or name that
+  starts with a dot (`.github/` and the rest are read by tools). Source, configuration, build,
+  package-manager, ownership, submodule, workflow and action files, and every other kind, are
+  always read: no list of names can hold every file a tool runs or installs from. MDX compiles to
+  code, so it is read too, and so are the documents an AI agent reads as its instructions
+  (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, a skill's `SKILL.md`, and anything under a `prompts`,
+  `skills` or `agents` directory). A submodule pointer is always read too;
+- the run was handed no pinned change: a pull request that moves a pin is reviewed with what the
+  pin brings in, which no diff here shows;
+- Redline has asked for no change on the pull request since its last approval, and the run is
+  not a re-read. The earlier verdicts must all have been read for that, and only an answer that
+  shows it is whole counts as read: a listing of the posted reviews, of the runs or of a run's
+  artifacts that failed, came back as no list, holds another number of rows than the count
+  GitHub gives with it, lists one row twice, or has a row without the fields it is told by (a
+  posted review's state, one GitHub gives, its author's login, commit, submission time and body;
+  a run's actor, title, path, event, branch and creation time, a conclusion GitHub gives for a
+  completed run, agreement with the query (redline.yml, a dispatch, the default branch, this
+  repository, and the status and window of creation times it asked for) and a whole title naming this repository; an artifact's name and whether it expired), a run that does not show one verdict artifact of its
+  own (any artifact listed for it naming another run or none, two verdict artifacts, or an
+  artifact another run's listing gave too), any dispatch of the pull request that stopped before
+  its conclusion (cancelled, timed out), whatever its artifacts (it may have stopped while its
+  verdict was uploading), a posted review of another pull request, a verdict
+  artifact that is expired, malformed or for another head, and a run with no verdict artifact
+  listed that failed (a request fails the run, and so does a verdict upload that failed) or was
+  made 29 days ago or more (its verdict artifact is kept 30, and once deleted is listed no more),
+  may each hide a request, and the head is read. For the second lens, a run with no
+  `redline-verdict-second` artifact listed may hide one whatever its conclusion: the second
+  review and its upload may fail without failing the run;
+- a page of a listing that comes back as no list fails the run, and the posted reviews must hold
+  no row after the ones read (the next position, read one row to a page, comes back empty), since
+  GitHub gives no count for them;
+- the pull request's base is the same ref and commit when the approval is given as when the diff
+  was measured; a retarget or a new base commit in between stops the run;
+- the dispatched runs of redline.yml made since the pull request opened fit on one page of the
+  listing (fewer than 100): a search over more pages cannot show that no run fell between two of
+  them, so on a repository that busy the head is read;
+- Redline has not asked for changes at any head it also approved there (a model's approval, a
+  carried one, a small change's or a pin move's), posted or only in a run's artifact, in whatever
+  order the two are dated: the round count may not see such a request (a run's verdict is left
+  out at a head with a posted one, and a re-read dispatched before an approval posted is dated
+  before it, though it answered after);
+- one listing of the dispatches since the pull request opened, of every status, made before the
+  search of finished runs, shows it is whole on one page; no run of the pull request other than
+  this one (told by its GitHub run id) is unfinished in it, at any head (it may yet ask for a
+  change: a re-run of a re-read at this head is queued in another concurrency group than an
+  ordinary dispatch), and that search checked the artifacts of every finished run of the pull
+  request in it (a run re-run between the two is in one and not the other, and a run that search
+  does not trust, such as one re-run by another actor, is never checked);
+- the run is its first attempt (`GITHUB_RUN_ATTEMPT` is 1): a re-run attempt keeps its run's id,
+  and its earlier attempt's verdict, which its own upload replaces, is in no listing of finished
+  runs. Neither approval nor the reuse of a standing one is given on a later attempt;
+- every finished dispatch of the pull request shows its first attempt in both listings: a retry
+  keeps its run's creation time, so its verdict is dated before what came after the first
+  attempt (a request at a head the branch went back to reads as older than a later approval at
+  another head), and its upload replaced the first attempt's verdict.
+
+Anything else is read as before. The approval opens with "Small change approval" and says no
+model read the head. It names the base it was measured on, ref and commit, in a marker; the post
+job posts it only while every read it makes of the pull request shows that base, and a later run
+at the same head takes it as the standing verdict only on that base and only when every check
+above on the history still holds (no request of Redline's at that head, posted or in a run's
+artifact, among them), with the limit still set above the lines it counted and no round opened since (a request at another
+head after its newest approval); otherwise the head is read again. In the
+post job a small change approval keeps out only another small change approval on the same base,
+never a model's verdict, so the read that replaces it is posted. Every time a listing gives (a review's submission time, a
+run's creation time) must be whole, as GitHub writes it, for the history to count as read. It is not a deterministic approval: it stands as Redline's verdict at the
+head, so whatever merges on Redline's approval merges on it, with no model having read those
+lines. No later round reads its delta from that head, no approval is carried from it, and a
+re-read is not answered by it. Each lens reads the setting from its own env file and models file, so a
+host with a second lens sets the number for both for a small change to go unread by both. The
+models file's value replaces the env file's, with no note in the log. In the models file a value that is not a whole number from 0 to 999 ends the
+run; in the env file such a value counts as 0.
+
 Every run lists the models dario serves on `GET /v1/models` (its Claude catalog and the ChatGPT
 seat's models, whatever the key), prints them in the log, and writes `models.json`: the pins, their
 families, the newest of each family in the list, the pins behind it, the whole list, and the model
