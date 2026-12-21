@@ -347,7 +347,8 @@ when all of these hold:
   them, so on a repository that busy the head is read;
 - no re-read asked for changes at a head after the approval posted there with its request left
   unposted (a post that failed): the posted approval still stands at that head, but the pull
-  request was asked to change;
+  request was asked to change. Nor any request at a head that holds a small change approval,
+  however the two are dated: a re-read dispatched before that approval posted is dated before it;
 - no dispatched Redline run of the pull request at another head is still unfinished, since it
   may yet ask for a change. The unfinished runs are listed before the finished ones, and a
   listing that does not show it is whole has the head read.

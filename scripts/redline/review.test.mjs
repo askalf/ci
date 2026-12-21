@@ -2982,6 +2982,25 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const cancelledOtherPr = await read({ runs: [run(1, { conclusion: 'cancelled', display_title: `Redline review askalf/r#8 @ ${sha(1)}` })], artifacts: artsOf([1]) });
     check('earlierVerdicts: a cancelled dispatch of this PR that uploaded a verdict, or a timed-out one whose artifacts cannot be listed, leaves the history not whole; one that left none, or one of another PR, does not',
       cancelledWithVerdict.whole === false && cancelledWithVerdict.got === 0 && cancelledEmpty.whole === true && timedOutUnlisted.whole === false && cancelledOtherPr.whole === true);
+    {
+      // A re-read dispatched at 01:00, a small change approval posted at 01:30 at the same head,
+      // and the re-read's request, its post failed, only in its artifact: dated by its run, before
+      // the approval.
+      const smallAt1 = { id: 1, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: sha(1), submitted_at: '2026-11-08T01:30:00Z', body: reviewModule.renderSmallApprovalBody({ lines: 1, files: 1, limit: 30, base: { ref: 'main', sha: BASE } }, sha(1)) };
+      const one = { filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
+      const w = world({ reviews: [smallAt1], runs: [run(1, { display_title: title(sha(1), ' (re-read)') })], artifacts: artsOf([1]), zips: zipsOf([1]), files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const lines = [];
+      const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
+      check('a re-read dispatched before a small change approval posted at its head, its request only in its artifact, is not cleared by the approval: the next small push is read',
+        r.outcome === 'posted' && w.calls.model.length === 1 && lines.some((l) => l.startsWith('not approved as a small change: a re-read asked for changes')));
+      const { hiddenRequest } = reviewModule;
+      check('hiddenRequest: a request at a head holding a small change approval is hidden whichever is dated first',
+        hiddenRequest([smallAt1], [{ ...smallAt1, state: 'CHANGES_REQUESTED', body: 'asked', submitted_at: '2026-11-08T01:00:00Z', from_run: true }])
+        && hiddenRequest([smallAt1], [{ ...smallAt1, state: 'CHANGES_REQUESTED', body: 'asked', submitted_at: '2026-11-08T02:00:00Z', from_run: true }])
+        && !hiddenRequest([smallAt1], []));
+    }
+    const stoppedRepeat = await read({ runs: [run(2), run(1, { conclusion: 'cancelled' })], artifacts: { 2: [{ id: 500, name: 'redline-models', expired: false, workflow_run: { id: 2 } }], 1: [{ id: 500, name: 'redline-models', expired: false, workflow_run: { id: 1 } }] } });
+    check('earlierVerdicts: a stopped dispatch whose listing repeats an artifact id another run\'s gave leaves the history not whole', stoppedRepeat.whole === false);
     const { dispatchRowWhole } = reviewModule;
     const q = { repo: 'askalf/r', defaultBranch: 'main' };
     check('dispatchRowWhole: a status or a window of creation times the query names must hold; one it does not name is not asked',

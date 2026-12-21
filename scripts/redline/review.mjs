@@ -1596,7 +1596,9 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
     if (stopped.length > LIMITS.earlierRuns) cut = true;
     for (const id of stopped.slice(0, LIMITS.earlierRuns)) {
       const arts = await gh(ctx, `/repos/${repo}/actions/runs/${id}/artifacts?per_page=100`);
-      if (!artifactsWhole(arts) || !arts.artifacts.every((x) => x.workflow_run?.id === id) || arts.artifacts.some((x) => x.name === VERDICT_ARTIFACT)) {
+      const recurring = Array.isArray(arts?.artifacts) && arts.artifacts.some((x) => seenArtifacts.has(x?.id));
+      if (Array.isArray(arts?.artifacts)) for (const x of arts.artifacts) if (Number.isInteger(x?.id)) seenArtifacts.add(x.id);
+      if (!artifactsWhole(arts) || recurring || !arts.artifacts.every((x) => x.workflow_run?.id === id) || arts.artifacts.some((x) => x.name === VERDICT_ARTIFACT)) {
         ctx.log?.(`earlier verdicts: run ${id} of this PR stopped before its conclusion and may have left a verdict; the history is not whole`);
         cut = true;
       }
@@ -1609,11 +1611,17 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
 }
 
 /**
- * Whether mergeVerdicts left out a request a run made after Redline's newest posted verdict at
- * that head, an approval: a re-read whose request was never posted. The standing verdict there is
- * still the posted one, but the pull request was asked to change, so it is no small change. Pure.
+ * Whether a request the round count does not see stands somewhere in the history, so the pull
+ * request was asked to change and is no small change: a request a run made after Redline's newest
+ * posted verdict at that head, an approval, which mergeVerdicts left out (a re-read whose request
+ * was never posted); or any request at a head that holds a small change approval, in whatever
+ * order the two are dated (a re-read dispatched before the approval posted is dated before it,
+ * and the approval would clear it). Pure.
  */
 export function hiddenRequest(posted, fromRuns) {
+  const all = [...(posted ?? []), ...(fromRuns ?? [])];
+  const smallHeads = new Set(all.filter((r) => isSmallApproval(r)).map((r) => r.commit_id));
+  if (all.some((r) => isReviewer(r) && r.state === 'CHANGES_REQUESTED' && smallHeads.has(r.commit_id))) return true;
   const at = (r) => Date.parse(r?.submitted_at ?? '');
   const counted = (posted ?? []).filter((r) => isReviewer(r) && !isCarriedApproval(r) && !isSmallApproval(r) && (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED'));
   return (fromRuns ?? []).some((v) => {
