@@ -23,7 +23,8 @@ names the commit's date and the pull request it came from.
   request to change. The diff must hold the files and lines the pull request counts, and the
   earlier verdicts must all have been read, each listing as long as GitHub's count for it; a
   short or malformed answer sends the head to the model, and so does any run of the pull request
-  other than this one that has not finished, at any head; only a run's first attempt takes it. The approval opens with "Small change
+  other than this one that has not finished, at any head; only a run's first attempt takes it, and only while every finished run of the pull
+  request shows its first attempt. The approval opens with "Small change
   approval", says no model read the head, names the base it was measured on (the post job posts it
   only on that base),
   and stands as Redline's verdict there, so a merge that waits on Redline's approval takes it. A

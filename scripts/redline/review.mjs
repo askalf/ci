@@ -1315,11 +1315,14 @@ export function smallBasis(pr) {
  * id for this run, every unfinished run of the pull request is pending. finished holds the ids of
  * this pull request's finished runs, whose artifacts the search of finished runs must have checked
  * too: a run re-run between the two (finished here, queued there, or the other way), or one it
- * does not trust (re-run by another actor), is then not among those it checked.
+ * does not trust (re-run by another actor), is then not among those it checked. retried says a
+ * finished run of this pull request is not shown to be on its first attempt: a retry keeps its
+ * run's creation time, and its upload replaces the earlier attempt's verdict, so its verdict is
+ * dated where the run was first made and the earlier one is in no history.
  */
 export async function dispatchSnapshot(ctx, { pr }) {
   const { repo, pr: n } = ctx;
-  const no = { whole: false, pending: false, finished: [] };
+  const no = { whole: false, pending: false, finished: [], retried: false };
   const defaultBranch = pr?.base?.repo?.default_branch;
   const since = pr?.created_at;
   if (!defaultBranch || !isTime(since)) return no;
@@ -1336,14 +1339,17 @@ export async function dispatchSnapshot(ctx, { pr }) {
   if (!Array.isArray(rows) || !Number.isInteger(listed.total_count) || listed.total_count >= 100 || listed.total_count !== rows.length || !idsDistinct(rows)
     || !rows.every((r) => dispatchRowWhole(r, { repo, defaultBranch, from: since }))) return no;
   let pending = false;
+  let retried = false;
   const finished = [];
   for (const r of rows) {
     const t = dispatchTitleOf(r.display_title);
     if (t.pr !== n) continue;
-    if (r.status === 'completed') finished.push(r.id);
-    else if (!(Number.isInteger(ctx.runId) && r.id === ctx.runId)) pending = true;
+    if (r.status === 'completed') {
+      finished.push(r.id);
+      if (r.run_attempt !== 1) retried = true;
+    } else if (!(Number.isInteger(ctx.runId) && r.id === ctx.runId)) pending = true;
   }
-  return { whole: true, pending, finished };
+  return { whole: true, pending, finished, retried };
 }
 
 /**
@@ -1451,6 +1457,7 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
   const defaultBranch = pr?.base?.repo?.default_branch;
   const out = [];
   history.whole = false;
+  history.retried = false;
   let cut = false;
   // reviewRunsOf trusts no run when the default branch is not known.
   if (!defaultBranch) return out;
@@ -1519,6 +1526,10 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
         // A row that lacks what tells whose run it is, or contradicts the query, may be a run of this PR.
         if (!dispatchRowWhole(r, { repo, defaultBranch, ...asked })) cut = true;
         if (!Number.isInteger(r?.id)) continue;
+        // A run of this PR on a later attempt kept its first attempt's creation time, and its upload
+        // replaced that attempt's verdict (the approval of a small change asks for none).
+        const own = dispatchTitleOf(r?.display_title);
+        if (own?.repo === repo && own.pr === n && r.run_attempt !== 1) history.retried = true;
         if (listedIds.has(r.id)) continue;
         listedIds.add(r.id);
         fresh.push(r);
@@ -3133,6 +3144,7 @@ export async function runReview(ctx) {
           : hiddenRequest(postedReviews, fromRuns) ? 'Redline asked for changes at a head it also approved'
             : !snapshot.whole ? 'the runs of this pull request could not all be listed at once'
               : snapshot.pending ? 'another run of this pull request is not finished'
+                : snapshot.retried || history.retried !== false ? 'a finished run of this pull request is not on its first attempt, and an earlier attempt\'s verdict is in no history read here'
                 : !snapshot.finished.every((id) => history.checked?.has(id)) ? 'a finished run of this pull request is not one whose artifacts were checked for a verdict' : '';
   // A re-read reviews the head again: the verdict standing there is the one being reconsidered. A
   // standing verdict is written to verdict.json too, so this run carries it like the run that made

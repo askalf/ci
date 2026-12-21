@@ -519,7 +519,8 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
         && (!s.get('branch') || r.head_branch === s.get('branch'))
         && (!lo || Date.parse(r.created_at) >= Date.parse(lo)) && (!hi || Date.parse(r.created_at) <= Date.parse(hi)));
       const size = Number(s.get('per_page') ?? 30); const page = Number(s.get('page') ?? 1);
-      return json({ total_count: kept.length, workflow_runs: kept.slice((page - 1) * size, page * size) });
+      // A listed run is on its first attempt unless the fixture says otherwise.
+      return json({ total_count: kept.length, workflow_runs: kept.slice((page - 1) * size, page * size).map((r) => (r && !('run_attempt' in r) ? { ...r, run_attempt: 1 } : r)) });
     }
     if (/\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}$/.test(p) && compare) { calls.compares = (calls.compares ?? 0) + 1; const out = typeof compare === 'function' ? compare(p) : compare; return json(Array.isArray(out) ? { status: 'ahead', files: out } : out); }
     // With pins set, the diff of the reviewed head: diff (a list, or a status) or else the PR's files.
@@ -3018,6 +3019,32 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
         rre.outcome === 'posted' && retried.calls.model.length === 1
         && retriedLines.includes('the small change approval at this head does not stand: this is not the first attempt of its run, and an earlier attempt\'s verdict is in no history read here')
         && rk.outcome === 'existing' && kept.calls.model.length === 0);
+      // Run 1 asked for changes at head A; head B (sha(2)) was approved at 02:00; the branch went
+      // back to A and run 1's failed job was retried there, asking again. The retry keeps run 1's
+      // creation time (01:00), so its request is dated before B's approval and no round counts it.
+      const approvedB = { id: 3, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: sha(2), submitted_at: '2026-11-08T02:00:00Z', body: '**Verdict: approve.** Fine.' };
+      const retriedRun = (attempt) => world({ reviews: [approvedB], runs: [run(1, { run_attempt: attempt })], artifacts: artsOf([1]), zips: zipsOf([1]), files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const retry = retriedRun(2);
+      const retryLines = [];
+      const rrt = await runReview({ ...retry.ctx, smallLines: 30, log: (l) => retryLines.push(l) });
+      const firstTry = retriedRun(1);
+      const rft = await runReview({ ...firstTry.ctx, smallLines: 30 });
+      check('a finished second attempt asking for changes, dated by its first before an approval at another head, sends the next small push to the model; the same run on its first attempt does not',
+        rrt.outcome === 'posted' && retry.calls.model.length === 1 && (retry.calls.headDiffs ?? 0) === 0
+        && retryLines.includes('not approved as a small change: a finished run of this pull request is not on its first attempt, and an earlier attempt\'s verdict is in no history read here')
+        && rft.outcome === 'small-approved' && firstTry.calls.model.length === 0);
+      // The same retry seen by the search of finished runs alone (it finished between the two listings).
+      const late = retriedRun(1);
+      const lateFetch = late.ctx.fetch;
+      const lateCtx = { ...late.ctx, fetch: async (url, init) => {
+        const res = await lateFetch(url, init);
+        const u = new URL(url);
+        if (!(u.pathname.endsWith('/actions/workflows/redline.yml/runs') && u.searchParams.get('status') === 'completed')) return res;
+        const body = await res.json();
+        return { ...res, json: async () => ({ ...body, workflow_runs: body.workflow_runs.map((r) => ({ ...r, run_attempt: 2 })) }) };
+      } };
+      const rlt = await runReview({ ...lateCtx, smallLines: 30 });
+      check('and so does a retry only the search of finished runs shows', rlt.outcome === 'posted' && late.calls.model.length === 1 && (late.calls.headDiffs ?? 0) === 0);
       // The branch taken back to a small approved head after Redline asked for changes at another.
       const askedLater = { id: 2, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: sha(3), submitted_at: '2026-11-08T02:00:00Z', body: '**Verdict: request changes.** The loop skips the last item.' };
       const back = world({ reviews: [smallAtHead, askedLater], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
@@ -4395,6 +4422,10 @@ console.log('\n  carried approval');
     const fullPage = await snapOf(world({ runs: { raw: { total_count: 100, workflow_runs: Array.from({ length: 100 }, (_, i) => ({ ...asRun, id: 2000 + i, display_title: `Redline review askalf/r#8 @ ${OLD}` })) } } }));
     const nothing = await snapOf(world({}));
     const finishedOne = await snapOf(world({ runs: [asRun] }));
+    const retriedOne = await snapOf(world({ runs: [{ ...asRun, run_attempt: 2 }] }));
+    const noAttempt = await snapOf(world({ runs: { raw: { total_count: 1, workflow_runs: [asRun] } } }));
+    check('dispatchSnapshot: a finished run of the PR on a later attempt, or with no attempt given, is retried; one on its first is not',
+      retriedOne.whole === true && retriedOne.retried === true && noAttempt.retried === true && finishedOne.retried === false);
     check('dispatchSnapshot: a listing short of its count, no list, no default branch, no opening time or a full page is not whole; none is whole and none pending; a finished run of the PR is named',
       shortList.whole === false && noList.whole === false && noBranch.whole === false && noOpening.whole === false && fullPage.whole === false
       && nothing.whole === true && nothing.pending === false && finishedOne.whole === true && finishedOne.finished.join() === '11');

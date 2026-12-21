@@ -372,7 +372,11 @@ when all of these hold:
   does not trust, such as one re-run by another actor, is never checked);
 - the run is its first attempt (`GITHUB_RUN_ATTEMPT` is 1): a re-run attempt keeps its run's id,
   and its earlier attempt's verdict, which its own upload replaces, is in no listing of finished
-  runs. Neither approval nor the reuse of a standing one is given on a later attempt.
+  runs. Neither approval nor the reuse of a standing one is given on a later attempt;
+- every finished dispatch of the pull request shows its first attempt in both listings: a retry
+  keeps its run's creation time, so its verdict is dated before what came after the first
+  attempt (a request at a head the branch went back to reads as older than a later approval at
+  another head), and its upload replaced the first attempt's verdict.
 
 Anything else is read as before. The approval opens with "Small change approval" and says no
 model read the head. It names the base it was measured on, ref and commit, in a marker; the post
