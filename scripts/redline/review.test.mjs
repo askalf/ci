@@ -2888,14 +2888,18 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const read = async (opts) => { const history = {}; const got = await reviewModule.earlierVerdicts(world(opts).ctx, { pr: prOf, history }); return { whole: history.whole, got: got.length }; };
     const both = await read({ runs: [run(2), run(1)], artifacts: artsOf([1, 2]), zips: zipsOf([1, 2]) });
     check('earlierVerdicts: two runs whose verdicts are read leave the history whole', both.whole === true && both.got === 2);
-    const noArtifact = await read({ runs: [run(2), run(1)], artifacts: { 1: art(1), 2: [] }, zips: zipsOf([1]) });
-    check('a run that left no verdict artifact gave no verdict: the history is whole', noArtifact.whole === true && noArtifact.got === 1);
+    const noArtifact = await read({ runs: [run(2, { conclusion: 'success' }), run(1)], artifacts: { 1: art(1), 2: [] }, zips: zipsOf([1]) });
+    check('a run that succeeded and left no verdict artifact gave no verdict: the history is whole', noArtifact.whole === true && noArtifact.got === 1);
+    // A request fails the run, and so does an upload of its verdict that failed: a failed run with no
+    // verdict artifact may have asked for changes.
+    const failedBare = await read({ runs: [run(2), run(1)], artifacts: { 1: art(1), 2: [] }, zips: zipsOf([1]) });
+    check('a run that failed and left no verdict artifact gave a verdict that is not known: the history is not whole', failedBare.whole === false && failedBare.got === 1);
     const corrupt = await read({ runs: [run(2), run(1)], artifacts: artsOf([1, 2]), zips: { ...zipsOf([1]), 102: Buffer.from('not a zip at all') } });
     check('a verdict artifact whose download is no readable zip leaves the history not whole', corrupt.whole === false && corrupt.got === 1);
     const notJson = await read({ runs: [run(1)], artifacts: artsOf([1]), zips: { 101: makeZip('verdict.json', '{"version": 1,') } });
     const otherHead = await read({ runs: [run(1)], artifacts: artsOf([1]), zips: zipsOf([1], () => vr(sha(9))) });
     const expired = await read({ runs: [run(1)], artifacts: { 1: [{ id: 101, name: VERDICT_ARTIFACT, expired: true }] } });
-    const otherName = await read({ runs: [run(1)], artifacts: { 1: [{ id: 101, name: 'coverage', expired: false, workflow_run: { id: 1 } }] } });
+    const otherName = await read({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: [{ id: 101, name: 'coverage', expired: false, workflow_run: { id: 1 } }] } });
     const noList = await read({ runs: [run(1)], artifacts: { 1: { raw: {} } } });
     const notAll = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 40, artifacts: art(1) } } }, zips: zipsOf([1]) });
     const noCount = await read({ runs: [run(1)], artifacts: { 1: { raw: { artifacts: [] } } } });
@@ -2977,7 +2981,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     check('earlierVerdicts: a listing that repeats another run\'s artifact, a verdict artifact that names another run or none, or two verdict artifacts in one run leaves the history not whole',
       repeated.whole === false && foreignRun.whole === false && twoVerdicts.whole === false && noRunNamed.whole === false);
     const modelsOnly = await read({ runs: [run(1)], artifacts: { 1: [{ id: 301, name: 'redline-models', expired: false, workflow_run: { id: 99 } }] } });
-    const emptyListing = await read({ runs: [run(1)], artifacts: { 1: [] } });
+    const emptyListing = await read({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: [] } });
     check('earlierVerdicts: a listing holding only another run\'s models artifact leaves the history not whole; a listing that is empty is whole',
       modelsOnly.whole === false && emptyListing.whole === true);
     const cancelledWithVerdict = await read({ runs: [run(1, { conclusion: 'cancelled' })], artifacts: artsOf([1]), zips: zipsOf([1]) });
@@ -2986,7 +2990,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const cancelledOtherPr = await read({ runs: [run(1, { conclusion: 'cancelled', display_title: `Redline review askalf/r#8 @ ${sha(1)}` })], artifacts: artsOf([1]) });
     const agedRead = async (opts) => { const history = {}; const w = world(opts); await reviewModule.earlierVerdicts({ ...w.ctx, wallNow: () => Date.parse('2026-12-08T00:00:00Z') }, { pr: prOf, history }); return history.whole; };
     check('earlierVerdicts: a cancelled dispatch, or a finished one, 29 days old with no artifact listed leaves the history not whole',
-      await agedRead({ runs: [run(1, { conclusion: 'cancelled' })], artifacts: { 1: [] } }) === false && await agedRead({ runs: [run(1)], artifacts: { 1: [] } }) === false);
+      await agedRead({ runs: [run(1, { conclusion: 'cancelled' })], artifacts: { 1: [] } }) === false && await agedRead({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: [] } }) === false);
     check('earlierVerdicts: a cancelled dispatch of this PR that uploaded a verdict, or a timed-out one whose artifacts cannot be listed, leaves the history not whole; one that left none, or one of another PR, does not',
       cancelledWithVerdict.whole === false && cancelledWithVerdict.got === 0 && cancelledEmpty.whole === true && timedOutUnlisted.whole === false && cancelledOtherPr.whole === true);
     {
@@ -4106,7 +4110,7 @@ console.log('\n  carried approval');
   {
     const { boundedFile } = reviewModule;
     const outsized = ['.npmrc', '.yarnrc.yml', 'pip.conf', '.gitmodules', 'setup.py', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Makefile', 'CODEOWNERS', 'docs/CODEOWNERS',
-      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm',
+      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm', 'docs/conf.py', 'sitecustomize.py',
       'requirements/base.txt', 'requirements/prod.txt', 'dev-requirements.txt', 'test-requirements.txt', 'constraints.txt', 'deps/pins.txt', 'notes.txt'];
     check('boundedFile: configuration, build, package, ownership, submodule, action and tool files, dotted paths and other kinds are not of a bounded kind',
       outsized.every((name) => !boundedFile(name)));
@@ -4333,15 +4337,23 @@ console.log('\n  carried approval');
     const unlisted = world(opts({ runs: [asRun], artifacts: { 11: { raw: {} } } }));
     const ru = await runReview({ ...unlisted.ctx, smallLines: 30 });
     check('and when a run\'s artifacts come back as no list at all', ru.outcome === 'posted' && unlisted.calls.model.length === 1 && (unlisted.calls.headDiffs ?? 0) === 0);
-    const none = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
+    const okRun = { ...asRun, conclusion: 'success' };
+    const none = world(opts({ runs: [okRun], artifacts: { 11: [] } }));
     const rn = await runReview({ ...none.ctx, smallLines: 30 });
-    check('a run that left no verdict is no failed read: the small change is approved', rn.outcome === 'small-approved' && none.calls.model.length === 0);
+    check('a run that succeeded and left no verdict is no failed read: the small change is approved', rn.outcome === 'small-approved' && none.calls.model.length === 0);
+    // A re-read that asked for changes, its verdict upload failed: the run failed, and no artifact is listed.
+    const lostUpload = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
+    const lostLines = [];
+    const rlu = await runReview({ ...lostUpload.ctx, smallLines: 30, log: (l) => lostLines.push(l) });
+    check('a run that failed and left no verdict artifact sends the head to the model',
+      rlu.outcome === 'posted' && lostUpload.calls.model.length === 1 && (lostUpload.calls.headDiffs ?? 0) === 0
+      && lostLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
     // The same run 29 days on: its verdict artifact, kept 30 days, may have been deleted, so an empty
     // listing no longer shows it left none.
-    const aged = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
+    const aged = world(opts({ runs: [okRun], artifacts: { 11: [] } }));
     const agedLines = [];
     const rag = await runReview({ ...aged.ctx, smallLines: 30, wallNow: () => Date.parse('2026-12-07T01:00:00Z'), log: (l) => agedLines.push(l) });
-    const younger = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
+    const younger = world(opts({ runs: [okRun], artifacts: { 11: [] } }));
     const ryng = await runReview({ ...younger.ctx, smallLines: 30, wallNow: () => Date.parse('2026-12-07T00:59:59Z') });
     check('a run old enough that its verdict artifact may have been deleted, listing none, sends the head to the model; a day younger, it does not',
       rag.outcome === 'posted' && aged.calls.model.length === 1 && (aged.calls.headDiffs ?? 0) === 0
@@ -4447,7 +4459,7 @@ console.log('\n  carried approval');
     const { earlierVerdicts } = reviewModule;
     const whole = async (w, pr = prOf) => { const history = {}; await earlierVerdicts(w.ctx, { pr, history }); return history.whole; };
     check('earlierVerdicts: history.whole is true for a search that ended on its own, and false for a failed listing, a failed artifact read and an unknown default branch',
-      await whole(world({})) === true && await whole(world({ runs: [asRun], artifacts: { 11: [] } })) === true
+      await whole(world({})) === true && await whole(world({ runs: [{ ...asRun, conclusion: 'success' }], artifacts: { 11: [] } })) === true
       && await whole(world({ runs: null })) === false && await whole(world({ runs: [asRun], artifacts: { 11: 500 } })) === false && await whole(world({}), { created_at: prOf.created_at, base: { repo: {} } }) === false);
   }
   {
