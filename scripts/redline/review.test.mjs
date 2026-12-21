@@ -4107,7 +4107,7 @@ console.log('\n  carried approval');
     const { boundedFile } = reviewModule;
     const outsized = ['.npmrc', '.yarnrc.yml', 'pip.conf', '.gitmodules', 'setup.py', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Makefile', 'CODEOWNERS', 'docs/CODEOWNERS',
       'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm',
-      'requirements/base.txt', 'requirements/prod.txt', 'dev-requirements.txt', 'test-requirements.txt', 'constraints.txt', 'notes.txt'];
+      'requirements/base.txt', 'requirements/prod.txt', 'dev-requirements.txt', 'test-requirements.txt', 'constraints.txt', 'deps/pins.txt', 'notes.txt'];
     check('boundedFile: configuration, build, package, ownership, submodule, action and tool files, dotted paths and other kinds are not of a bounded kind',
       outsized.every((name) => !boundedFile(name)));
     check('boundedFile: documentation and plain source are', ['README.md', 'docs/guide.mdx', 'src/b.js', 'src/a.ts', 'lib/x.py', 'cmd/main.go', 'src/lib.rs', 'web/app.tsx', 'docs/guide.rst'].every(boundedFile));
