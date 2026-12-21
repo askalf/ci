@@ -1265,6 +1265,28 @@ export function artifactsWhole(arts) {
 }
 
 /**
+ * Whether the pull request read is this one, with what the history search is bounded by: its
+ * number, its opening time, its base repository, ref and commit, and a default branch that a read
+ * of the repository itself gives too. { ok, why }. An answer for another pull request, or with
+ * another default branch, would have the search look over the wrong window or the wrong branch,
+ * and find nothing there.
+ */
+export async function pullIdentity(ctx, pr) {
+  const { repo, pr: n } = ctx;
+  const no = (why) => ({ ok: false, why });
+  if (pr?.number !== n || !isTime(pr.created_at)) return no('the pull request read does not show its number and opening time');
+  if (pr.base?.repo?.full_name !== repo || !isNamed(pr.base.ref) || !/^[0-9a-f]{40}$/.test(String(pr.base.sha)) || !isNamed(pr.base.repo.default_branch)) return no('the pull request read does not show its base');
+  let r;
+  try {
+    r = await gh(ctx, `/repos/${repo}`);
+  } catch (e) {
+    return no(`the repository could not be read (${e.message})`);
+  }
+  if (r?.full_name !== repo || r.default_branch !== pr.base.repo.default_branch) return no('the repository and the pull request do not give one default branch');
+  return { ok: true, why: '' };
+}
+
+/**
  * Whether a dispatched Redline run of this pull request at a head other than headSha is not
  * finished: { pending, whole }. Such a run may yet ask for changes, and earlierVerdicts reads
  * finished runs only. whole is false when a listing failed or came back short, or a row lacks
@@ -3012,6 +3034,7 @@ export async function runReview(ctx) {
   // change. It is asked before the finished runs are listed, so a run that finishes in between
   // is one or the other.
   const smallAsked = ctx.smallLines > 0 && !ctx.reread;
+  const identity = smallAsked ? await pullIdentity(ctx, pr) : null;
   const unfinished = smallAsked ? await pendingElsewhere(ctx, { pr, headSha }) : null;
   const reviewsEnded = smallAsked && await nextPageEmpty(ctx, `/repos/${repo}/pulls/${n}/reviews`, postedReviews.length);
   const history = {};
@@ -3108,7 +3131,8 @@ export async function runReview(ctx) {
   // The change is measured on the diff of the head the approval names, not on the PR's file list,
   // and that diff must hold the files and lines the pull request counts (smallChange).
   if (smallAsked && rounds === 0) {
-    const why = !(history.whole && reviewsWhole(postedReviews, { repo, pr: n }) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
+    const why = !identity.ok ? identity.why
+      : !(history.whole && reviewsWhole(postedReviews, { repo, pr: n }) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
       : hiddenRequest(postedReviews, fromRuns) ? 'a re-read asked for changes after the approval posted at its head, and the request was not posted'
       : !unfinished.whole ? 'the unfinished runs of this pull request could not all be listed'
         : unfinished.pending ? 'a run of this pull request at another head is not finished' : '';
@@ -3127,6 +3151,7 @@ export async function runReview(ctx) {
     // the files and the pull request read before it are stale, so the run stops there too. The
     // approval names the base it was measured on, and the post checks it against the live one.
     const now = small.ok ? await gh(ctx, `/repos/${repo}/pulls/${n}`) : null;
+    if (small.ok && now?.number !== n) return { outcome: 'skipped', reason: 'the final read of the pull request is not this one' };
     if (small.ok && now?.head?.sha !== headSha) return { outcome: 'skipped', reason: `head moved to ${String(now?.head?.sha).slice(0, 7)} while the change was measured` };
     if (small.ok && !sameSmallBase({ ref: pr.base.ref, sha: pr.base.sha }, now?.base)) return { outcome: 'skipped', reason: 'the base of the pull request changed while the change was measured' };
     if (small.ok) {

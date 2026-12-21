@@ -461,7 +461,7 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
-function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [], diff = null, counts, bases = [{ ref: 'main', sha: BASE }], laterReviews = [] } = {}) {
+function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [], diff = null, counts, bases = [{ ref: 'main', sha: BASE }], laterReviews = [], repoInfo = { full_name: 'askalf/r', default_branch: 'main' }, prOver = {} } = {}) {
   const calls = { posted: [], model: [], keys: [], sleeps: 0 };
   // What the pull request counts of itself: counts as given, null for none, or else those of files when a list.
   const prCounts = counts === null ? {} : counts ?? (Array.isArray(files) ? { changed_files: files.length, additions: files.reduce((n, f) => n + (Number.isInteger(f?.changes) ? f.changes : 0), 0), deletions: 0 } : {});
@@ -486,8 +486,9 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     }
     const p = u.pathname;
     if (init.method === 'POST' && p.endsWith('/reviews')) { const b = JSON.parse(init.body); calls.posted.push({ ...b, auth: init.headers.authorization }); return json({ html_url: 'https://x/review/1' }); }
-    if (/\/pulls\/7$/.test(p)) { const read = headReads++; const sha = heads[Math.min(read, heads.length - 1)]; const b = bases[Math.min(read, bases.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, ...prCounts, ...(association === null ? {} : { author_association: association }), head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: b.ref, sha: b.sha, repo: { full_name: 'askalf/r', default_branch: 'main' } } }); }
+    if (/\/pulls\/7$/.test(p)) { const read = headReads++; const sha = heads[Math.min(read, heads.length - 1)]; const b = bases[Math.min(read, bases.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, ...prCounts, ...(association === null ? {} : { author_association: association }), head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: b.ref, sha: b.sha, repo: { full_name: 'askalf/r', default_branch: 'main' } }, ...(read === 0 ? prOver : {}) }); }
     // reviews as { raw }: that answer as it is, for a page that is no list.
+    if (p === '/repos/askalf/r') return typeof repoInfo === 'number' ? json({ message: 'down' }, repoInfo) : json(repoInfo);
     if (p.endsWith('/reviews')) (calls.reviewLists ??= []).push(u.searchParams.toString());
     // Each review row names its pull request, as GitHub's do, unless a case gives it otherwise.
     const ofPr = (rows) => (Array.isArray(rows) ? rows.map((r) => (r && typeof r === 'object' && !('pull_request_url' in r) ? { ...r, pull_request_url: 'https://api.github.com/repos/askalf/r/pulls/7' } : r)) : rows);
@@ -4137,6 +4138,20 @@ console.log('\n  carried approval');
     check('a compare answer for another base, one whose last commit is not the head, or one that does not list every commit it counts sends the head to the model; the comparison asked for does not',
       rob.outcome === 'posted' && roh.outcome === 'posted' && rcc.outcome === 'posted' && rnm.outcome === 'small-approved'
       && lines2.includes('not approved as a small change: the diff does not show it is the comparison of the base and the head'));
+    const otherNumber = world(opts({ prOver: { number: 8, created_at: '2026-11-09T00:00:00Z' } }));
+    const onLines = [];
+    const ron = await runReview({ ...otherNumber.ctx, smallLines: 30, log: (l) => onLines.push(l) });
+    check('a first read of the pull request that names another number, with the same head and base and a later opening time, sends the head to the model',
+      ron.outcome === 'posted' && otherNumber.calls.model.length === 1 && onLines.includes('not approved as a small change: the pull request read does not show its number and opening time'));
+    const yearOpened = world(opts({ prOver: { created_at: '2026' } }));
+    check('and so does one whose opening time is not whole', (await runReview({ ...yearOpened.ctx, smallLines: 30 })).outcome === 'posted' && yearOpened.calls.model.length === 1);
+    const otherDefault = world(opts({ repoInfo: { full_name: 'askalf/r', default_branch: 'master' } }));
+    const odLines = [];
+    const rod = await runReview({ ...otherDefault.ctx, smallLines: 30, log: (l) => odLines.push(l) });
+    check('a repository read that gives another default branch than the pull request does sends the head to the model',
+      rod.outcome === 'posted' && otherDefault.calls.model.length === 1 && odLines.includes('not approved as a small change: the repository and the pull request do not give one default branch'));
+    const repoDown = world(opts({ repoInfo: 503 }));
+    check('and so does a repository that cannot be read', (await runReview({ ...repoDown.ctx, smallLines: 30 })).outcome === 'posted' && repoDown.calls.model.length === 1);
     const human = world(opts({ reviews: [{ id: 4, state: 'COMMENTED', user: { login: 'someone' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: 'Looks fine to me.' }] }));
     const rh = await runReview({ ...human.ctx, smallLines: 30 });
     check('a whole posted comment of a person leaves the small change approved', rh.outcome === 'small-approved' && human.calls.model.length === 0);
@@ -4283,6 +4298,17 @@ console.log('\n  carried approval');
     const newBase = world(opts({ bases: [{ ref: 'main', sha: BASE }, { ref: 'main', sha: '7'.repeat(40) }] }));
     const rb = await runReview({ ...newBase.ctx, smallLines: 30 });
     check('and so does one whose base moved to another commit', rb.outcome === 'skipped' && newBase.calls.model.length === 0 && newBase.calls.posted.length === 0);
+    const swapped = world(opts());
+    const swapFetch = swapped.ctx.fetch;
+    let swapReads = 0;
+    const swappedCtx = { ...swapped.ctx, fetch: async (url, init) => {
+      const res = await swapFetch(url, init);
+      if (!/\/pulls\/7$/.test(new URL(url).pathname) || (init?.method ?? 'GET') !== 'GET' || ++swapReads !== 2) return res;
+      const body = await res.json();
+      return { ...res, json: async () => ({ ...body, number: 8 }) };
+    } };
+    const rsw = await runReview({ ...swappedCtx, smallLines: 30 });
+    check('a final read that names another pull request gives no approval', rsw.outcome === 'skipped' && rsw.reason === 'the final read of the pull request is not this one' && swapped.calls.posted.length === 0);
     const lostBase = world(opts({ bases: [{ ref: 'main', sha: BASE }, {}] }));
     const rlb = await runReview({ ...lostBase.ctx, smallLines: 30 });
     check('and so does a final read that gives no base', rlb.outcome === 'skipped' && lostBase.calls.posted.length === 0);
