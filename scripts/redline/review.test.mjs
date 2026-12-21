@@ -2892,6 +2892,15 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     check('a run that succeeded and left no verdict artifact gave no verdict: the history is whole', noArtifact.whole === true && noArtifact.got === 1);
     // A request fails the run, and so does an upload of its verdict that failed: a failed run with no
     // verdict artifact may have asked for changes.
+    // The second lens's review and its upload may fail without failing the run: a successful run
+    // that holds only the first lens's verdict says nothing of the second's.
+    const secondRead = async (opts) => { const history = {}; await reviewModule.earlierVerdicts({ ...world(opts).ctx, lens: 'second' }, { pr: prOf, history }); return history.whole; };
+    const firstOnly = [{ id: 101, name: 'redline-verdict', expired: false, workflow_run: { id: 1 } }];
+    const secondToo = [...firstOnly, { id: 201, name: 'redline-verdict-second', expired: false, workflow_run: { id: 1 } }];
+    check('earlierVerdicts: on the second lens, a successful run with only the first lens\'s verdict artifact leaves the history not whole; with its own, it is whole',
+      await secondRead({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: { raw: { total_count: 1, artifacts: firstOnly } } } }) === false
+      && await secondRead({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: { raw: { total_count: 2, artifacts: secondToo } } }, zips: { 201: makeZip('verdict.json', JSON.stringify(vr(sha(1), 'APPROVE', 'Fine.'))) } }) === true
+      && (await read({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: { raw: { total_count: 1, artifacts: [{ ...firstOnly[0], name: 'redline-verdict-second' }] } } } })).whole === true);
     const failedBare = await read({ runs: [run(2), run(1)], artifacts: { 1: art(1), 2: [] }, zips: zipsOf([1]) });
     check('a run that failed and left no verdict artifact gave a verdict that is not known: the history is not whole', failedBare.whole === false && failedBare.got === 1);
     const corrupt = await read({ runs: [run(2), run(1)], artifacts: artsOf([1, 2]), zips: { ...zipsOf([1]), 102: Buffer.from('not a zip at all') } });
@@ -2991,8 +3000,11 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const agedRead = async (opts) => { const history = {}; const w = world(opts); await reviewModule.earlierVerdicts({ ...w.ctx, wallNow: () => Date.parse('2026-12-08T00:00:00Z') }, { pr: prOf, history }); return history.whole; };
     check('earlierVerdicts: a cancelled dispatch, or a finished one, 29 days old with no artifact listed leaves the history not whole',
       await agedRead({ runs: [run(1, { conclusion: 'cancelled' })], artifacts: { 1: [] } }) === false && await agedRead({ runs: [run(1, { conclusion: 'success' })], artifacts: { 1: [] } }) === false);
-    check('earlierVerdicts: a cancelled dispatch of this PR that uploaded a verdict, or a timed-out one whose artifacts cannot be listed, leaves the history not whole; one that left none, or one of another PR, does not',
-      cancelledWithVerdict.whole === false && cancelledWithVerdict.got === 0 && cancelledEmpty.whole === true && timedOutUnlisted.whole === false && cancelledOtherPr.whole === true);
+    // A dispatch that timed out during its verdict upload lists no artifact, though it made a verdict.
+    const timedOutEmpty = await read({ runs: [run(1, { conclusion: 'timed_out' })], artifacts: { 1: [] } });
+    check('earlierVerdicts: a stopped dispatch of this PR leaves the history not whole, with a verdict artifact, with none listed, or with artifacts that cannot be listed; one of another PR does not',
+      cancelledWithVerdict.whole === false && cancelledWithVerdict.got === 0 && cancelledEmpty.whole === false && timedOutEmpty.whole === false
+      && timedOutUnlisted.whole === false && cancelledOtherPr.whole === true);
     {
       // A re-read dispatched at 01:00, a small change approval posted at 01:30 at the same head,
       // and the re-read's request, its post failed, only in its artifact: dated by its run, before
@@ -4111,7 +4123,8 @@ console.log('\n  carried approval');
     const { boundedFile } = reviewModule;
     const outsized = ['.npmrc', '.yarnrc.yml', 'pip.conf', '.gitmodules', 'setup.py', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Makefile', 'CODEOWNERS', 'docs/CODEOWNERS',
       'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm', 'docs/conf.py', 'sitecustomize.py',
-      'requirements/base.txt', 'requirements/prod.txt', 'dev-requirements.txt', 'test-requirements.txt', 'constraints.txt', 'deps/pins.txt', 'notes.txt'];
+      'requirements/base.txt', 'requirements/prod.txt', 'dev-requirements.txt', 'test-requirements.txt', 'constraints.txt', 'deps/pins.txt', 'notes.txt',
+      'knexfile.js', 'db/knexfile.ts', 'knexfile.cjs', 'ormconfig.ts', 'dangerfile.js', 'Package@swift-5.9.swift', 'pkg/Package@swift-6.swift'];
     check('boundedFile: configuration, build, package, ownership, submodule, action and tool files, dotted paths and other kinds are not of a bounded kind',
       outsized.every((name) => !boundedFile(name)));
     check('boundedFile: documentation and plain source are', ['README.md', 'docs/guide.mdx', 'src/b.js', 'src/a.ts', 'lib/x.py', 'cmd/main.go', 'src/lib.rs', 'web/app.tsx', 'docs/guide.rst'].every(boundedFile));
@@ -4341,6 +4354,13 @@ console.log('\n  carried approval');
     const none = world(opts({ runs: [okRun], artifacts: { 11: [] } }));
     const rn = await runReview({ ...none.ctx, smallLines: 30 });
     check('a run that succeeded and left no verdict is no failed read: the small change is approved', rn.outcome === 'small-approved' && none.calls.model.length === 0);
+    // A prior dispatch that succeeded with only the first lens's verdict: the second lens's upload was lost.
+    const secondLost = world(opts({ runs: [okRun], artifacts: { 11: [{ id: 111, name: 'redline-verdict', expired: false, workflow_run: { id: 11 } }] } }));
+    const secondLostLines = [];
+    const rsl = await runReview({ ...secondLost.ctx, lens: 'second', smallLines: 30, log: (l) => secondLostLines.push(l) });
+    check('on the second lens, a successful prior dispatch with only the first lens\'s verdict artifact sends the follow-up to the model',
+      rsl.outcome === 'posted' && secondLost.calls.model.length === 1 && (secondLost.calls.headDiffs ?? 0) === 0
+      && secondLostLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
     // A re-read that asked for changes, its verdict upload failed: the run failed, and no artifact is listed.
     const lostUpload = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
     const lostLines = [];
