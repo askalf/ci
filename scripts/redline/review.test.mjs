@@ -3007,6 +3007,13 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       const ru = await runReview({ ...unread.ctx, smallLines: 30, log: (l) => unreadLines.push(l) });
       check('a repeat run whose newer request cannot be read does not hand back the older small change approval: the head is read again',
         ru.outcome === 'posted' && unread.calls.model.length === 1 && unreadLines.includes('the small change approval at this head does not stand: the earlier verdicts of this pull request could not all be read'));
+      // The branch taken back to a small approved head after Redline asked for changes at another.
+      const askedLater = { id: 2, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: sha(3), submitted_at: '2026-11-08T02:00:00Z', body: '**Verdict: request changes.** The loop skips the last item.' };
+      const back = world({ reviews: [smallAtHead, askedLater], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const backLines = [];
+      const rback = await runReview({ ...back.ctx, smallLines: 30, log: (l) => backLines.push(l) });
+      check('a branch taken back to a small approved head after a request at another head does not get the approval back: the head is read',
+        rback.outcome === 'posted' && back.calls.model.length === 1 && backLines.includes('the small change approval at this head does not stand: Redline asked for changes since, at another head'));
       const off = world({ reviews: [smallAtHead], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
       const ro = await runReview({ ...off.ctx, smallLines: 0 });
       check('nor does a host that no longer sets the limit hand it back', ro.outcome === 'posted' && off.calls.model.length === 1);
@@ -4046,6 +4053,21 @@ console.log('\n  carried approval');
     check('smallChange: a diff that lists one file twice is not small, though its rows and lines match the pull request\'s counts',
       !twice.ok && twice.why === 'the diff lists a file more than once');
   }
+  {
+    const { boundedFile } = reviewModule;
+    const outsized = ['.npmrc', '.yarnrc.yml', 'pip.conf', '.gitmodules', 'setup.py', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Makefile', 'CODEOWNERS', 'docs/CODEOWNERS',
+      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm'];
+    check('boundedFile: configuration, build, package, ownership, submodule, action and tool files, dotted paths and other kinds are not of a bounded kind',
+      outsized.every((name) => !boundedFile(name)));
+    check('boundedFile: documentation and plain source are', ['README.md', 'docs/guide.mdx', 'src/b.js', 'src/a.ts', 'lib/x.py', 'cmd/main.go', 'src/lib.rs', 'web/app.tsx', 'notes.txt'].every(boundedFile));
+    const kinds = outsized.map((name) => judge([file(name, 1)]));
+    check('smallChange: a one-line change of any of them is not small, and the why names no file',
+      kinds.every((k) => !k.ok) && kinds.every((k, i) => !k.why.includes(outsized[i])) && judge([file('.npmrc', 1)]).why === 'a file is of a kind whose effect its lines may not show');
+    const renamedToTool = judge([file('setup.py', 1, { status: 'renamed', previous_filename: 'src/plain.py' })]);
+    check('smallChange: nor is a plain file renamed to one', !renamedToTool.ok);
+    const pointer = judge([{ filename: 'lib/sub.md', status: 'modified', additions: 1, deletions: 1, changes: 2, patch: '@@ -1 +1 @@\n-Subproject commit ' + '1'.repeat(40) + '\n+Subproject commit ' + '2'.repeat(40) }]);
+    check('smallChange: a submodule pointer is not small, whatever its path', !pointer.ok && pointer.why === 'a file is a submodule pointer');
+  }
   check('smallChange: nor is a file renamed from such a path', !judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: 'src/auth.js' })]).ok);
   {
     const renamedNoOld = judge([file('src/plain.js', 3, { status: 'renamed' })]);
@@ -4213,6 +4235,12 @@ console.log('\n  carried approval');
     check('a caller that is reviewed on pull_request too gets no small change approval: the head is read, and the log says why',
       rbe.outcome === 'posted' && bothEvents.calls.model.length === 1 && (bothEvents.calls.headDiffs ?? 0) === 0
       && beLines.includes('not approved as a small change: this repository is reviewed on pull_request too, and those runs\' verdicts are in no history read here'));
+    const pinned = world(opts());
+    const pinLines = [];
+    const rpin = await runReview({ ...pinned.ctx, smallLines: 30, context: '{"parts":[]}', log: (l) => pinLines.push(l) });
+    check('a run handed the change a moved pin brings in is read by the model, however small its diff',
+      rpin.outcome === 'posted' && pinned.calls.model.length === 1 && (pinned.calls.headDiffs ?? 0) === 0
+      && pinLines.includes('not approved as a small change: the pull request moves a pin, and what the pin brings in is read with it'));
     const human = world(opts({ reviews: [{ id: 4, state: 'COMMENTED', user: { login: 'someone' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: 'Looks fine to me.' }] }));
     const rh = await runReview({ ...human.ctx, smallLines: 30 });
     check('a whole posted comment of a person leaves the small change approved', rh.outcome === 'small-approved' && human.calls.model.length === 0);

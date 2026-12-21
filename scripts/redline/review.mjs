@@ -2685,6 +2685,25 @@ export function smallLinesOf(value) {
 // bun.lock, deno.lock, Cargo.lock, Gemfile.lock and the rest).
 const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|[^/]*\.lock|requirements[^/]*\.txt|pyproject\.toml|Pipfile|go\.mod|go\.sum|Cargo\.toml|Gemfile|composer\.json)$/i;
 
+// The kinds of file whose effect a small diff shows: documentation and plain source, each read as
+// what it says. Only these can be in a small change. Configuration, build and package files,
+// manifests, workflow and action files, ownership and submodule files and anything without one of
+// these extensions can change far more than their lines show (one line of .npmrc moves every
+// install to another registry, one of CODEOWNERS drops a required owner), so they are always read.
+const BOUNDED_FILE = /\.(md|mdx|markdown|txt|rst|adoc|js|mjs|cjs|jsx|ts|mts|cts|tsx|py|go|rs|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|css|scss|html|vue|svelte)$/i;
+// Files of a bounded kind by extension that a tool runs as its configuration or build, not as the
+// project's code: a setup script, a config file of a build tool, a test runner or a linter.
+const TOOL_FILE = /(^|\/)(CMakeLists\.txt|setup\.py|conftest\.py|noxfile\.py|fabfile\.py|[^/]*\.config\.[cm]?[jt]s|gulpfile\.[cm]?[jt]s|gruntfile\.[cm]?[jt]s|Jakefile(\.[cm]?js)?)$/i;
+/**
+ * Whether a file may be part of a small change: a bounded kind (BOUNDED_FILE), no tool's own file
+ * (TOOL_FILE), no dependency file, on no path the deep model reads, and under no directory or name
+ * that starts with a dot (.github, .husky, .eslintrc.js and the rest are read by tools). Pure.
+ */
+export function boundedFile(name) {
+  return typeof name === 'string' && BOUNDED_FILE.test(name) && !TOOL_FILE.test(name) && !DEPENDENCY_FILE.test(name) && !DEEP_PATH.test(name)
+    && !name.split('/').some((part) => part.startsWith('.'));
+}
+
 /**
  * Whether a change is a small one: { ok, lines, why }, lines the changed lines counted and why
  * empty when ok. A small change is a pull request a first-party author opened from a branch of
@@ -2737,6 +2756,9 @@ export function smallChange({ pr, repo, files, limit }) {
     if (!patchShows(f)) return no('a file has no patch that shows its counted lines');
     if (names.some((x) => DEEP_PATH.test(x))) return no('a file is on a path the deep model reads');
     if (names.some((x) => DEPENDENCY_FILE.test(x))) return no('a file is a dependency file');
+    if (!names.every(boundedFile)) return no('a file is of a kind whose effect its lines may not show');
+    // A submodule's pointer shows as a one-line patch, and moves every file of the submodule.
+    if (/^[+-]Subproject commit /m.test(f.patch)) return no('a file is a submodule pointer');
     lines += f.changes;
   }
   // The diff is whole only when it holds the files and the lines the pull request counts.
@@ -3079,6 +3101,9 @@ export async function runReview(ctx) {
   // answered, or '' when it does. Both the approval of a small change and the reuse of one at this
   // head rest on it, so neither is given on less.
   const smallWhy = !smallAsked ? 'no small change limit is set, or this is a re-read'
+    // A pin move is reviewed with the change the pin brings in (the context file); that change is
+    // the review's to read, and no diff here shows it.
+    : ctx.context ? 'the pull request moves a pin, and what the pin brings in is read with it'
     : !smallReadable ? 'this repository is reviewed on pull_request too, and those runs\' verdicts are in no history read here'
       : !identity.ok ? identity.why
         : !(history.whole && reviewsWhole(postedReviews, { repo, pr: n }) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
@@ -3097,9 +3122,13 @@ export async function runReview(ctx) {
   const atHead = ctx.reread ? null : verdictAtHead(reviews, headSha);
   const smallAtHead = atHead !== null && isSmallApproval(atHead);
   const otherBase = smallAtHead && !sameSmallBase(smallApprovalBase(atHead.body), pr.base);
-  const standing = smallAtHead && (otherBase || smallWhy) ? null : atHead;
+  // Nor does it stand once Redline asked for changes at another head since its newest approval: a
+  // branch taken back to a small approved head still has that round open.
+  const openRound = smallAtHead && roundsAsked(reviews, headSha) > 0;
+  const standing = smallAtHead && (otherBase || smallWhy || openRound) ? null : atHead;
   if (otherBase) ctx.log?.('the small change approval at this head was measured on another base; it does not stand');
   else if (smallAtHead && smallWhy) ctx.log?.(`the small change approval at this head does not stand: ${smallWhy}`);
+  else if (openRound) ctx.log?.('the small change approval at this head does not stand: Redline asked for changes since, at another head');
   if (standing) {
     const verdict = standing.state === 'APPROVED' ? 'APPROVE' : 'REQUEST_CHANGES';
     const record = !ctx.dryRun && typeof standing.body === 'string' && standing.body.trim()

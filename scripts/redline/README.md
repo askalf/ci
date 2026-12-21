@@ -326,6 +326,15 @@ when all of these hold:
   file (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, any file
   named `*.lock`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `go.mod`, `go.sum`,
   `Cargo.toml`, `Gemfile`, `composer.json`);
+- every file, under either name of a rename, is of a kind whose effect its lines show:
+  documentation or plain source by its extension (`.md`, `.txt`, `.js`, `.ts`, `.py`, `.go`,
+  `.rs` and the like), not a tool's own file (`setup.py`, `CMakeLists.txt`, a `*.config.js`, a
+  gulpfile and the like), and under no directory or name that starts with a dot. Configuration,
+  build, package-manager, ownership, submodule, workflow and action files, and every other kind,
+  are always read: one line of `.npmrc` moves every install to another registry, and one of
+  `CODEOWNERS` drops a required owner. A submodule pointer is always read too;
+- the run was handed no pinned change: a pull request that moves a pin is reviewed with what the
+  pin brings in, which no diff here shows;
 - Redline has asked for no change on the pull request since its last approval, and the run is
   not a re-read. The earlier verdicts must all have been read for that, and only an answer that
   shows it is whole counts as read: a listing of the posted reviews, of the runs or of a run's
@@ -363,7 +372,8 @@ model read the head. It names the base it was measured on, ref and commit, in a 
 job posts it only while every read it makes of the pull request shows that base, and a later run
 at the same head takes it as the standing verdict only on that base and only when every check
 above on the history still holds (no request of Redline's at that head, posted or in a run's
-artifact, among them), with the limit still set; otherwise the head is read again. In the
+artifact, among them), with the limit still set and no round opened since (a request at another
+head after its newest approval); otherwise the head is read again. In the
 post job a small change approval keeps out only another small change approval on the same base,
 never a model's verdict, so the read that replaces it is posted. Every time a listing gives (a review's submission time, a
 run's creation time) must be whole, as GitHub writes it, for the history to count as read. It is not a deterministic approval: it stands as Redline's verdict at the
