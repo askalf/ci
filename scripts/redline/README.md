@@ -298,8 +298,8 @@ prompt that defines them comes from. Each replaces the env file's, with no note 
 the three are judged together once both files are read.
 
 The file may set `REDLINE_SMALL_LINES` too. Unset or 0, every change is read. Set to a whole
-number from 1 to 999, it has a small change approved without a model call. A change is small
-when all of these hold:
+number from 1 to 999, it has a small documentation change approved without a model call: a change
+to code, configuration or anything else is always read. A change is small when all of these hold:
 
 - every review of the repository is a dispatch: the caller is in askalf and runs on a
   self-hosted runner, so its pull_request call skips the job (`REDLINE_DISPATCH_ONLY`, which
@@ -322,18 +322,14 @@ when all of these hold:
   head is read;
 - every file has a name and a status GitHub gives, a renamed or copied file names the file it
   came from, and no other file names one; a diff that does not is read;
-- no file, under either name of a rename, is on a path the deep model reads, or is a dependency
-  file (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, any file
-  named `*.lock`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `go.mod`, `go.sum`,
-  `Cargo.toml`, `Gemfile`, `composer.json`);
-- every file, under either name of a rename, is of a kind whose effect its lines show:
-  documentation or plain source by its extension (`.md`, `.rst`, `.js`, `.ts`, `.py`, `.go`,
-  `.rs` and the like; never `.txt`, since pip reads a requirements or constraints file under any
-  name), not a tool's own file (`setup.py`, a `*.config.js`, a
-  gulpfile, a `knexfile.js`, a `karma.conf.js`, `Package.swift`, `build.rs`, Sphinx's `conf.py` and the like), and under no directory or name that starts with a dot. Configuration,
-  build, package-manager, ownership, submodule, workflow and action files, and every other kind,
-  are always read: one line of `.npmrc` moves every install to another registry, and one of
-  `CODEOWNERS` drops a required owner. A submodule pointer is always read too;
+- every file, under either name of a rename, is documentation by its extension (`.md`,
+  `.markdown`, `.rst`), on no path the deep model reads, and under no directory or name that
+  starts with a dot (`.github/` and the rest are read by tools). Source, configuration, build,
+  package-manager, ownership, submodule, workflow and action files, and every other kind, are
+  always read: no list of names can hold every file a tool runs or installs from. MDX compiles to
+  code, so it is read too, and so are the documents an AI agent reads as its instructions
+  (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, a skill's `SKILL.md`, and anything under a `prompts`,
+  `skills` or `agents` directory). A submodule pointer is always read too;
 - the run was handed no pinned change: a pull request that moves a pin is reviewed with what the
   pin brings in, which no diff here shows;
 - Redline has asked for no change on the pull request since its last approval, and the run is

@@ -13,12 +13,13 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
-- redline: a host can have a small change approved with no model call. `REDLINE_SMALL_LINES`, in
+- redline: a host can have a small documentation change approved with no model call. `REDLINE_SMALL_LINES`, in
   the env file or the models file, is the number of changed lines a pull request must stay under;
   unset or 0, every change is read, as before. The author must be the owner, a member or a
   collaborator, on a branch of the repository itself; every file must show a patch and be
-  documentation or plain source, never a configuration, build, package-manager, ownership,
-  submodule or action file; no file may be on a path the deep model reads or be a dependency file;
+  Markdown or reStructuredText documentation, never code, MDX, an agent's instructions
+  (`CLAUDE.md`, `AGENTS.md`, `SKILL.md`, a prompt) or any other kind; no file may be on a path
+  the deep model reads or under a dotted directory;
   a pin move is always read; only a caller reviewed by dispatch alone takes it; and Redline must not have asked the pull
   request to change. The diff must hold the files and lines the pull request counts, and the
   earlier verdicts must all have been read, each listing as long as GitHub's count for it; a

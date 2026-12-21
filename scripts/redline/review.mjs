@@ -2717,31 +2717,23 @@ export function smallLinesOf(value) {
   return SMALL_LINES_VALUE.test(text) ? Number(text) : 0;
 }
 
-// A file that names what a project installs: a one-line change there changes far more code than
-// the diff shows, so it is never a small change. Any file named *.lock is one (yarn.lock,
-// bun.lock, deno.lock, Cargo.lock, Gemfile.lock and the rest).
-const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|[^/]*\.lock|requirements[^/]*\.txt|pyproject\.toml|Pipfile|go\.mod|go\.sum|Cargo\.toml|Gemfile|composer\.json)$/i;
-
-// The kinds of file whose effect a small diff shows: documentation and plain source, each read as
-// what it says. Only these can be in a small change. Configuration, build and package files,
-// manifests, workflow and action files, ownership and submodule files and anything without one of
-// these extensions can change far more than their lines show (one line of .npmrc moves every
-// install to another registry, one of CODEOWNERS drops a required owner), so they are always read.
-// Plain text (.txt) is not among them: pip reads a requirements or constraints file under any name
-// (requirements/base.txt, dev-requirements.txt, constraints.txt), so no list of names keeps it out.
-const BOUNDED_FILE = /\.(md|mdx|markdown|rst|adoc|js|mjs|cjs|jsx|ts|mts|cts|tsx|py|go|rs|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|css|scss|html|vue|svelte)$/i;
-// Files of a bounded kind by extension that a tool runs as its configuration or build, not as the
-// project's code: a setup script, a config file of a build tool (Sphinx runs a conf.py), a test
-// runner, a migration or ORM tool (the Knex CLI loads knexfile.js as its default configuration)
-// or a linter, or a file Python runs at startup.
-const TOOL_FILE = /(^|\/)(Package(@swift-[^/]*)?\.swift|build\.rs|setup\.py|conftest\.py|conf\.py|sitecustomize\.py|usercustomize\.py|noxfile\.py|fabfile\.py|[^/]*\.config\.[cm]?[jt]s|gulpfile\.[cm]?[jt]s|gruntfile\.[cm]?[jt]s|knexfile\.[cm]?[jt]s|ormconfig\.[cm]?[jt]s|dangerfile\.[cm]?[jt]s|[^/]*\.conf\.[cm]?[jt]s|Jakefile(\.[cm]?js)?)$/i;
+// The only kind of file a small change may hold: documentation, by its extension (Markdown or
+// reStructuredText), which the project does not run. Source, configuration, build, package,
+// manifest, workflow, action, ownership and submodule files, and every other kind, are always
+// read: no list of names can hold every file a tool runs or installs from (one line of .npmrc moves
+// every install to another registry, one of a requirements file under any name adds a package).
+// MDX is not documentation here: it compiles to code.
+const SMALL_DOC_FILE = /\.(md|markdown|rst)$/i;
+// Documentation an AI agent reads as its instructions (CLAUDE.md, AGENTS.md, a skill's SKILL.md,
+// a prompt or an agent's definition): a line there directs what an agent does, so it is read.
+const AGENT_FILE = /(^|\/)((CLAUDE(\.local)?|AGENTS?|GEMINI|SKILL)\.md|(prompts?|skills|agents)\/.*)$/i;
 /**
- * Whether a file may be part of a small change: a bounded kind (BOUNDED_FILE), no tool's own file
- * (TOOL_FILE), no dependency file, on no path the deep model reads, and under no directory or name
- * that starts with a dot (.github, .husky, .eslintrc.js and the rest are read by tools). Pure.
+ * Whether a file may be part of a small change: documentation (SMALL_DOC_FILE), no agent's instructions
+ * (AGENT_FILE), on no path the deep model reads, and under no directory or name that starts with a
+ * dot (.github, .changeset and the rest are read by tools). Pure.
  */
 export function boundedFile(name) {
-  return typeof name === 'string' && BOUNDED_FILE.test(name) && !TOOL_FILE.test(name) && !DEPENDENCY_FILE.test(name) && !DEEP_PATH.test(name)
+  return typeof name === 'string' && SMALL_DOC_FILE.test(name) && !AGENT_FILE.test(name) && !DEEP_PATH.test(name)
     && !name.split('/').some((part) => part.startsWith('.'));
 }
 
@@ -2750,7 +2742,7 @@ export function boundedFile(name) {
  * empty when ok. A small change is a pull request a first-party author opened from a branch of
  * the repository itself, whose diff shows a patch and a count for every file, changes fewer than
  * `limit` lines in all, and touches no path the deep model reads (DEEP_PATH, under either name
- * of a rename) and no dependency file. A file with no patch (a binary file, a rename or a mode
+ * of a rename), and holds documentation alone (boundedFile). A file with no patch (a binary file, a rename or a mode
  * change alone, a diff too large to show) is not counted, so the change is not small. `files` is
  * the diff of the head an approval would name (headDiff). It must be the whole diff: the pull
  * request gives its own counts (changed_files, additions, deletions), and a diff with another
@@ -2796,8 +2788,7 @@ export function smallChange({ pr, repo, files, limit }) {
     const names = moved ? [f.filename, f.previous_filename] : [f.filename];
     if (!patchShows(f)) return no('a file has no patch that shows its counted lines');
     if (names.some((x) => DEEP_PATH.test(x))) return no('a file is on a path the deep model reads');
-    if (names.some((x) => DEPENDENCY_FILE.test(x))) return no('a file is a dependency file');
-    if (!names.every(boundedFile)) return no('a file is of a kind whose effect its lines may not show');
+    if (!names.every(boundedFile)) return no('a file is not documentation a small change may hold');
     // A submodule's pointer shows as a one-line patch, and moves every file of the submodule.
     if (/^[+-]Subproject commit /m.test(f.patch)) return no('a file is a submodule pointer');
     lines += f.changes;

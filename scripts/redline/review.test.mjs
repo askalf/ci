@@ -3027,7 +3027,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       // and the re-read's request, its post failed, only in its artifact: dated by its run, before
       // the approval.
       const smallAt1 = { id: 1, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: sha(1), submitted_at: '2026-11-08T01:30:00Z', body: reviewModule.renderSmallApprovalBody({ lines: 1, files: 1, limit: 30, base: { ref: 'main', sha: BASE } }, sha(1)) };
-      const one = { filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
+      const one = { filename: 'docs/b.md', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
       const w = world({ reviews: [smallAt1], runs: [run(1, { display_title: title(sha(1), ' (re-read)') })], artifacts: artsOf([1]), zips: zipsOf([1]), files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
       const lines = [];
       const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
@@ -3112,7 +3112,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       // A carried approval posted at 01:30 after a re-read dispatched at 01:00 at the same head,
       // whose request is only in its artifact.
       const carriedAt1 = { id: 1, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: sha(1), submitted_at: '2026-11-08T01:30:00Z', body: reviewModule.renderCarriedBody(sha(2), 'main', sha(1)) };
-      const one = { filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
+      const one = { filename: 'docs/b.md', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
       const w = world({ reviews: [carriedAt1], runs: [run(1, { display_title: title(sha(1), ' (re-read)') })], artifacts: artsOf([1]), zips: zipsOf([1]), files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
       const lines = [];
       const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
@@ -3140,7 +3140,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       // failed: the request is only in its run's artifact, and the standing verdict is the approval.
       const approvedAt1 = { id: 1, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: sha(1), submitted_at: '2026-11-08T00:30:00Z', body: '**Verdict: approve.** Fine.' };
       const reread = run(1, { display_title: title(sha(1), ' (re-read)') });
-      const one = { filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
+      const one = { filename: 'docs/b.md', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
       const w = world({ reviews: [approvedAt1], runs: [reread], artifacts: artsOf([1]), zips: zipsOf([1]), files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
       const lines = [];
       const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
@@ -3974,7 +3974,7 @@ console.log('\n  carried approval');
   const routes = (over = {}) => (p) => {
     if (p.endsWith(`/compare/${BASE}...${BASE}`)) return over.onBase ?? { status: 'identical', files: [] };
     if (p.endsWith(`/compare/${A}...${BASE}`)) return { status: 'diverged', merge_base_commit: { sha: B0 }, files: [] };
-    return [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: PATCH }];
+    return [{ filename: 'docs/b.md', status: 'modified', additions: 1, deletions: 0, patch: PATCH }];
   };
   const setup = (over = {}) => {
     const w = world({ reviews: [approved], commits: [atA, merge], compare: routes(over), turns: [submit(APPROVE)], ...over.world });
@@ -4096,17 +4096,17 @@ console.log('\n  carried approval');
   // The pull request counts what the diff holds, unless a case says otherwise.
   const countsOf = (files) => ({ changed_files: Array.isArray(files) ? files.length : 0, additions: Array.isArray(files) ? files.reduce((n, f) => n + (Number.isInteger(f?.changes) ? f.changes : 0), 0) : 0, deletions: 0 });
   const judge = (files, pr = ours, limit = 30) => smallChange({ pr: { ...countsOf(files), ...pr }, repo: 'askalf/r', files, limit });
-  const small = judge([file('src/b.js', 20), file('docs/a.md', 9)]);
+  const small = judge([file('docs/b.md', 20), file('docs/a.md', 9)]);
   check('smallChange: a first-party change of 29 lines against a limit of 30 is small, and says how many lines', small.ok && small.lines === 29 && small.why === '');
-  const even = judge([file('src/b.js', 20), file('docs/a.md', 10)]);
+  const even = judge([file('docs/b.md', 20), file('docs/a.md', 10)]);
   check('smallChange: 30 lines against a limit of 30 is not, and the why gives both counts', !even.ok && even.lines === 30 && even.why === 'the diff changes 30 lines, and a small change is fewer than 30');
-  check('smallChange: no limit, or a limit that is no whole number from 1 up, is never small', !judge([file('src/b.js')], ours, 0).ok && !smallChange({ pr: ours, repo: 'askalf/r', files: [file('src/b.js')] }).ok && !judge([file('src/b.js')], ours, 2.5).ok && !judge([file('src/b.js')], ours, '30').ok);
-  check('smallChange: a head in another repository is not small', !judge([file('src/b.js')], { ...ours, head: { repo: { full_name: 'someone/r' } } }).ok && !judge([file('src/b.js')], { ...ours, head: {} }).ok);
+  check('smallChange: no limit, or a limit that is no whole number from 1 up, is never small', !judge([file('docs/b.md')], ours, 0).ok && !smallChange({ pr: ours, repo: 'askalf/r', files: [file('docs/b.md')] }).ok && !judge([file('docs/b.md')], ours, 2.5).ok && !judge([file('docs/b.md')], ours, '30').ok);
+  check('smallChange: a head in another repository is not small', !judge([file('docs/b.md')], { ...ours, head: { repo: { full_name: 'someone/r' } } }).ok && !judge([file('docs/b.md')], { ...ours, head: {} }).ok);
   check('smallChange: an author who is a contributor, no one, or not named is not first-party',
-    ['CONTRIBUTOR', 'NONE', 'FIRST_TIME_CONTRIBUTOR', undefined].every((a) => !judge([file('src/b.js')], { ...ours, author_association: a }).ok)
-    && ['OWNER', 'MEMBER', 'COLLABORATOR'].every((a) => judge([file('src/b.js')], { ...ours, author_association: a }).ok));
+    ['CONTRIBUTOR', 'NONE', 'FIRST_TIME_CONTRIBUTOR', undefined].every((a) => !judge([file('docs/b.md')], { ...ours, author_association: a }).ok)
+    && ['OWNER', 'MEMBER', 'COLLABORATOR'].every((a) => judge([file('docs/b.md')], { ...ours, author_association: a }).ok));
   check('smallChange: a diff with no file is not small', !judge([]).ok && !judge(null).ok);
-  const two = [file('README.md', 1), file('src/b.js', 2)];
+  const two = [file('README.md', 1), file('docs/b.md', 2)];
   check('smallChange: a diff that holds fewer files than the pull request counts is not small, and the why names no file',
     judge(two).ok && !judge([two[0]], { ...ours, ...countsOf(two) }).ok && judge([two[0]], { ...ours, ...countsOf(two) }).why === 'the diff does not hold the files and lines the pull request counts');
   check('smallChange: nor is one whose changed lines are not the additions and deletions the pull request counts',
@@ -4115,8 +4115,8 @@ console.log('\n  carried approval');
     !smallChange({ pr: ours, repo: 'askalf/r', files: two, limit: 30 }).ok && smallChange({ pr: ours, repo: 'askalf/r', files: two, limit: 30 }).why === 'the pull request gives no count of its files and lines'
     && !judge(two, { ...ours, changed_files: '2' }).ok && !judge(two, { ...ours, additions: undefined }).ok && !judge(two, { ...ours, deletions: -1 }).ok);
   const noPatch = file('img/logo.png', 0); delete noPatch.patch;
-  const noCount = file('src/b.js'); delete noCount.changes;
-  check('smallChange: a file with no patch, or with no count of changed lines, is not small', !judge([file('src/b.js'), noPatch]).ok && !judge([noCount]).ok && !judge([file('src/b.js', -1)]).ok && !judge([file('src/b.js', 1.5)]).ok);
+  const noCount = file('docs/b.md'); delete noCount.changes;
+  check('smallChange: a file with no patch, or with no count of changed lines, is not small', !judge([file('docs/b.md'), noPatch]).ok && !judge([noCount]).ok && !judge([file('docs/b.md', -1)]).ok && !judge([file('docs/b.md', 1.5)]).ok);
   check('smallChange: a workflow, a shell script, a Dockerfile and a path that names auth or a token are not small',
     ['.github/workflows/ci.yml', 'scripts/run.sh', 'Dockerfile', 'src/auth.js', 'src/token-store.js', '.github/redline-trust.md'].every((name) => !judge([file(name)]).ok));
   {
@@ -4129,7 +4129,7 @@ console.log('\n  carried approval');
     check('patchShows: an empty patch, one with no hunk, one that holds other counts, counts that do not sum, or no changed line does not',
       !patchShows({ ...file('a.js', 1), patch: '' }) && !patchShows({ ...file('a.js', 1), patch: '+a' }) && !patchShows({ ...file('a.js', 2), patch: patchOf(1) })
       && !patchShows({ ...file('a.js', 2), changes: 3 }) && !patchShows({ patch: '@@ -1 +1 @@\n a', additions: 0, deletions: 0, changes: 0 }) && !patchShows(null));
-    check('smallChange: a file whose patch holds fewer lines than it counts is not small', !judge([file('src/a.js', 5, { patch: patchOf(2) })]).ok);
+    check('smallChange: a file whose patch holds fewer lines than it counts is not small', !judge([file('docs/a.md', 5, { patch: patchOf(2) })]).ok);
   }
   {
     const twice = judge([file('README.md', 1), file('README.md', 1)], { ...ours, changed_files: 2, additions: 2, deletions: 0 });
@@ -4141,39 +4141,43 @@ console.log('\n  carried approval');
     const outsized = ['.npmrc', '.yarnrc.yml', 'pip.conf', '.gitmodules', 'setup.py', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Makefile', 'CODEOWNERS', 'docs/CODEOWNERS',
       'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm', 'docs/conf.py', 'sitecustomize.py',
       'requirements/base.txt', 'requirements/prod.txt', 'dev-requirements.txt', 'test-requirements.txt', 'constraints.txt', 'deps/pins.txt', 'notes.txt',
-      'knexfile.js', 'db/knexfile.ts', 'knexfile.cjs', 'ormconfig.ts', 'dangerfile.js', 'Package@swift-5.9.swift', 'pkg/Package@swift-6.swift', 'karma.conf.js'];
-    check('boundedFile: configuration, build, package, ownership, submodule, action and tool files, dotted paths and other kinds are not of a bounded kind',
+      'knexfile.js', 'db/knexfile.ts', 'knexfile.cjs', 'ormconfig.ts', 'dangerfile.js', 'Package@swift-5.9.swift', 'pkg/Package@swift-6.swift', 'karma.conf.js',
+      // Source of every kind, and documentation that runs (MDX) or that an agent reads as its instructions.
+      'src/a.ts', 'lib/x.py', 'cmd/main.go', 'src/lib.rs', 'web/app.tsx', 'src/b.js', 'gems.rb', 'conanfile.py', 'config/importmap.rb', 'docs/guide.mdx', 'docs/a.adoc',
+      'CLAUDE.md', 'apps/web/CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'GEMINI.md', 'skills/x/SKILL.md', 'prompts/review.md', 'agents/reviewer.md', '.github/ISSUE_TEMPLATE/bug.md'];
+    check('boundedFile: source, configuration, build, package, ownership, submodule, action and tool files, MDX, agents\' instructions, dotted paths and other kinds are not documentation a small change may hold',
       outsized.every((name) => !boundedFile(name)));
-    check('boundedFile: documentation and plain source are', ['README.md', 'docs/guide.mdx', 'src/b.js', 'src/a.ts', 'lib/x.py', 'cmd/main.go', 'src/lib.rs', 'web/app.tsx', 'docs/guide.rst'].every(boundedFile));
+    check('boundedFile: Markdown and reStructuredText documentation is', ['README.md', 'docs/b.md', 'docs/guide.rst', 'CHANGES.markdown', 'changelog.d/x.md', 'docs/agent-notes.md'].every(boundedFile));
     const kinds = outsized.map((name) => judge([file(name, 1)]));
     check('smallChange: a one-line change of any of them is not small, and the why names no file',
-      kinds.every((k) => !k.ok) && kinds.every((k, i) => !k.why.includes(outsized[i])) && judge([file('.npmrc', 1)]).why === 'a file is of a kind whose effect its lines may not show');
-    const renamedToTool = judge([file('setup.py', 1, { status: 'renamed', previous_filename: 'src/plain.py' })]);
-    check('smallChange: nor is a plain file renamed to one', !renamedToTool.ok);
+      kinds.every((k) => !k.ok) && kinds.every((k, i) => !k.why.includes(outsized[i])) && judge([file('.npmrc', 1)]).why === 'a file is not documentation a small change may hold');
+    const renamedToTool = judge([file('setup.py', 1, { status: 'renamed', previous_filename: 'docs/plain.md' })]);
+    const renamedFromCode = judge([file('docs/plain.md', 1, { status: 'renamed', previous_filename: 'src/plain.js' })]);
+    check('smallChange: nor is a document renamed to one, or code renamed to a document', !renamedToTool.ok && !renamedFromCode.ok);
     const pointer = judge([{ filename: 'lib/sub.md', status: 'modified', additions: 1, deletions: 1, changes: 2, patch: '@@ -1 +1 @@\n-Subproject commit ' + '1'.repeat(40) + '\n+Subproject commit ' + '2'.repeat(40) }]);
     check('smallChange: a submodule pointer is not small, whatever its path', !pointer.ok && pointer.why === 'a file is a submodule pointer');
   }
-  check('smallChange: nor is a file renamed from such a path', !judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: 'src/auth.js' })]).ok);
+  check('smallChange: nor is a file renamed from such a path', !judge([file('docs/plain.md', 3, { status: 'renamed', previous_filename: 'src/auth.js' })]).ok);
   {
-    const renamedNoOld = judge([file('src/plain.js', 3, { status: 'renamed' })]);
-    const renamedEmptyOld = judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: '' })]);
-    const copiedNoOld = judge([file('src/plain.js', 3, { status: 'copied', previous_filename: null })]);
+    const renamedNoOld = judge([file('docs/plain.md', 3, { status: 'renamed' })]);
+    const renamedEmptyOld = judge([file('docs/plain.md', 3, { status: 'renamed', previous_filename: '' })]);
+    const copiedNoOld = judge([file('docs/plain.md', 3, { status: 'copied', previous_filename: null })]);
     check('smallChange: an edited rename or a copy that does not name the file it came from is not small, and says so',
       !renamedNoOld.ok && !renamedEmptyOld.ok && !copiedNoOld.ok && renamedNoOld.why === 'a renamed or copied file does not name the file it came from');
-    const modifiedFromAuth = judge([file('src/plain.js', 3, { previous_filename: 'src/auth.js' })]);
+    const modifiedFromAuth = judge([file('docs/plain.md', 3, { previous_filename: 'src/auth.js' })]);
     check('smallChange: a modified file that names a file it came from contradicts its status and is not small, whatever that name',
-      !modifiedFromAuth.ok && modifiedFromAuth.why === 'a file that is no rename or copy names a file it came from' && !judge([file('src/plain.js', 3, { previous_filename: 'src/old.js' })]).ok);
-    check('smallChange: an edited rename that names a plain file it came from is small', judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: 'src/old.js' })]).ok);
+      !modifiedFromAuth.ok && modifiedFromAuth.why === 'a file that is no rename or copy names a file it came from' && !judge([file('docs/plain.md', 3, { previous_filename: 'docs/old.md' })]).ok);
+    check('smallChange: an edited rename that names a plain file it came from is small', judge([file('docs/plain.md', 3, { status: 'renamed', previous_filename: 'docs/old.md' })]).ok);
     const noName = judge([file('', 3)]);
-    const noStatus = judge([file('src/plain.js', 3, { status: undefined })]);
-    const oddStatus = judge([file('src/plain.js', 3, { status: 'moved' })]);
+    const noStatus = judge([file('docs/plain.md', 3, { status: undefined })]);
+    const oddStatus = judge([file('docs/plain.md', 3, { status: 'moved' })]);
     check('smallChange: a file with an empty name, no status or a status GitHub does not give is not small',
       !noName.ok && !noStatus.ok && !oddStatus.ok && noName.why === 'a file has no name or no known status');
   }
   check('smallChange: a dependency file is not small, at the root or in a folder, under either name of a rename',
     ['package.json', 'package-lock.json', 'apps/web/package.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'deno.lock', 'apps/web/flake.lock', 'truecopy.lock', 'Pipfile.lock', 'requirements-dev.txt', 'pyproject.toml', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'Gemfile', 'composer.json'].every((name) => !judge([file(name)]).ok)
     && !judge([file('notes/old.json', 3, { status: 'renamed', previous_filename: 'package.json' })]).ok);
-  check('smallChange: a file whose name only holds such a name is small', judge([file('src/package.json.md')]).ok && judge([file('docs/my-go.mod.md')]).ok && judge([file('docs/unlock.md')]).ok && judge([file('src/lock.js')]).ok);
+  check('smallChange: a file whose name only holds such a name is small', judge([file('src/package.json.md')]).ok && judge([file('docs/my-go.mod.md')]).ok && judge([file('docs/unlock.md')]).ok && judge([file('docs/lock.md')]).ok);
   check('smallChange: a why never holds a file name', ['src/auth.js', 'package.json', 'img/logo.png'].every((name) => !judge([name === 'img/logo.png' ? noPatch : file(name)]).why.includes(name)));
 
   check('smallLinesOf: a whole number from 1 to 999 is the limit; anything else is 0',
@@ -4227,7 +4231,7 @@ console.log('\n  carried approval');
     check('mergeVerdicts: at the head of a posted approval a model gave, the run\'s verdict is still left out', dropped.length === 1 && roundsAsked(dropped, HEAD) === 0);
   }
 
-  const tiny = [file('src/b.js', 4)];
+  const tiny = [file('docs/b.md', 4)];
   const opts = (more = {}) => ({ files: tiny, pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)], ...more });
   {
     const { ctx, calls } = world(opts());
@@ -4358,7 +4362,7 @@ console.log('\n  carried approval');
     const undated = world(opts({ runs: { raw: { total_count: 1, workflow_runs: [{ ...asRun, created_at: undefined }] } }, artifacts: { 11: [] } }));
     const rud = await runReview({ ...undated.ctx, smallLines: 30 });
     check('and so does a run of the pull request with no creation time', rud.outcome === 'posted' && undated.calls.model.length === 1 && (undated.calls.headDiffs ?? 0) === 0);
-    const missing = world(opts({ files: [file('README.md', 1), file('src/b.js', 2)], diff: [file('README.md', 1)] }));
+    const missing = world(opts({ files: [file('README.md', 1), file('docs/b.md', 2)], diff: [file('README.md', 1)] }));
     const rm = await runReview({ ...missing.ctx, smallLines: 30 });
     check('a compare that gives one of the two files the pull request counts is not measured: the model reads the head', rm.outcome === 'posted' && missing.calls.model.length === 1 && missing.calls.headDiffs === 1);
     const uncounted = world(opts({ counts: null }));
@@ -4505,7 +4509,7 @@ console.log('\n  carried approval');
     check('a run at a head that holds the approval gives it once: nothing is posted again', r.outcome === 'existing' && r.verdict === 'APPROVE' && calls.posted.length === 0 && calls.model.length === 0);
   }
   {
-    const { ctx, calls } = world(opts({ files: [file('src/b.js', 30)] }));
+    const { ctx, calls } = world(opts({ files: [file('docs/b.md', 30)] }));
     const lines = [];
     const r = await runReview({ ...ctx, smallLines: 30, log: (l) => lines.push(l) });
     check('a change at the limit is read by the model, and the log says why it was not approved unread',
@@ -4520,7 +4524,7 @@ console.log('\n  carried approval');
     check('and so is a one-line change of package.json', rd.outcome === 'posted' && dep.calls.model.length === 1);
   }
   {
-    const { ctx, calls } = world(opts({ diff: [file('src/b.js', 4), file('src/c.js', 40)], counts: { changed_files: 2, additions: 44, deletions: 0 } }));
+    const { ctx, calls } = world(opts({ diff: [file('docs/b.md', 4), file('docs/c.md', 40)], counts: { changed_files: 2, additions: 44, deletions: 0 } }));
     const r = await runReview({ ...ctx, smallLines: 30 });
     check('the change is measured on the diff of the head, not on the PR\'s file list', r.outcome === 'posted' && calls.model.length === 1 && calls.headDiffs === 1);
     const down = world(opts({ diff: 502 }));
