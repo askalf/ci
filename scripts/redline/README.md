@@ -369,7 +369,10 @@ when all of these hold:
   change: a re-run of a re-read at this head is queued in another concurrency group than an
   ordinary dispatch), and that search checked the artifacts of every finished run of the pull
   request in it (a run re-run between the two is in one and not the other, and a run that search
-  does not trust, such as one re-run by another actor, is never checked).
+  does not trust, such as one re-run by another actor, is never checked);
+- the run is its first attempt (`GITHUB_RUN_ATTEMPT` is 1): a re-run attempt keeps its run's id,
+  and its earlier attempt's verdict, which its own upload replaces, is in no listing of finished
+  runs. Neither approval nor the reuse of a standing one is given on a later attempt.
 
 Anything else is read as before. The approval opens with "Small change approval" and says no
 model read the head. It names the base it was measured on, ref and commit, in a marker; the post

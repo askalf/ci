@@ -3125,6 +3125,9 @@ export async function runReview(ctx) {
     // the review's to read, and no diff here shows it.
     : ctx.context ? 'the pull request moves a pin, and what the pin brings in is read with it'
     : !smallReadable ? 'this repository is reviewed on pull_request too, and those runs\' verdicts are in no history read here'
+      // A re-run attempt keeps its run's id, and its earlier attempt's verdict, which this run's
+      // upload replaces, is in no listing of finished runs.
+      : ctx.runAttempt !== 1 ? 'this is not the first attempt of its run, and an earlier attempt\'s verdict is in no history read here'
       : !identity.ok ? identity.why
         : !(history.whole && reviewsWhole(postedReviews, { repo, pr: n }) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
           : hiddenRequest(postedReviews, fromRuns) ? 'Redline asked for changes at a head it also approved'
@@ -3533,6 +3536,7 @@ async function main() {
     // approved unread.
     dispatchOnly: env.REDLINE_DISPATCH_ONLY === '1',
     runId: /^[1-9]\d*$/.test(env.GITHUB_RUN_ID ?? '') ? Number(env.GITHUB_RUN_ID) : null,
+    runAttempt: /^[1-9]\d*$/.test(env.GITHUB_RUN_ATTEMPT ?? '') ? Number(env.GITHUB_RUN_ATTEMPT) : null,
     roundCap: roundCapOf(secrets.REDLINE_ROUND_CAP ?? env.REDLINE_ROUND_CAP),
     localReads,
     grounds: grounds.grounds,

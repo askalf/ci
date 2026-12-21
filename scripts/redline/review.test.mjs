@@ -544,7 +544,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
   };
   let t = 0;
   const ctx = { repo: 'askalf/r', pr: 7, headSha: HEAD, checkout: root, readToken: 'read', reviewToken: 'review', darioUrl: 'http://dario/', darioKey: 'k',
-    model: 'm', system: 'sys', fetch, sleep: async () => { calls.sleeps++; }, now: () => (t += 1000), dispatchOnly: true };
+    model: 'm', system: 'sys', fetch, sleep: async () => { calls.sleeps++; }, now: () => (t += 1000), dispatchOnly: true, runAttempt: 1 };
   return { ctx, calls };
 }
 const use = (name, input, id = name) => [{ type: 'tool_use', id, name, input }];
@@ -3007,6 +3007,17 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       const ru = await runReview({ ...unread.ctx, smallLines: 30, log: (l) => unreadLines.push(l) });
       check('a repeat run whose newer request cannot be read does not hand back the older small change approval: the head is read again',
         ru.outcome === 'posted' && unread.calls.model.length === 1 && unreadLines.includes('the small change approval at this head does not stand: the earlier verdicts of this pull request could not all be read'));
+      // A second attempt of a run, with a small change approval standing at the head: its first
+      // attempt's verdict is in no listing, so the approval is not handed back.
+      const retried = world({ reviews: [smallAtHead], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const retriedLines = [];
+      const rre = await runReview({ ...retried.ctx, smallLines: 30, runAttempt: 2, log: (l) => retriedLines.push(l) });
+      const kept = world({ reviews: [smallAtHead], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const rk = await runReview({ ...kept.ctx, smallLines: 30 });
+      check('a second attempt of a run does not hand back a small change approval at the head; a first attempt does',
+        rre.outcome === 'posted' && retried.calls.model.length === 1
+        && retriedLines.includes('the small change approval at this head does not stand: this is not the first attempt of its run, and an earlier attempt\'s verdict is in no history read here')
+        && rk.outcome === 'existing' && kept.calls.model.length === 0);
       // The branch taken back to a small approved head after Redline asked for changes at another.
       const askedLater = { id: 2, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: sha(3), submitted_at: '2026-11-08T02:00:00Z', body: '**Verdict: request changes.** The loop skips the last item.' };
       const back = world({ reviews: [smallAtHead, askedLater], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
@@ -4318,6 +4329,17 @@ console.log('\n  carried approval');
     check('a queued re-run of a re-read at this head, beside this run, sends the head to the model',
       rsh.outcome === 'posted' && sameHead.calls.model.length === 1 && (sameHead.calls.headDiffs ?? 0) === 0
       && sameHeadLines.includes('not approved as a small change: another run of this pull request is not finished'));
+    // An ordinary second attempt of a run, its own id in progress and no finished run listed: its
+    // first attempt may have asked for changes, in an artifact this attempt's upload replaces.
+    const secondLines = [];
+    const second = world(opts({ runs: [running(HEAD, { status: 'in_progress', run_attempt: 2 })] }));
+    const rsa = await runReview({ ...second.ctx, smallLines: 30, runId: 12, runAttempt: 2, log: (l) => secondLines.push(l) });
+    const unknownAttempt = world(opts({ runs: [running(HEAD, { status: 'in_progress' })] }));
+    const rua = await runReview({ ...unknownAttempt.ctx, smallLines: 30, runId: 12, runAttempt: null });
+    check('a second attempt of a run, or one whose attempt is not known, sends the head to the model',
+      rsa.outcome === 'posted' && second.calls.model.length === 1 && (second.calls.headDiffs ?? 0) === 0
+      && secondLines.includes('not approved as a small change: this is not the first attempt of its run, and an earlier attempt\'s verdict is in no history read here')
+      && rua.outcome === 'posted' && unknownAttempt.calls.model.length === 1);
     const noId = world(opts({ runs: [running(HEAD, { status: 'in_progress' })] }));
     const rni = await runReview({ ...noId.ctx, smallLines: 30 });
     check('with no id for this run, an unfinished run at this head may be another: the head is read', rni.outcome === 'posted' && noId.calls.model.length === 1);
