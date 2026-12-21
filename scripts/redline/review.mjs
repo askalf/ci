@@ -295,6 +295,9 @@ export const LIMITS = {
   // (two reads each, on the job's token); runPages caps the listings of 100 runs made to find them;
   // artifactBytes caps one artifact.
   earlierRuns: 40, runPages: 10, artifactBytes: 1_000_000,
+  // Days a run's verdict artifact is kept (retention-days in redline-review.yml), less one: an
+  // older run's artifact may be gone, and a run whose listing holds none may have left one.
+  verdictDays: 29,
   // filesChars caps the changed files sent in full with the brief; readLines and readBytes cap one
   // redline_read. Each read is a model round trip, so a larger range means fewer turns.
   filesChars: 120_000, readLines: 1_000, readBytes: 120_000, listEntries: 400,
@@ -1541,7 +1544,7 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
         if (r?.status !== 'completed' || r.conclusion === 'success' || r.conclusion === 'failure') continue;
         if (!isDispatchActor(r.actor?.login) || !isDispatchActor(r.triggering_actor?.login ?? DISPATCH_ACTOR)) continue;
         const t = dispatchTitleOf(r.display_title);
-        if (t?.repo === repo && t.pr === n) stopped.push(r.id);
+        if (t?.repo === repo && t.pr === n) stopped.push({ id: r.id, at: r.created_at });
       }
       if (second) {
         // A crowded second is paged until a page is not full; then the runs made before it.
@@ -1582,6 +1585,9 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
     if (!ended && runs.length < LIMITS.earlierRuns) ctx.log?.(`earlier verdicts: listed runs ${LIMITS.runPages} times, as many as are made; this PR's runs older than those, if any, are not read`);
     if (!ended || runs.length > LIMITS.earlierRuns) cut = true;
     const seenArtifacts = new Set();
+    // Whether a run is young enough that an empty listing of its artifacts shows it left no
+    // verdict: an older one's verdict artifact may have been deleted.
+    const young = (at) => (ctx.wallNow ?? Date.now)() - Date.parse(at) < LIMITS.verdictDays * 86_400_000;
     for (const run of runs.slice(0, LIMITS.earlierRuns)) {
       const arts = await gh(ctx, `/repos/${repo}/actions/runs/${run.id}/artifacts?per_page=100`);
       checked.add(run.id);
@@ -1607,9 +1613,10 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
       }
       const a = named.find((x) => x.expired !== true && Number.isInteger(x.id));
       // A run that left no verdict artifact gave no verdict. One that left an artifact nothing can
-      // be read from (expired, malformed, for another PR or head) gave a verdict that is not known.
+      // be read from (expired, malformed, for another PR or head) gave a verdict that is not known,
+      // and so did one old enough that its artifact may have been deleted, listed or not.
       if (!a) {
-        if (named.length) cut = true;
+        if (named.length || !young(run.at)) cut = true;
         continue;
       }
       const entry = zipEntry(await ghBytes(ctx, `/repos/${repo}/actions/artifacts/${a.id}/zip`), VERDICT_FILE, LIMITS.artifactBytes);
@@ -1623,7 +1630,8 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
     }
     // A stopped dispatch gave no verdict only when a whole listing of its own artifacts holds none.
     if (stopped.length > LIMITS.earlierRuns) cut = true;
-    for (const id of stopped.slice(0, LIMITS.earlierRuns)) {
+    for (const { id, at } of stopped.slice(0, LIMITS.earlierRuns)) {
+      if (!young(at)) cut = true;
       const arts = await gh(ctx, `/repos/${repo}/actions/runs/${id}/artifacts?per_page=100`);
       checked.add(id);
       const recurring = Array.isArray(arts?.artifacts) && arts.artifacts.some((x) => seenArtifacts.has(x?.id));
@@ -2721,10 +2729,12 @@ const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\
 // manifests, workflow and action files, ownership and submodule files and anything without one of
 // these extensions can change far more than their lines show (one line of .npmrc moves every
 // install to another registry, one of CODEOWNERS drops a required owner), so they are always read.
-const BOUNDED_FILE = /\.(md|mdx|markdown|txt|rst|adoc|js|mjs|cjs|jsx|ts|mts|cts|tsx|py|go|rs|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|css|scss|html|vue|svelte)$/i;
+// Plain text (.txt) is not among them: pip reads a requirements or constraints file under any name
+// (requirements/base.txt, dev-requirements.txt, constraints.txt), so no list of names keeps it out.
+const BOUNDED_FILE = /\.(md|mdx|markdown|rst|adoc|js|mjs|cjs|jsx|ts|mts|cts|tsx|py|go|rs|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|css|scss|html|vue|svelte)$/i;
 // Files of a bounded kind by extension that a tool runs as its configuration or build, not as the
 // project's code: a setup script, a config file of a build tool, a test runner or a linter.
-const TOOL_FILE = /(^|\/)(CMakeLists\.txt|Package\.swift|build\.rs|setup\.py|conftest\.py|noxfile\.py|fabfile\.py|[^/]*\.config\.[cm]?[jt]s|gulpfile\.[cm]?[jt]s|gruntfile\.[cm]?[jt]s|Jakefile(\.[cm]?js)?)$/i;
+const TOOL_FILE = /(^|\/)(Package\.swift|build\.rs|setup\.py|conftest\.py|noxfile\.py|fabfile\.py|[^/]*\.config\.[cm]?[jt]s|gulpfile\.[cm]?[jt]s|gruntfile\.[cm]?[jt]s|Jakefile(\.[cm]?js)?)$/i;
 /**
  * Whether a file may be part of a small change: a bounded kind (BOUNDED_FILE), no tool's own file
  * (TOOL_FILE), no dependency file, on no path the deep model reads, and under no directory or name

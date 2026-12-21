@@ -545,7 +545,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
   };
   let t = 0;
   const ctx = { repo: 'askalf/r', pr: 7, headSha: HEAD, checkout: root, readToken: 'read', reviewToken: 'review', darioUrl: 'http://dario/', darioKey: 'k',
-    model: 'm', system: 'sys', fetch, sleep: async () => { calls.sleeps++; }, now: () => (t += 1000), dispatchOnly: true, runAttempt: 1 };
+    model: 'm', system: 'sys', fetch, sleep: async () => { calls.sleeps++; }, now: () => (t += 1000), dispatchOnly: true, runAttempt: 1, wallNow: () => Date.parse('2026-11-09T00:00:00Z') };
   return { ctx, calls };
 }
 const use = (name, input, id = name) => [{ type: 'tool_use', id, name, input }];
@@ -2984,6 +2984,9 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const cancelledEmpty = await read({ runs: [run(1, { conclusion: 'cancelled' })], artifacts: { 1: [] } });
     const timedOutUnlisted = await read({ runs: [run(1, { conclusion: 'timed_out' })], artifacts: { 1: { raw: {} } } });
     const cancelledOtherPr = await read({ runs: [run(1, { conclusion: 'cancelled', display_title: `Redline review askalf/r#8 @ ${sha(1)}` })], artifacts: artsOf([1]) });
+    const agedRead = async (opts) => { const history = {}; const w = world(opts); await reviewModule.earlierVerdicts({ ...w.ctx, wallNow: () => Date.parse('2026-12-08T00:00:00Z') }, { pr: prOf, history }); return history.whole; };
+    check('earlierVerdicts: a cancelled dispatch, or a finished one, 29 days old with no artifact listed leaves the history not whole',
+      await agedRead({ runs: [run(1, { conclusion: 'cancelled' })], artifacts: { 1: [] } }) === false && await agedRead({ runs: [run(1)], artifacts: { 1: [] } }) === false);
     check('earlierVerdicts: a cancelled dispatch of this PR that uploaded a verdict, or a timed-out one whose artifacts cannot be listed, leaves the history not whole; one that left none, or one of another PR, does not',
       cancelledWithVerdict.whole === false && cancelledWithVerdict.got === 0 && cancelledEmpty.whole === true && timedOutUnlisted.whole === false && cancelledOtherPr.whole === true);
     {
@@ -4103,10 +4106,11 @@ console.log('\n  carried approval');
   {
     const { boundedFile } = reviewModule;
     const outsized = ['.npmrc', '.yarnrc.yml', 'pip.conf', '.gitmodules', 'setup.py', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Makefile', 'CODEOWNERS', 'docs/CODEOWNERS',
-      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm'];
+      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm',
+      'requirements/base.txt', 'requirements/prod.txt', 'dev-requirements.txt', 'test-requirements.txt', 'constraints.txt', 'notes.txt'];
     check('boundedFile: configuration, build, package, ownership, submodule, action and tool files, dotted paths and other kinds are not of a bounded kind',
       outsized.every((name) => !boundedFile(name)));
-    check('boundedFile: documentation and plain source are', ['README.md', 'docs/guide.mdx', 'src/b.js', 'src/a.ts', 'lib/x.py', 'cmd/main.go', 'src/lib.rs', 'web/app.tsx', 'notes.txt'].every(boundedFile));
+    check('boundedFile: documentation and plain source are', ['README.md', 'docs/guide.mdx', 'src/b.js', 'src/a.ts', 'lib/x.py', 'cmd/main.go', 'src/lib.rs', 'web/app.tsx', 'docs/guide.rst'].every(boundedFile));
     const kinds = outsized.map((name) => judge([file(name, 1)]));
     check('smallChange: a one-line change of any of them is not small, and the why names no file',
       kinds.every((k) => !k.ok) && kinds.every((k, i) => !k.why.includes(outsized[i])) && judge([file('.npmrc', 1)]).why === 'a file is of a kind whose effect its lines may not show');
@@ -4135,7 +4139,7 @@ console.log('\n  carried approval');
   check('smallChange: a dependency file is not small, at the root or in a folder, under either name of a rename',
     ['package.json', 'package-lock.json', 'apps/web/package.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'deno.lock', 'apps/web/flake.lock', 'truecopy.lock', 'Pipfile.lock', 'requirements-dev.txt', 'pyproject.toml', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'Gemfile', 'composer.json'].every((name) => !judge([file(name)]).ok)
     && !judge([file('notes/old.json', 3, { status: 'renamed', previous_filename: 'package.json' })]).ok);
-  check('smallChange: a file whose name only holds such a name is small', judge([file('src/package.json.md')]).ok && judge([file('docs/my-go.mod.txt')]).ok && judge([file('docs/unlock.md')]).ok && judge([file('src/lock.js')]).ok);
+  check('smallChange: a file whose name only holds such a name is small', judge([file('src/package.json.md')]).ok && judge([file('docs/my-go.mod.md')]).ok && judge([file('docs/unlock.md')]).ok && judge([file('src/lock.js')]).ok);
   check('smallChange: a why never holds a file name', ['src/auth.js', 'package.json', 'img/logo.png'].every((name) => !judge([name === 'img/logo.png' ? noPatch : file(name)]).why.includes(name)));
 
   check('smallLinesOf: a whole number from 1 to 999 is the limit; anything else is 0',
@@ -4332,6 +4336,17 @@ console.log('\n  carried approval');
     const none = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
     const rn = await runReview({ ...none.ctx, smallLines: 30 });
     check('a run that left no verdict is no failed read: the small change is approved', rn.outcome === 'small-approved' && none.calls.model.length === 0);
+    // The same run 29 days on: its verdict artifact, kept 30 days, may have been deleted, so an empty
+    // listing no longer shows it left none.
+    const aged = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
+    const agedLines = [];
+    const rag = await runReview({ ...aged.ctx, smallLines: 30, wallNow: () => Date.parse('2026-12-07T01:00:00Z'), log: (l) => agedLines.push(l) });
+    const younger = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
+    const ryng = await runReview({ ...younger.ctx, smallLines: 30, wallNow: () => Date.parse('2026-12-07T00:59:59Z') });
+    check('a run old enough that its verdict artifact may have been deleted, listing none, sends the head to the model; a day younger, it does not',
+      rag.outcome === 'posted' && aged.calls.model.length === 1 && (aged.calls.headDiffs ?? 0) === 0
+      && agedLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read')
+      && ryng.outcome === 'small-approved' && younger.calls.model.length === 0);
     // A run of this pull request still running at another head may yet ask for changes.
     const running = (head, more = {}) => ({ ...asRun, id: 12, status: 'queued', conclusion: null, display_title: `Redline review askalf/r#7 @ ${head}`, ...more });
     const queued = world(opts({ runs: [running(OLD)] }));

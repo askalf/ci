@@ -22,7 +22,8 @@ names the commit's date and the pull request it came from.
   a pin move is always read; only a caller reviewed by dispatch alone takes it; and Redline must not have asked the pull
   request to change. The diff must hold the files and lines the pull request counts, and the
   earlier verdicts must all have been read, each listing as long as GitHub's count for it; a
-  short or malformed answer sends the head to the model, and so does any run of the pull request
+  short or malformed answer, or a run of the pull request older than its verdict artifact is kept,
+  sends the head to the model, and so does any run of the pull request
   other than this one that has not finished, at any head; only a run's first attempt takes it, and only while every finished run of the pull
   request shows its first attempt. The approval opens with "Small change
   approval", says no model read the head, names the base it was measured on (the post job posts it
