@@ -1163,16 +1163,24 @@ export function dispatchTitleRe(repo, pr) {
 /** Whether a value is a time Date.parse reads. Pure. */
 const isTime = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v));
 
+/** The statuses of a run that is not finished, as the runs listing filters by them. */
+export const UNFINISHED_RUN_STATUSES = ['requested', 'queued', 'pending', 'waiting', 'in_progress'];
+/** The conclusions GitHub gives a finished run. */
+export const RUN_CONCLUSIONS = ['success', 'failure', 'cancelled', 'skipped', 'timed_out', 'action_required', 'neutral', 'stale', 'startup_failure'];
+
 /**
  * Whether a row of a runs listing has every field reviewRunsOf tells a run of a pull request by:
- * its id, status, path, event, branch, title and actor, and a conclusion that is a string or
- * null (a run not finished has none), and the creation time its verdict is placed by
- * (mergeVerdicts). A row that lacks one is passed over there as no run of the pull request, or
- * sorted as the oldest verdict, and it may be neither. Pure.
+ * its id, path, event, branch, title and actor; a status GitHub gives, with a conclusion GitHub
+ * gives when it is completed and none while it is not finished; and the creation time its
+ * verdict is placed by (mergeVerdicts). A row that lacks one, or a completed run with no
+ * conclusion, is passed over there as no run of the pull request or as one that left no
+ * verdict, or sorted as the oldest verdict, and it may be none of those. Pure.
  */
 export function runRowWhole(r) {
-  return Number.isInteger(r?.id) && ['status', 'path', 'event', 'head_branch', 'display_title'].every((k) => typeof r[k] === 'string')
-    && typeof r.actor?.login === 'string' && (r.conclusion === null || typeof r.conclusion === 'string') && isTime(r.created_at);
+  if (!Number.isInteger(r?.id) || !['status', 'path', 'event', 'head_branch', 'display_title'].every((k) => typeof r[k] === 'string')) return false;
+  if (typeof r.actor?.login !== 'string' || !isTime(r.created_at)) return false;
+  if (r.status === 'completed') return RUN_CONCLUSIONS.includes(r.conclusion);
+  return UNFINISHED_RUN_STATUSES.includes(r.status) && r.conclusion === null;
 }
 
 /**
@@ -1186,9 +1194,6 @@ export function reviewsWhole(rows) {
   return Array.isArray(rows) && rows.length < POSTED_REVIEWS_MAX && rows.every((r) => typeof r?.state === 'string' && typeof r?.user?.login === 'string'
     && typeof r.commit_id === 'string' && /^[0-9a-f]{40}$/.test(r.commit_id) && isTime(r.submitted_at) && typeof r.body === 'string');
 }
-
-/** The statuses of a run that is not finished, as the runs listing filters by them. */
-export const UNFINISHED_RUN_STATUSES = ['requested', 'queued', 'pending', 'waiting', 'in_progress', 'action_required'];
 
 /**
  * Whether a dispatched Redline run of this pull request at a head other than headSha is not
@@ -1214,7 +1219,7 @@ export async function pendingElsewhere(ctx, { pr, headSha }) {
     const rows = listed?.workflow_runs;
     if (!Array.isArray(rows) || listed.total_count !== rows.length || !rows.every(runRowWhole)) return { pending: false, whole: false };
     for (const r of rows) {
-      if (r.path !== '.github/workflows/redline.yml' || r.event !== 'workflow_dispatch' || r.head_branch !== defaultBranch) continue;
+      if (r.status === 'completed' || r.path !== '.github/workflows/redline.yml' || r.event !== 'workflow_dispatch' || r.head_branch !== defaultBranch) continue;
       const m = title.exec(r.display_title);
       if (m && m[1] !== headSha) return { pending: true, whole: true };
     }
@@ -2504,6 +2509,25 @@ const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\
  * number of files or of changed lines, or a pull request with no counts, is not small. A why
  * names a count or a kind and never a file, since a file name is the author's. Pure.
  */
+/**
+ * Whether a file of a diff shows a patch that holds the lines it counts: a patch that opens with a
+ * hunk, whose added and removed lines number the file's additions and deletions, which sum to its
+ * changes, at least one. An empty patch, as a binary file or a mode change may come back with, or
+ * one cut short, does not. Pure.
+ */
+export function patchShows(f) {
+  const { patch, additions, deletions, changes } = f ?? {};
+  if (typeof patch !== 'string' || !patch.startsWith('@@ ')) return false;
+  if (![additions, deletions, changes].every((x) => Number.isInteger(x) && x >= 0) || additions + deletions !== changes || changes < 1) return false;
+  let added = 0;
+  let removed = 0;
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('+')) added += 1;
+    else if (line.startsWith('-')) removed += 1;
+  }
+  return added === additions && removed === deletions;
+}
+
 const FILE_STATUSES = new Set(['added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged']);
 export function smallChange({ pr, repo, files, limit }) {
   const no = (why, lines = 0) => ({ ok: false, lines, why });
@@ -2518,7 +2542,7 @@ export function smallChange({ pr, repo, files, limit }) {
     const moved = f.status === 'renamed' || f.status === 'copied';
     if (moved && (typeof f.previous_filename !== 'string' || f.previous_filename === '')) return no('a renamed or copied file does not name the file it came from');
     const names = moved ? [f.filename, f.previous_filename] : [f.filename];
-    if (typeof f.patch !== 'string' || !Number.isInteger(f.changes) || f.changes < 0) return no('a file has no patch or no count of changed lines');
+    if (!patchShows(f)) return no('a file has no patch that shows its counted lines');
     if (names.some((x) => DEEP_PATH.test(x))) return no('a file is on a path the deep model reads');
     if (names.some((x) => DEPENDENCY_FILE.test(x))) return no('a file is a dependency file');
     lines += f.changes;

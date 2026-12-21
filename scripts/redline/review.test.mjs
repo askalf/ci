@@ -2908,6 +2908,9 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     check('an artifact that is no row or has no name, or a list longer than its count, leaves the history not whole', nullArtifact.whole === false && noName.whole === false && overCount.whole === false && overCount.got === 1);
     const { runRowWhole, reviewsWhole, POSTED_REVIEWS_MAX } = reviewModule;
     check('runRowWhole: a finished run and one not finished are whole; a row without an id is not', runRowWhole(run(1)) && runRowWhole({ ...run(1), status: 'in_progress', conclusion: null }) && !runRowWhole({ ...run(1), id: '1' }) && !runRowWhole({ ...run(1), conclusion: undefined }) && !runRowWhole(undefined));
+    check('runRowWhole: a completed run with no conclusion or one GitHub does not give, a run not finished that has one, and a status GitHub does not give are not whole',
+      !runRowWhole({ ...run(1), conclusion: null }) && !runRowWhole({ ...run(1), conclusion: 'fine' }) && !runRowWhole({ ...run(1), status: 'in_progress', conclusion: 'success' })
+      && !runRowWhole({ ...run(1), status: 'paused', conclusion: null }) && runRowWhole({ ...run(1), conclusion: 'cancelled' }) && runRowWhole({ ...run(1), status: 'queued', conclusion: null }));
     const row = { state: 'COMMENTED', user: { login: 'someone' }, commit_id: sha(1), submitted_at: '2026-11-08T01:00:00Z', body: '' };
     check('runRowWhole: a row without a creation time it can be placed by is not whole',
       !runRowWhole({ ...run(1), created_at: undefined }) && !runRowWhole({ ...run(1), created_at: 'yesterday' }));
@@ -3857,7 +3860,9 @@ console.log('\n  carried approval');
 // ---------- the approval of a small change ----------
 {
   const { smallChange, smallLinesOf, renderSmallApprovalBody, isSmallApproval, SMALL_APPROVAL, SMALL_LINES_KEY, lastJudged, verdictAtHead, withModelsFile, isDeterministicApproval } = reviewModule;
-  const file = (filename, changes = 3, more = {}) => ({ filename, status: 'modified', additions: changes, deletions: 0, changes, patch: PATCH, ...more });
+  // A patch that adds n lines, as the compare gives one for a file that adds them.
+  const patchOf = (n) => `@@ -1 +1,${n + 1} @@\n${'+export const x = 1;\n'.repeat(Math.max(0, Number.isInteger(n) ? n : 0))} const y = 2;`;
+  const file = (filename, changes = 3, more = {}) => ({ filename, status: 'modified', additions: changes, deletions: 0, changes, patch: patchOf(changes), ...more });
   const ours = { author_association: 'COLLABORATOR', head: { repo: { full_name: 'askalf/r' } } };
   // The pull request counts what the diff holds, unless a case says otherwise.
   const countsOf = (files) => ({ changed_files: Array.isArray(files) ? files.length : 0, additions: Array.isArray(files) ? files.reduce((n, f) => n + (Number.isInteger(f?.changes) ? f.changes : 0), 0) : 0, deletions: 0 });
@@ -3885,6 +3890,18 @@ console.log('\n  carried approval');
   check('smallChange: a file with no patch, or with no count of changed lines, is not small', !judge([file('src/b.js'), noPatch]).ok && !judge([noCount]).ok && !judge([file('src/b.js', -1)]).ok && !judge([file('src/b.js', 1.5)]).ok);
   check('smallChange: a workflow, a shell script, a Dockerfile and a path that names auth or a token are not small',
     ['.github/workflows/ci.yml', 'scripts/run.sh', 'Dockerfile', 'src/auth.js', 'src/token-store.js', '.github/redline-trust.md'].every((name) => !judge([file(name)]).ok));
+  {
+    const { patchShows } = reviewModule;
+    const binary = judge([file('vendor/a.wasm', 0, { patch: '' })]);
+    check('smallChange: a binary file replaced with an empty patch and no counted lines is not small, and says so',
+      !binary.ok && binary.why === 'a file has no patch that shows its counted lines');
+    check('patchShows: a patch whose added and removed lines number the counts shows them',
+      patchShows(file('a.js', 4)) && patchShows({ patch: '@@ -1,2 +1,2 @@\n-a\n+b\n c', additions: 1, deletions: 1, changes: 2 }));
+    check('patchShows: an empty patch, one with no hunk, one that holds other counts, counts that do not sum, or no changed line does not',
+      !patchShows({ ...file('a.js', 1), patch: '' }) && !patchShows({ ...file('a.js', 1), patch: '+a' }) && !patchShows({ ...file('a.js', 2), patch: patchOf(1) })
+      && !patchShows({ ...file('a.js', 2), changes: 3 }) && !patchShows({ patch: '@@ -1 +1 @@\n a', additions: 0, deletions: 0, changes: 0 }) && !patchShows(null));
+    check('smallChange: a file whose patch holds fewer lines than it counts is not small', !judge([file('src/a.js', 5, { patch: patchOf(2) })]).ok);
+  }
   check('smallChange: nor is a file renamed from such a path', !judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: 'src/auth.js' })]).ok);
   {
     const renamedNoOld = judge([file('src/plain.js', 3, { status: 'renamed' })]);
@@ -4001,6 +4018,12 @@ console.log('\n  carried approval');
     const noTime = world(opts({ reviews: [{ ...earlierAsk, commit_id: OLD, submitted_at: undefined }] }));
     const rnt = await runReview({ ...noTime.ctx, smallLines: 30 });
     check('and so does a posted review with no submission time', rnt.outcome === 'posted' && noTime.calls.model.length === 1 && (noTime.calls.headDiffs ?? 0) === 0);
+    const unconcluded = world(opts({ runs: [{ ...asRun, conclusion: null }], artifacts: { 11: [] } }));
+    const unconcludedLines = [];
+    const run0 = await runReview({ ...unconcluded.ctx, smallLines: 30, log: (l) => unconcludedLines.push(l) });
+    check('a completed run of the pull request with no conclusion may have left a request: the head is read',
+      run0.outcome === 'posted' && unconcluded.calls.model.length === 1 && (unconcluded.calls.headDiffs ?? 0) === 0
+      && unconcludedLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
     const undated = world(opts({ runs: { raw: { total_count: 1, workflow_runs: [{ ...asRun, created_at: undefined }] } }, artifacts: { 11: [] } }));
     const rud = await runReview({ ...undated.ctx, smallLines: 30 });
     check('and so does a run of the pull request with no creation time', rud.outcome === 'posted' && undated.calls.model.length === 1 && (undated.calls.headDiffs ?? 0) === 0);
