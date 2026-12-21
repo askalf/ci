@@ -325,7 +325,10 @@ when all of these hold:
 - no file, under either name of a rename, is on a path the deep model reads, or is a dependency
   file (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, any file
   named `*.lock`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `go.mod`, `go.sum`,
-  `Cargo.toml`, `Gemfile`, `composer.json`);
+  `Cargo.toml`, `Gemfile`, `composer.json`, and the manifests written in a source language:
+  Bundler's `gems.rb`, Conan's `conanfile.py`, importmap-rails' `importmap.rb`, Chef's
+  `metadata.rb`, Tuist's `Project.swift`, `Workspace.swift`, `Dependencies.swift` and
+  `Tuist.swift`, and Meteor's `package.js`);
 - every file, under either name of a rename, is of a kind whose effect its lines show:
   documentation or plain source by its extension (`.md`, `.rst`, `.js`, `.ts`, `.py`, `.go`,
   `.rs` and the like; never `.txt`, since pip reads a requirements or constraints file under any

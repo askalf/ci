@@ -2719,8 +2719,12 @@ export function smallLinesOf(value) {
 
 // A file that names what a project installs: a one-line change there changes far more code than
 // the diff shows, so it is never a small change. Any file named *.lock is one (yarn.lock,
-// bun.lock, deno.lock, Cargo.lock, Gemfile.lock and the rest).
-const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|[^/]*\.lock|requirements[^/]*\.txt|pyproject\.toml|Pipfile|go\.mod|go\.sum|Cargo\.toml|Gemfile|composer\.json)$/i;
+// bun.lock, deno.lock, Cargo.lock, Gemfile.lock and the rest). A package manager's manifest written
+// in a source language is one too, though its extension is a bounded kind: Bundler's gems.rb,
+// Conan's conanfile.py, importmap-rails' importmap.rb (its pins name the scripts browsers load),
+// Chef's metadata.rb, Tuist's Project.swift, Workspace.swift, Dependencies.swift and Tuist.swift,
+// and Meteor's package.js.
+const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|[^/]*\.lock|requirements[^/]*\.txt|pyproject\.toml|Pipfile|go\.mod|go\.sum|Cargo\.toml|Gemfile|gems\.rb|composer\.json|conanfile\.py|importmap\.rb|metadata\.rb|Project\.swift|Workspace\.swift|Dependencies\.swift|Tuist\.swift|package\.js)$/i;
 
 // The kinds of file whose effect a small diff shows: documentation and plain source, each read as
 // what it says. Only these can be in a small change. Configuration, build and package files,

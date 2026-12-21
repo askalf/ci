@@ -4173,6 +4173,17 @@ console.log('\n  carried approval');
   check('smallChange: a dependency file is not small, at the root or in a folder, under either name of a rename',
     ['package.json', 'package-lock.json', 'apps/web/package.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'deno.lock', 'apps/web/flake.lock', 'truecopy.lock', 'Pipfile.lock', 'requirements-dev.txt', 'pyproject.toml', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'Gemfile', 'composer.json'].every((name) => !judge([file(name)]).ok)
     && !judge([file('notes/old.json', 3, { status: 'renamed', previous_filename: 'package.json' })]).ok);
+  {
+    const { boundedFile } = reviewModule;
+    const manifests = ['gems.rb', 'conanfile.py', 'config/importmap.rb', 'cookbooks/web/metadata.rb', 'Project.swift', 'App/Project.swift', 'Workspace.swift', 'Tuist/Dependencies.swift', 'Tuist.swift', 'packages/ui/package.js'];
+    const judged = manifests.map((name) => judge([file(name, 1)]));
+    check('smallChange: a package manager\'s manifest with a source extension is a dependency file, at the root or in a folder, under either name of a rename',
+      manifests.every((name) => !boundedFile(name)) && judged.every((k) => !k.ok && k.why === 'a file is a dependency file')
+      && !judge([file('src/plain.rb', 1, { status: 'renamed', previous_filename: 'gems.rb' })]).ok
+      && !judge([file('config/importmap.rb', 1, { status: 'renamed', previous_filename: 'config/old.rb' })]).ok);
+    check('smallChange: plain source whose name only holds such a name is small',
+      judge([file('lib/my_gems.rb')]).ok && judge([file('src/package.json.js')]).ok && judge([file('lib/conanfile_helper.py')]).ok);
+  }
   check('smallChange: a file whose name only holds such a name is small', judge([file('src/package.json.md')]).ok && judge([file('docs/my-go.mod.md')]).ok && judge([file('docs/unlock.md')]).ok && judge([file('src/lock.js')]).ok);
   check('smallChange: a why never holds a file name', ['src/auth.js', 'package.json', 'img/logo.png'].every((name) => !judge([name === 'img/logo.png' ? noPatch : file(name)]).why.includes(name)));
 
