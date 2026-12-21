@@ -1615,9 +1615,12 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
       // A run that left no verdict artifact gave no verdict. One that left an artifact nothing can
       // be read from (expired, malformed, for another PR or head) gave a verdict that is not known,
       // and so did one old enough that its artifact may have been deleted, listed or not, and one
-      // that failed: a request fails the run, and so does an upload of its verdict that failed.
+      // that failed: a request fails the run, and so does an upload of its verdict that failed. A
+      // run's conclusion vouches for the first lens alone: the second lens's review and its upload
+      // may fail with the run a success, so for the second lens a run with none of its own verdicts
+      // holds one that is not known, whatever the run concluded.
       if (!a) {
-        if (named.length || run.conclusion !== 'success' || !young(run.at)) cut = true;
+        if (named.length || LENS || run.conclusion !== 'success' || !young(run.at)) cut = true;
         continue;
       }
       const entry = zipEntry(await ghBytes(ctx, `/repos/${repo}/actions/artifacts/${a.id}/zip`), VERDICT_FILE, LIMITS.artifactBytes);
@@ -2736,7 +2739,7 @@ const BOUNDED_FILE = /\.(md|mdx|markdown|rst|adoc|js|mjs|cjs|jsx|ts|mts|cts|tsx|
 // Files of a bounded kind by extension that a tool runs as its configuration or build, not as the
 // project's code: a setup script, a config file of a build tool (Sphinx runs a conf.py), a test
 // runner or a linter, or a file Python runs at startup.
-const TOOL_FILE = /(^|\/)(Package\.swift|build\.rs|setup\.py|conftest\.py|conf\.py|sitecustomize\.py|usercustomize\.py|noxfile\.py|fabfile\.py|[^/]*\.config\.[cm]?[jt]s|gulpfile\.[cm]?[jt]s|gruntfile\.[cm]?[jt]s|Jakefile(\.[cm]?js)?)$/i;
+const TOOL_FILE = /(^|\/)(Package\.swift|build\.rs|setup\.py|conftest\.py|conf\.py|sitecustomize\.py|usercustomize\.py|noxfile\.py|fabfile\.py|knexfile\.[cm]?[jt]s|ormconfig\.[cm]?[jt]s|[dD]angerfile\.[cm]?[jt]s|[^/]*\.conf\.[cm]?[jt]s|[^/]*\.config\.[cm]?[jt]s|gulpfile\.[cm]?[jt]s|gruntfile\.[cm]?[jt]s|Jakefile(\.[cm]?js)?)$/i;
 /**
  * Whether a file may be part of a small change: a bounded kind (BOUNDED_FILE), no tool's own file
  * (TOOL_FILE), no dependency file, on no path the deep model reads, and under no directory or name

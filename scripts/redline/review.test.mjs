@@ -424,6 +424,23 @@ console.log('\n  a fork: ci-repo and reviewer-login');
   const secondLens = lensProbe('second');
   check('as the second lens, the review and the post both read and write redline-verdict-second',
     secondLens.status === 0 && secondLens.stdout.trim() === JSON.stringify({ lens: 'second', artifact: 'redline-verdict-second', post: 'redline-verdict-second' }));
+  // The second lens's earlier verdicts, with one earlier dispatch of the pull request that succeeded
+  // and left only the first lens's verdict: the second lens's review or its upload failed, which
+  // the run's conclusion does not show.
+  const secondHistory = (artifactName) => spawnSync(process.execPath, ['--input-type=module', '-e', [
+    `const r = await import(${JSON.stringify(new URL('./review.mjs', import.meta.url).href)});`,
+    `const run = { id: 5, status: 'completed', conclusion: 'success', run_attempt: 1, event: 'workflow_dispatch', path: '.github/workflows/redline.yml', display_title: 'Redline review askalf/r#7 @ ${'a'.repeat(40)}', head_branch: 'main', actor: { login: r.DISPATCH_ACTOR }, triggering_actor: { login: r.DISPATCH_ACTOR }, repository: { full_name: 'askalf/r' }, created_at: '2026-11-08T01:00:00Z' };`,
+    `const arts = ${JSON.stringify(artifactName)} ? [{ id: 9, name: ${JSON.stringify(artifactName)}, expired: false, workflow_run: { id: 5 } }] : [];`,
+    'const json = (b) => ({ ok: true, status: 200, headers: new Headers(), json: async () => b, text: async () => JSON.stringify(b) });',
+    'const fetch = async (url) => { const p = new URL(url).pathname; return p.endsWith("/runs") ? json({ total_count: 1, workflow_runs: [run] }) : p.endsWith("/artifacts") ? json({ total_count: arts.length, artifacts: arts }) : json({ message: "no" }); };',
+    'const history = {};',
+    "await r.earlierVerdicts({ repo: 'askalf/r', pr: 7, readToken: 't', fetch, sleep: async () => {}, now: () => 0, wallNow: () => Date.parse('2026-11-09T00:00:00Z') }, { pr: { created_at: '2026-11-08T00:00:00Z', base: { repo: { default_branch: 'main' } } }, history });",
+    'console.log(JSON.stringify({ whole: history.whole }));',
+  ].join('\n')], { env: { ...process.env, REDLINE_CI_REPO: '', REDLINE_REVIEWER_LOGIN: '', REDLINE_LENS: 'second' }, encoding: 'utf8' });
+  const onlyFirst = secondHistory('redline-verdict');
+  const noneAtAll = secondHistory('');
+  check('as the second lens, an earlier run that succeeded with only the first lens\'s verdict, or none, leaves its history not whole',
+    onlyFirst.status === 0 && onlyFirst.stdout.trim() === '{"whole":false}' && noneAtAll.status === 0 && noneAtAll.stdout.trim() === '{"whole":false}');
   const badLens = lensProbe('redline-verdict');
   check('a lens that is not one stops the script as it loads', badLens.status !== 0 && /REDLINE_LENS must be empty or second/.test(badLens.stderr));
   const bad = probe({ REDLINE_CI_REPO: 'nope' });
@@ -4110,7 +4127,7 @@ console.log('\n  carried approval');
   {
     const { boundedFile } = reviewModule;
     const outsized = ['.npmrc', '.yarnrc.yml', 'pip.conf', '.gitmodules', 'setup.py', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Makefile', 'CODEOWNERS', 'docs/CODEOWNERS',
-      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm', 'docs/conf.py', 'sitecustomize.py',
+      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm', 'docs/conf.py', 'sitecustomize.py', 'knexfile.js', 'db/ormconfig.ts', 'karma.conf.js', 'dangerfile.ts',
       'requirements/base.txt', 'requirements/prod.txt', 'dev-requirements.txt', 'test-requirements.txt', 'constraints.txt', 'deps/pins.txt', 'notes.txt'];
     check('boundedFile: configuration, build, package, ownership, submodule, action and tool files, dotted paths and other kinds are not of a bounded kind',
       outsized.every((name) => !boundedFile(name)));

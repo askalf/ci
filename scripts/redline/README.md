@@ -330,7 +330,7 @@ when all of these hold:
   documentation or plain source by its extension (`.md`, `.rst`, `.js`, `.ts`, `.py`, `.go`,
   `.rs` and the like; never `.txt`, since pip reads a requirements or constraints file under any
   name), not a tool's own file (`setup.py`, a `*.config.js`, a
-  gulpfile, `Package.swift`, `build.rs`, Sphinx's `conf.py` and the like), and under no directory or name that starts with a dot. Configuration,
+  gulpfile, `Package.swift`, `build.rs`, Sphinx's `conf.py`, a `knexfile.js`, a `karma.conf.js` and the like), and under no directory or name that starts with a dot. Configuration,
   build, package-manager, ownership, submodule, workflow and action files, and every other kind,
   are always read: one line of `.npmrc` moves every install to another registry, and one of
   `CODEOWNERS` drops a required owner. A submodule pointer is always read too;
@@ -350,7 +350,9 @@ when all of these hold:
   its conclusion (cancelled, timed out) with a verdict artifact or artifacts that cannot all be
   listed, a posted review of another pull request, a verdict
   artifact that is expired, malformed or for another head, and a run with no verdict artifact
-  listed that failed (a request fails the run, and so does a verdict upload that failed) or was
+  listed that failed (a request fails the run, and so does a verdict upload that failed), that the
+  second lens reads with none of its own verdicts listed (its review and upload may fail with the
+  run a success), or that was
   made 29 days ago or more (its verdict artifact is kept 30, and once deleted is listed no more),
   may each hide a request, and the head is read;
 - a page of a listing that comes back as no list fails the run, and the posted reviews must hold
