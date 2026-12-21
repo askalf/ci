@@ -1161,6 +1161,26 @@ export function dispatchTitleRe(repo, pr) {
 }
 
 /**
+ * Whether a row of a runs listing has every field reviewRunsOf tells a run of a pull request by:
+ * its id, status, path, event, branch, title and actor, and a conclusion that is a string or
+ * null (a run not finished has none). A row that lacks one is passed over there as no run of the
+ * pull request, and it may be one. Pure.
+ */
+export function runRowWhole(r) {
+  return Number.isInteger(r?.id) && ['status', 'path', 'event', 'head_branch', 'display_title'].every((k) => typeof r[k] === 'string')
+    && typeof r.actor?.login === 'string' && (r.conclusion === null || typeof r.conclusion === 'string');
+}
+
+/**
+ * Whether the posted reviews came back whole: fewer rows than the listing reads at most, each
+ * with the state and the author a round is counted from. Pure.
+ */
+export const POSTED_REVIEWS_MAX = 3000;
+export function reviewsWhole(rows) {
+  return Array.isArray(rows) && rows.length < POSTED_REVIEWS_MAX && rows.every((r) => typeof r?.state === 'string' && typeof r?.user?.login === 'string');
+}
+
+/**
  * The finished dispatched Redline runs of this PR among a repository's runs of redline.yml, in
  * the order given (the API lists newest first), each { id, head, url, at }: a workflow_dispatch
  * by DISPATCH_ACTOR, of redline.yml, on the default branch, titled for this PR and a head. Such a
@@ -1248,14 +1268,17 @@ export async function ghBytes(ctx, path, maxBytes = LIMITS.artifactBytes) {
  * artifact read that fails leaves the rest unread and is logged, never a failed review.
  *
  * `history.whole` says whether the search read all it looks for. It is false until the search
- * ends with nothing left unknown, so whatever stops it early leaves it false. It is true only
- * when the default branch is known; every listing of runs came back as a list, each row with an
- * id, and none failed or lacked creation times; neither the listings nor the runs kept were cut
- * at their limits; every run's artifacts came back as a list of all of them; every artifact read
- * succeeded; and every verdict artifact a run left gave its verdict: one that is expired,
+ * ends with nothing left unknown, so whatever stops it early leaves it false, and it is true
+ * only on evidence that each answer was whole. The default branch is known. Every listing of
+ * runs came back as a list whose length is the one GitHub's count for that query gives for that
+ * page, each row with the fields a run is told by (runRowWhole), and none failed or lacked
+ * creation times. Neither the listings nor the runs kept were cut at their limits. Every run's
+ * artifacts came back as a list as long as its count, each with a name. Every artifact read
+ * succeeded. And every verdict artifact a run left gave its verdict: one that is expired,
  * malformed, or for another PR or head holds a verdict that is not known. An answer that is not
- * a list is never taken for an empty one. A caller that gives an approval on the absence of an
- * earlier request (the approval of a small change) asks for it.
+ * a list is never taken for an empty one. The rows an answer does give are read as before. A
+ * caller that gives an approval on the absence of an earlier request (the approval of a small
+ * change) asks for it.
  */
 export async function earlierVerdicts(ctx, { pr, history = {} }) {
   const { repo, pr: n } = ctx;
@@ -1302,10 +1325,18 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
         break;
       }
       const rows = listed.workflow_runs;
+      // The count GitHub gives for the query says how many rows this page holds. A page with any
+      // other number of rows, or an answer with no count, does not show that it listed them all.
+      const ahead = second ? (page - 1) * 100 : 0;
+      if (!Number.isInteger(listed.total_count) || rows.length !== Math.min(100, Math.max(0, listed.total_count - ahead))) {
+        ctx.log?.(`earlier verdicts: listing ${listing} of runs gave ${rows.length} run(s) and no count that fits them; the runs it gave are read`);
+        cut = true;
+      }
       const fresh = [];
       for (const r of rows) {
-        // A row with no id cannot be read, and may be a run of this PR.
-        if (!Number.isInteger(r?.id)) { cut = true; continue; }
+        // A row that lacks what tells whose run it is may be a run of this PR.
+        if (!runRowWhole(r)) cut = true;
+        if (!Number.isInteger(r?.id)) continue;
         if (listedIds.has(r.id)) continue;
         listedIds.add(r.id);
         fresh.push(r);
@@ -1351,9 +1382,10 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
     if (!ended || runs.length > LIMITS.earlierRuns) cut = true;
     for (const run of runs.slice(0, LIMITS.earlierRuns)) {
       const arts = await gh(ctx, `/repos/${repo}/actions/runs/${run.id}/artifacts?per_page=100`);
-      // Only a list of all the run's artifacts shows that it left no verdict: an answer with no
-      // list, or with fewer artifacts than the count it gives, says nothing of the rest.
-      if (!Array.isArray(arts?.artifacts) || !Number.isInteger(arts.total_count) || arts.total_count > arts.artifacts.length) {
+      // Only a list of all the run's artifacts, each with its name, shows that it left no
+      // verdict: an answer with no list, with a count that is not the number of artifacts it
+      // lists, or with an artifact that has no name says nothing of the rest.
+      if (!Array.isArray(arts?.artifacts) || arts.total_count !== arts.artifacts.length || !arts.artifacts.every((x) => typeof x?.name === 'string')) {
         ctx.log?.(`earlier verdicts: the artifacts of run ${run.id} were not all listed; its verdict, if any, is not read`);
         cut = true;
         if (!Array.isArray(arts?.artifacts)) continue;
@@ -2425,8 +2457,10 @@ const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\
  * `limit` lines in all, and touches no path the deep model reads (DEEP_PATH, under either name
  * of a rename) and no dependency file. A file with no patch (a binary file, a rename or a mode
  * change alone, a diff too large to show) is not counted, so the change is not small. `files` is
- * the diff of the head an approval would name (headDiff). A why names a count or a kind and never
- * a file, since a file name is the author's. Pure.
+ * the diff of the head an approval would name (headDiff). It must be the whole diff: the pull
+ * request gives its own counts (changed_files, additions, deletions), and a diff with another
+ * number of files or of changed lines, or a pull request with no counts, is not small. A why
+ * names a count or a kind and never a file, since a file name is the author's. Pure.
  */
 export function smallChange({ pr, repo, files, limit }) {
   const no = (why, lines = 0) => ({ ok: false, lines, why });
@@ -2442,6 +2476,9 @@ export function smallChange({ pr, repo, files, limit }) {
     if (names.some((x) => DEPENDENCY_FILE.test(x))) return no('a file is a dependency file');
     lines += f.changes;
   }
+  // The diff is whole only when it holds the files and the lines the pull request counts.
+  if (![pr.changed_files, pr.additions, pr.deletions].every((x) => Number.isInteger(x) && x >= 0)) return no('the pull request gives no count of its files and lines', lines);
+  if (files.length !== pr.changed_files || lines !== pr.additions + pr.deletions) return no('the diff does not hold the files and lines the pull request counts', lines);
   return lines < limit ? { ok: true, lines, why: '' } : no(`the diff changes ${lines} lines, and a small change is fewer than ${limit}`, lines);
 }
 
@@ -2846,11 +2883,14 @@ export async function runReview(ctx) {
   // A host that sets REDLINE_SMALL_LINES has a small change approved here, with no model call
   // (smallChange). A pull request Redline has asked to change is read, since what it asked for
   // may sit in the lines that are left, and so is a re-read: a person asked for a model's read.
-  // That no change was asked is only known when the earlier verdicts were all read
-  // (history.whole): a listing or an artifact that failed may hold a request, so the head is read.
-  // The change is measured on the diff of the head the approval names, not on the PR's file list.
+  // That no change was asked is only known when the earlier verdicts were all read: the posted
+  // reviews (reviewsWhole) and the runs' verdicts (history.whole). A listing or an artifact that
+  // failed or came back short may hold a request, so the head is read.
+  // The change is measured on the diff of the head the approval names, not on the PR's file list,
+  // and that diff must hold the files and lines the pull request counts (smallChange).
   if (ctx.smallLines > 0 && !ctx.reread && rounds === 0) {
-    const diff = history.whole ? await headDiff(ctx, pr.base.sha, headSha) : { why: 'the earlier verdicts of this pull request could not all be read' };
+    const known = history.whole && reviewsWhole(postedReviews);
+    const diff = known ? await headDiff(ctx, pr.base.sha, headSha) : { why: 'the earlier verdicts of this pull request could not all be read' };
     const small = diff.files ? smallChange({ pr, repo, files: diff.files, limit: ctx.smallLines }) : { ok: false, why: diff.why };
     if (small.ok) {
       const body = renderSmallApprovalBody({ lines: small.lines, files: diff.files.length, limit: ctx.smallLines }, headSha);

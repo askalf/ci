@@ -306,15 +306,18 @@ when all of these hold:
 - the diff of the head shows a patch and a count of changed lines for every file, and changes
   fewer lines in all than the number set. A binary file, a rename or a mode change alone, and a
   diff too large to show have no patch, so a change with one is read;
+- that diff holds as many files and changed lines as the pull request itself counts. A diff that
+  came back short is not measured, and the head is read;
 - no file, under either name of a rename, is on a path the deep model reads, or is a dependency
   file (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, any file
   named `*.lock`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `go.mod`, `go.sum`,
   `Cargo.toml`, `Gemfile`, `composer.json`);
 - Redline has asked for no change on the pull request since its last approval, and the run is
-  not a re-read. The earlier verdicts must all have been read for that: when a listing of the
-  runs or of a run's artifacts failed, came back as no list or was cut short, or a run left a
-  verdict artifact that is expired, malformed or for another head, a request may be among them,
-  and the head is read.
+  not a re-read. The earlier verdicts must all have been read for that, and only an answer that
+  shows it is whole counts as read: a listing of the posted reviews, of the runs or of a run's
+  artifacts that failed, came back as no list, holds another number of rows than the count
+  GitHub gives with it, or has a row without the fields it is told by, and a verdict artifact
+  that is expired, malformed or for another head, may each hide a request, and the head is read.
 
 Anything else is read as before. The approval opens with "Small change approval" and says no
 model read the head. It is not a deterministic approval: it stands as Redline's verdict at the

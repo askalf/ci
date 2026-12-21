@@ -461,8 +461,10 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
-function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [], diff = null } = {}) {
+function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [], diff = null, counts } = {}) {
   const calls = { posted: [], model: [], keys: [], sleeps: 0 };
+  // What the pull request counts of itself: counts as given, null for none, or else those of files when a list.
+  const prCounts = counts === null ? {} : counts ?? (Array.isArray(files) ? { changed_files: files.length, additions: files.reduce((n, f) => n + (Number.isInteger(f?.changes) ? f.changes : 0), 0), deletions: 0 } : {});
   let headReads = 0;
   const json = (body, status = 200, headers = {}) => ({ ok: status < 300, status, headers: new Headers(headers), json: async () => body, text: async () => JSON.stringify(body) });
   const fetch = async (url, init = {}) => {
@@ -484,7 +486,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     }
     const p = u.pathname;
     if (init.method === 'POST' && p.endsWith('/reviews')) { const b = JSON.parse(init.body); calls.posted.push({ ...b, auth: init.headers.authorization }); return json({ html_url: 'https://x/review/1' }); }
-    if (/\/pulls\/7$/.test(p)) { const sha = heads[Math.min(headReads++, heads.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, ...(association === null ? {} : { author_association: association }), head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: 'main', sha: BASE, repo: { full_name: 'askalf/r', default_branch: 'main' } } }); }
+    if (/\/pulls\/7$/.test(p)) { const sha = heads[Math.min(headReads++, heads.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, ...prCounts, ...(association === null ? {} : { author_association: association }), head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: 'main', sha: BASE, repo: { full_name: 'askalf/r', default_branch: 'main' } } }); }
     if (p.endsWith('/reviews')) return json(u.searchParams.get('page') === '1' ? reviews : []);
     // trust: null for no entry at the path, a text for a regular file holding it, a number for that
     // status, { file } for that entry as GraphQL gives one, anything else as the whole answer.
@@ -2891,6 +2893,25 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const noRuns = await read({ runs: { raw: {} } });
     const noId = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), id: undefined }] } } });
     check('a listing of runs that comes back as no list, or with a row that has no id, leaves the history not whole', noRuns.whole === false && noId.whole === false);
+    const shortPage = await read({ runs: { raw: { total_count: 1, workflow_runs: [] } } });
+    const noTotal = await read({ runs: { raw: { workflow_runs: [] } } });
+    const emptyPage = await read({ runs: { raw: { total_count: 0, workflow_runs: [] } } });
+    check('a first page that reports one run and returns none, or gives no count, leaves the history not whole; a count of none with no rows is whole',
+      shortPage.whole === false && noTotal.whole === false && emptyPage.whole === true);
+    const noTitle = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), display_title: undefined }] } } });
+    const noActor = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), actor: null }] } } });
+    const nullRow = await read({ runs: { raw: { total_count: 1, workflow_runs: [null] } } });
+    check('a run row without its title or its actor, or a row that is no row, leaves the history not whole', noTitle.whole === false && noActor.whole === false && nullRow.whole === false);
+    const nullArtifact = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 1, artifacts: [null] } } } });
+    const noName = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 1, artifacts: [{ id: 101, expired: false }] } } } });
+    const overCount = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 0, artifacts: art(1) } } }, zips: zipsOf([1]) });
+    check('an artifact that is no row or has no name, or a list longer than its count, leaves the history not whole', nullArtifact.whole === false && noName.whole === false && overCount.whole === false && overCount.got === 1);
+    const { runRowWhole, reviewsWhole, POSTED_REVIEWS_MAX } = reviewModule;
+    check('runRowWhole: a finished run and one not finished are whole; a row without an id is not', runRowWhole(run(1)) && runRowWhole({ ...run(1), status: 'in_progress', conclusion: null }) && !runRowWhole({ ...run(1), id: '1' }) && !runRowWhole({ ...run(1), conclusion: undefined }) && !runRowWhole(undefined));
+    const row = { state: 'COMMENTED', user: { login: 'someone' } };
+    check('reviewsWhole: rows with a state and an author are whole; a row without either, a list at the limit, or no list is not',
+      reviewsWhole([]) && reviewsWhole([row]) && !reviewsWhole([row, {}]) && !reviewsWhole([{ ...row, user: null }]) && !reviewsWhole([{ ...row, state: undefined }]) && !reviewsWhole(null)
+      && !reviewsWhole(Array.from({ length: POSTED_REVIEWS_MAX }, () => row)) && reviewsWhole(Array.from({ length: POSTED_REVIEWS_MAX - 1 }, () => row)));
     check('nor does one that is not JSON, one for another head, or one that expired; an artifact of another name is no verdict artifact',
       notJson.whole === false && notJson.got === 0 && otherHead.whole === false && otherHead.got === 0 && expired.whole === false && expired.got === 0 && otherName.whole === true && otherName.got === 0);
   }
@@ -3833,7 +3854,9 @@ console.log('\n  carried approval');
   const { smallChange, smallLinesOf, renderSmallApprovalBody, isSmallApproval, SMALL_APPROVAL, SMALL_LINES_KEY, lastJudged, verdictAtHead, withModelsFile, isDeterministicApproval } = reviewModule;
   const file = (filename, changes = 3, more = {}) => ({ filename, status: 'modified', additions: changes, deletions: 0, changes, patch: PATCH, ...more });
   const ours = { author_association: 'COLLABORATOR', head: { repo: { full_name: 'askalf/r' } } };
-  const judge = (files, pr = ours, limit = 30) => smallChange({ pr, repo: 'askalf/r', files, limit });
+  // The pull request counts what the diff holds, unless a case says otherwise.
+  const countsOf = (files) => ({ changed_files: Array.isArray(files) ? files.length : 0, additions: Array.isArray(files) ? files.reduce((n, f) => n + (Number.isInteger(f?.changes) ? f.changes : 0), 0) : 0, deletions: 0 });
+  const judge = (files, pr = ours, limit = 30) => smallChange({ pr: { ...countsOf(files), ...pr }, repo: 'askalf/r', files, limit });
   const small = judge([file('src/b.js', 20), file('docs/a.md', 9)]);
   check('smallChange: a first-party change of 29 lines against a limit of 30 is small, and says how many lines', small.ok && small.lines === 29 && small.why === '');
   const even = judge([file('src/b.js', 20), file('docs/a.md', 10)]);
@@ -3844,6 +3867,14 @@ console.log('\n  carried approval');
     ['CONTRIBUTOR', 'NONE', 'FIRST_TIME_CONTRIBUTOR', undefined].every((a) => !judge([file('src/b.js')], { ...ours, author_association: a }).ok)
     && ['OWNER', 'MEMBER', 'COLLABORATOR'].every((a) => judge([file('src/b.js')], { ...ours, author_association: a }).ok));
   check('smallChange: a diff with no file is not small', !judge([]).ok && !judge(null).ok);
+  const two = [file('README.md', 1), file('src/b.js', 2)];
+  check('smallChange: a diff that holds fewer files than the pull request counts is not small, and the why names no file',
+    judge(two).ok && !judge([two[0]], { ...ours, ...countsOf(two) }).ok && judge([two[0]], { ...ours, ...countsOf(two) }).why === 'the diff does not hold the files and lines the pull request counts');
+  check('smallChange: nor is one whose changed lines are not the additions and deletions the pull request counts',
+    !judge(two, { ...ours, changed_files: 2, additions: 40, deletions: 2 }).ok && judge(two, { ...ours, changed_files: 2, additions: 1, deletions: 2 }).ok);
+  check('smallChange: a pull request that gives no count, or one that is no whole number, is not small',
+    !smallChange({ pr: ours, repo: 'askalf/r', files: two, limit: 30 }).ok && smallChange({ pr: ours, repo: 'askalf/r', files: two, limit: 30 }).why === 'the pull request gives no count of its files and lines'
+    && !judge(two, { ...ours, changed_files: '2' }).ok && !judge(two, { ...ours, additions: undefined }).ok && !judge(two, { ...ours, deletions: -1 }).ok);
   const noPatch = file('img/logo.png', 0); delete noPatch.patch;
   const noCount = file('src/b.js'); delete noCount.changes;
   check('smallChange: a file with no patch, or with no count of changed lines, is not small', !judge([file('src/b.js'), noPatch]).ok && !judge([noCount]).ok && !judge([file('src/b.js', -1)]).ok && !judge([file('src/b.js', 1.5)]).ok);
@@ -3936,6 +3967,18 @@ console.log('\n  carried approval');
     const garbled = world(opts({ runs: [asRun], artifacts: { 11: [{ id: 111, name: reviewModule.VERDICT_ARTIFACT, expired: false }] }, zips: { 111: Buffer.from('not a zip at all') } }));
     const rg = await runReview({ ...garbled.ctx, smallLines: 30 });
     check('and when a run\'s verdict artifact downloads but cannot be read', rg.outcome === 'posted' && garbled.calls.model.length === 1 && (garbled.calls.headDiffs ?? 0) === 0);
+    const shortRuns = world(opts({ runs: { raw: { total_count: 1, workflow_runs: [] } } }));
+    const rs = await runReview({ ...shortRuns.ctx, smallLines: 30 });
+    check('and when the first page of runs reports one run and returns none', rs.outcome === 'posted' && shortRuns.calls.model.length === 1 && (shortRuns.calls.headDiffs ?? 0) === 0);
+    const oddReview = world(opts({ reviews: [{ id: 5, body: 'x' }] }));
+    const ro = await runReview({ ...oddReview.ctx, smallLines: 30 });
+    check('and when a posted review has no state and no author', ro.outcome === 'posted' && oddReview.calls.model.length === 1 && (oddReview.calls.headDiffs ?? 0) === 0);
+    const missing = world(opts({ files: [file('README.md', 1), file('src/b.js', 2)], diff: [file('README.md', 1)] }));
+    const rm = await runReview({ ...missing.ctx, smallLines: 30 });
+    check('a compare that gives one of the two files the pull request counts is not measured: the model reads the head', rm.outcome === 'posted' && missing.calls.model.length === 1 && missing.calls.headDiffs === 1);
+    const uncounted = world(opts({ counts: null }));
+    const rc = await runReview({ ...uncounted.ctx, smallLines: 30 });
+    check('and so is the head of a pull request that gives no counts', rc.outcome === 'posted' && uncounted.calls.model.length === 1);
     const unlisted = world(opts({ runs: [asRun], artifacts: { 11: { raw: {} } } }));
     const ru = await runReview({ ...unlisted.ctx, smallLines: 30 });
     check('and when a run\'s artifacts come back as no list at all', ru.outcome === 'posted' && unlisted.calls.model.length === 1 && (unlisted.calls.headDiffs ?? 0) === 0);
@@ -3970,7 +4013,7 @@ console.log('\n  carried approval');
     check('and so is a one-line change of package.json', rd.outcome === 'posted' && dep.calls.model.length === 1);
   }
   {
-    const { ctx, calls } = world(opts({ diff: [file('src/b.js', 4), file('src/c.js', 40)] }));
+    const { ctx, calls } = world(opts({ diff: [file('src/b.js', 4), file('src/c.js', 40)], counts: { changed_files: 2, additions: 44, deletions: 0 } }));
     const r = await runReview({ ...ctx, smallLines: 30 });
     check('the change is measured on the diff of the head, not on the PR\'s file list', r.outcome === 'posted' && calls.model.length === 1 && calls.headDiffs === 1);
     const down = world(opts({ diff: 502 }));
