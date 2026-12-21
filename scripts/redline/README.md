@@ -361,8 +361,9 @@ when all of these hold:
 Anything else is read as before. The approval opens with "Small change approval" and says no
 model read the head. It names the base it was measured on, ref and commit, in a marker; the post
 job posts it only while every read it makes of the pull request shows that base, and a later run
-at the same head takes it as the standing verdict only on that base and only with no request of
-Redline's at that head, posted or in a run's artifact; otherwise the head is read again. In the
+at the same head takes it as the standing verdict only on that base and only when every check
+above on the history still holds (no request of Redline's at that head, posted or in a run's
+artifact, among them), with the limit still set; otherwise the head is read again. In the
 post job a small change approval keeps out only another small change approval on the same base,
 never a model's verdict, so the read that replaces it is posted. Every time a listing gives (a review's submission time, a
 run's creation time) must be whole, as GitHub writes it, for the history to count as read. It is not a deterministic approval: it stands as Redline's verdict at the

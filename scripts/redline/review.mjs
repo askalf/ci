@@ -3075,22 +3075,31 @@ export async function runReview(ctx) {
   const history = {};
   const fromRuns = await earlierVerdicts(ctx, { pr, history });
   const reviews = mergeVerdicts(postedReviews, fromRuns);
+  // Why the history does not show that Redline asked this pull request for no change it has not
+  // answered, or '' when it does. Both the approval of a small change and the reuse of one at this
+  // head rest on it, so neither is given on less.
+  const smallWhy = !smallAsked ? 'no small change limit is set, or this is a re-read'
+    : !smallReadable ? 'this repository is reviewed on pull_request too, and those runs\' verdicts are in no history read here'
+      : !identity.ok ? identity.why
+        : !(history.whole && reviewsWhole(postedReviews, { repo, pr: n }) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
+          : hiddenRequest(postedReviews, fromRuns) ? 'Redline asked for changes at a head it also approved'
+            : !unfinished.whole ? 'the unfinished runs of this pull request could not all be listed'
+              : unfinished.pending ? 'a run of this pull request at another head is not finished' : '';
   // A re-read reviews the head again: the verdict standing there is the one being reconsidered. A
   // standing verdict is written to verdict.json too, so this run carries it like the run that made
   // it; a dry run writes nothing. The copy says when the verdict was first given (standing_since),
   // so it keeps that verdict's place among the pull request's verdicts (verdictRecord).
-  // A small change approval stands only on the base it was measured on: a retarget, or a new base
-  // commit, may have brought other files into the pull request, so the head is measured again. Nor
-  // does it stand beside a request at the same head, posted or only in a run's artifact, whatever
-  // their dates: a re-read dispatched before it posted is dated before it, though it answered
-  // after. The head is then read again.
+  // A small change approval stands only on the base it was measured on (a retarget, or a new base
+  // commit, may have brought other files into the pull request), and only on a history as whole
+  // as the one it was given on (smallWhy): a request beside it at this head, posted or only in a
+  // run's artifact, or a history that cannot all be read, may mean it no longer holds. The head is
+  // then read again.
   const atHead = ctx.reread ? null : verdictAtHead(reviews, headSha);
   const smallAtHead = atHead !== null && isSmallApproval(atHead);
   const otherBase = smallAtHead && !sameSmallBase(smallApprovalBase(atHead.body), pr.base);
-  const askedHere = smallAtHead && [...postedReviews, ...fromRuns].some((r) => String(r?.user?.login ?? '').toLowerCase() === REVIEWER_LOGIN && r.state === 'CHANGES_REQUESTED' && r.commit_id === headSha);
-  const standing = otherBase || askedHere ? null : atHead;
+  const standing = smallAtHead && (otherBase || smallWhy) ? null : atHead;
   if (otherBase) ctx.log?.('the small change approval at this head was measured on another base; it does not stand');
-  else if (askedHere) ctx.log?.('Redline asked for changes at this head, where a small change approval was posted; the approval does not stand');
+  else if (smallAtHead && smallWhy) ctx.log?.(`the small change approval at this head does not stand: ${smallWhy}`);
   if (standing) {
     const verdict = standing.state === 'APPROVED' ? 'APPROVE' : 'REQUEST_CHANGES';
     const record = !ctx.dryRun && typeof standing.body === 'string' && standing.body.trim()
@@ -3173,12 +3182,7 @@ export async function runReview(ctx) {
   // The change is measured on the diff of the head the approval names, not on the PR's file list,
   // and that diff must hold the files and lines the pull request counts (smallChange).
   if (smallAsked && rounds === 0) {
-    const why = !smallReadable ? 'this repository is reviewed on pull_request too, and those runs\' verdicts are in no history read here'
-      : !identity.ok ? identity.why
-      : !(history.whole && reviewsWhole(postedReviews, { repo, pr: n }) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
-      : hiddenRequest(postedReviews, fromRuns) ? 'Redline asked for changes at a head it also approved'
-      : !unfinished.whole ? 'the unfinished runs of this pull request could not all be listed'
-        : unfinished.pending ? 'a run of this pull request at another head is not finished' : '';
+    const why = smallWhy;
     const diff = why ? { why } : await headDiff(ctx, pr.base.sha, headSha);
     const small = !diff.files ? { ok: false, why: diff.why }
       : !diff.named ? { ok: false, why: 'the diff does not show it is the comparison of the base and the head' }

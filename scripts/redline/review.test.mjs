@@ -3001,8 +3001,17 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       const again = world({ reviews: [smallAtHead], runs: [run(1, { display_title: title(HEAD, ' (re-read)') })], artifacts: artsOf([1]), zips: { 101: makeZip('verdict.json', JSON.stringify(vr(HEAD))) }, files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
       const againLines = [];
       const ra = await runReview({ ...again.ctx, smallLines: 30, log: (l) => againLines.push(l) });
+      // The same repeat, the newer request's artifacts unreadable: the older approval is not handed back either.
+      const unread = world({ reviews: [smallAtHead], runs: [run(1, { display_title: title(HEAD, ' (re-read)') })], artifacts: { 1: { raw: { total_count: 1 } } }, files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const unreadLines = [];
+      const ru = await runReview({ ...unread.ctx, smallLines: 30, log: (l) => unreadLines.push(l) });
+      check('a repeat run whose newer request cannot be read does not hand back the older small change approval: the head is read again',
+        ru.outcome === 'posted' && unread.calls.model.length === 1 && unreadLines.includes('the small change approval at this head does not stand: the earlier verdicts of this pull request could not all be read'));
+      const off = world({ reviews: [smallAtHead], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const ro = await runReview({ ...off.ctx, smallLines: 0 });
+      check('nor does a host that no longer sets the limit hand it back', ro.outcome === 'posted' && off.calls.model.length === 1);
       check('a repeat run at the head of that small change approval does not hand it back: the head is read again',
-        ra.outcome === 'posted' && again.calls.model.length === 1 && againLines.includes('Redline asked for changes at this head, where a small change approval was posted; the approval does not stand'));
+        ra.outcome === 'posted' && again.calls.model.length === 1 && againLines.includes('the small change approval at this head does not stand: Redline asked for changes at a head it also approved'));
       const { hiddenRequest } = reviewModule;
       check('hiddenRequest: a request at a head holding a small change approval is hidden whichever is dated first',
         hiddenRequest([smallAt1], [{ ...smallAt1, state: 'CHANGES_REQUESTED', body: 'asked', submitted_at: '2026-11-08T01:00:00Z', from_run: true }])
@@ -4302,7 +4311,7 @@ console.log('\n  carried approval');
       && await whole(world({ runs: null })) === false && await whole(world({ runs: [asRun], artifacts: { 11: 500 } })) === false && await whole(world({}), { created_at: prOf.created_at, base: { repo: {} } }) === false);
   }
   {
-    const { ctx, calls } = world(opts({ reviews: [asReview()] }));
+    const { ctx, calls } = world(opts({ reviews: [{ ...asReview(), id: 9 }] }));
     const r = await runReview({ ...ctx, smallLines: 30 });
     check('a run at a head that holds the approval gives it once: nothing is posted again', r.outcome === 'existing' && r.verdict === 'APPROVE' && calls.posted.length === 0 && calls.model.length === 0);
   }
