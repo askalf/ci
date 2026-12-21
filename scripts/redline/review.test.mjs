@@ -2951,6 +2951,13 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const tooOld = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), created_at: '2026-11-07T00:00:00Z' }] } } });
     check('earlierVerdicts: a run in the completed-runs listing that says it is in progress, or one made before the window asked for, leaves the history not whole',
       unfinished.whole === false && tooOld.whole === false);
+    // 101 runs of another pull request, each listed whole: more than one page holds.
+    const many = Array.from({ length: 101 }, (_, i) => run(1, { id: 1000 + i, display_title: `Redline review askalf/r#8 @ ${sha(1)}`, created_at: new Date(Date.parse('2026-11-08T01:00:00Z') + i * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z') }));
+    const overPage = await read({ runs: many });
+    const fewer = await read({ runs: many.slice(0, 99) });
+    const negative = await read({ runs: { raw: { total_count: -1, workflow_runs: [] } } });
+    check('earlierVerdicts: a search over more than one page of runs is read but not whole; one page of 99 is whole; a negative count is not',
+      overPage.whole === false && fewer.whole === true && negative.whole === false);
     const { dispatchRowWhole } = reviewModule;
     const q = { repo: 'askalf/r', defaultBranch: 'main' };
     check('dispatchRowWhole: a status or a window of creation times the query names must hold; one it does not name is not asked',
@@ -3973,6 +3980,9 @@ console.log('\n  carried approval');
     const copiedNoOld = judge([file('src/plain.js', 3, { status: 'copied', previous_filename: null })]);
     check('smallChange: an edited rename or a copy that does not name the file it came from is not small, and says so',
       !renamedNoOld.ok && !renamedEmptyOld.ok && !copiedNoOld.ok && renamedNoOld.why === 'a renamed or copied file does not name the file it came from');
+    const modifiedFromAuth = judge([file('src/plain.js', 3, { previous_filename: 'src/auth.js' })]);
+    check('smallChange: a modified file that names a file it came from contradicts its status and is not small, whatever that name',
+      !modifiedFromAuth.ok && modifiedFromAuth.why === 'a file that is no rename or copy names a file it came from' && !judge([file('src/plain.js', 3, { previous_filename: 'src/old.js' })]).ok);
     check('smallChange: an edited rename that names a plain file it came from is small', judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: 'src/old.js' })]).ok);
     const noName = judge([file('', 3)]);
     const noStatus = judge([file('src/plain.js', 3, { status: undefined })]);

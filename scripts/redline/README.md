@@ -309,8 +309,8 @@ when all of these hold:
   have no patch or an empty one, so a change with one is read;
 - that diff holds as many files and changed lines as the pull request itself counts, and no file
   twice. A diff that came back short is not measured, and the head is read;
-- every file has a name and a status GitHub gives, and a renamed or copied file names the file
-  it came from; a diff that does not is read;
+- every file has a name and a status GitHub gives, a renamed or copied file names the file it
+  came from, and no other file names one; a diff that does not is read;
 - no file, under either name of a rename, is on a path the deep model reads, or is a dependency
   file (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, any file
   named `*.lock`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `go.mod`, `go.sum`,
@@ -331,6 +331,9 @@ when all of these hold:
   GitHub gives no count for them;
 - the pull request's base is the same ref and commit when the approval is given as when the diff
   was measured; a retarget or a new base commit in between stops the run;
+- the dispatched runs of redline.yml made since the pull request opened fit on one page of the
+  listing (fewer than 100): a search over more pages cannot show that no run fell between two of
+  them, so on a repository that busy the head is read;
 - no re-read asked for changes at a head after the approval posted there with its request left
   unposted (a post that failed): the posted approval still stands at that head, but the pull
   request was asked to change;

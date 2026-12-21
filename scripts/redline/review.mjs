@@ -1444,8 +1444,15 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
       // The count GitHub gives for the query says how many rows this page holds. A page with any
       // other number of rows, or an answer with no count, does not show that it listed them all.
       const ahead = second ? (page - 1) * 100 : 0;
-      if (!Number.isInteger(listed.total_count) || rows.length !== Math.min(100, Math.max(0, listed.total_count - ahead))) {
+      if (!Number.isInteger(listed.total_count) || listed.total_count < 0 || rows.length !== Math.min(100, Math.max(0, listed.total_count - ahead))) {
         ctx.log?.(`earlier verdicts: listing ${listing} of runs gave ${rows.length} run(s) and no count that fits them; the runs it gave are read`);
+        cut = true;
+      }
+      // The history is whole only when the first listing holds every run its count names: a search
+      // over more than one page cannot show that no run fell between two of them. The verdicts on
+      // later pages are still read, for the rounds and the cap.
+      if (listing === 1 && !(Number.isInteger(listed.total_count) && listed.total_count < 100)) {
+        ctx.log?.('earlier verdicts: more runs than one page holds; the history is read, but not as whole');
         cut = true;
       }
       const fresh = [];
@@ -2645,9 +2652,11 @@ export function smallChange({ pr, repo, files, limit }) {
   let lines = 0;
   for (const f of files) {
     if (typeof f?.filename !== 'string' || f.filename === '' || !FILE_STATUSES.has(f.status)) return no('a file has no name or no known status');
-    // A rename or a copy names the file it came from; one that does not cannot have that path checked.
+    // A rename or a copy names the file it came from; one that does not cannot have that path
+    // checked. Any other file names none, and one that does contradicts its status.
     const moved = f.status === 'renamed' || f.status === 'copied';
     if (moved && (typeof f.previous_filename !== 'string' || f.previous_filename === '')) return no('a renamed or copied file does not name the file it came from');
+    if (!moved && f.previous_filename !== undefined) return no('a file that is no rename or copy names a file it came from');
     const names = moved ? [f.filename, f.previous_filename] : [f.filename];
     if (!patchShows(f)) return no('a file has no patch that shows its counted lines');
     if (names.some((x) => DEEP_PATH.test(x))) return no('a file is on a path the deep model reads');
