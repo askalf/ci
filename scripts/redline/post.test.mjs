@@ -469,9 +469,16 @@ console.log('\n  postRun, pull_request');
   check('a request at the head of a small change approval measured on another base is posted in its place',
     outReplace[0].outcome === 'posted' && wReplace.posts().length === 1);
   const sameBase = { ...oldApproval, body: small.body };
-  check('standingAtHead: a small change approval stands on its own base only; any other review stands',
-    standingAtHead([oldApproval], measured).length === 0 && standingAtHead([sameBase], measured).length === 1
-    && standingAtHead([{ ...oldApproval, body: '**Verdict: approve.** Fine.' }], measured).length === 1);
+  check('standingAtHead: a small change approval keeps out only another small change approval, and only on its own base; any other review keeps out every post',
+    standingAtHead([oldApproval], measured, true).length === 0 && standingAtHead([sameBase], measured, true).length === 1
+    && standingAtHead([sameBase], measured).length === 0 && standingAtHead([{ ...oldApproval, body: '**Verdict: approve.** Fine.' }], measured).length === 1);
+  // A small change approval on this base at the head, and a fresh model read there asking for changes (review.mjs read the head again).
+  const wFresh = world({ verdict: request, run: prRunRaw({ conclusion: 'failure' }), pr: onBase, prs: [onBase, onBase], reviews: [[sameBase]] });
+  const outFresh = await postRun(wFresh.ctx);
+  check('a model\'s request at the head of a small change approval on the same base is posted', outFresh[0].outcome === 'posted' && wFresh.posts().length === 1);
+  const wTwice = world({ verdict: small, pr: onBase, prs: [onBase, onBase], reviews: [[], [sameBase]] });
+  const outTwice = await postRun(wTwice.ctx);
+  check('a small change approval is not posted twice: one on the same base that landed while this run read keeps it out', outTwice[0].outcome === 'skipped' && wTwice.posts().length === 0);
   const w3 = world({ prs: [pr, { ...pr, state: 'closed' }] });
   const out3 = await postRun(w3.ctx);
   check('a PR closed while this one read stops the post', out3[0].outcome === 'skipped' && /state changed/.test(out3[0].reason) && w3.posts().length === 0);

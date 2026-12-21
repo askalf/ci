@@ -146,13 +146,15 @@ const short = (sha) => String(sha ?? '').slice(0, 7);
  * the head.
  */
 /**
- * Of the reviewer's reviews at the head, the ones that stand there on the pull request's base: a
- * small change approval measured on another base (review.mjs, smallApprovalBase and
- * sameSmallBase) does not stand, as it does not for review.mjs, so a review that replaces it is
- * posted. Pure.
+ * Of the reviewer's reviews at the head, the ones that keep another from being posted there. A
+ * small change approval read nothing, so it never keeps a model's verdict out: review.mjs reads a
+ * head again when its small approval does not stand (another base, or a request at that head),
+ * and that read is posted. It keeps out only another small change approval, and only one measured
+ * on the pull request's base (review.mjs, smallApprovalBase and sameSmallBase). `smallToo` says
+ * the review to post is a small change approval. Pure.
  */
-export function standingAtHead(mine, base) {
-  return mine.filter((r) => !isSmallApproval(r) || sameSmallBase(smallApprovalBase(r.body), base));
+export function standingAtHead(mine, base, smallToo = false) {
+  return mine.filter((r) => !isSmallApproval(r) || (smallToo && sameSmallBase(smallApprovalBase(r.body), base)));
 }
 
 export function ruleNotYetReviewed({ prHead, reviewsAtHead, reviewsSinceRun = 0, reread = false }) {
@@ -595,12 +597,12 @@ async function decideAndPost(ctx, run, number, mode, defaultBranch, reread) {
     defaultBranch, run,
   };
   let d;
-  const reviewsNow = async () => {
+  const reviewsNow = async (smallToo = false) => {
     const mine = await reviewerReviews(ctx, number, facts.prHead);
     if (mine === null) return retry('could not read the reviews');
     return ruleNotYetReviewed({
       prHead: facts.prHead, reread,
-      reviewsAtHead: standingAtHead(mine, pr.base).length,
+      reviewsAtHead: standingAtHead(mine, pr.base, smallToo).length,
       reviewsSinceRun: readsSinceRun(mine, run.createdAt),
     });
   };
@@ -639,7 +641,7 @@ async function decideAndPost(ctx, run, number, mode, defaultBranch, reread) {
   d = ruleVerdictMatches({ repo: ctx.repo, pr: number, prHead: facts.prHead, run, ...verdict });
   if (d.action !== 'post') return end(d);
   // Read again at the last moment: another post may have landed, or the PR moved, while this one read.
-  const again = await reviewsNow();
+  const again = await reviewsNow(isSmallApproval({ user: { login: REVIEWER_LOGIN }, state: 'APPROVED', body: d.review.body }) && d.review.event === 'APPROVE');
   if (again) return end(again);
   const now = await read(ctx, `/repos/${ctx.repo}/pulls/${number}`);
   if (!now) return at('failed', `could not read #${number} again before the post`);

@@ -3080,10 +3080,17 @@ export async function runReview(ctx) {
   // it; a dry run writes nothing. The copy says when the verdict was first given (standing_since),
   // so it keeps that verdict's place among the pull request's verdicts (verdictRecord).
   // A small change approval stands only on the base it was measured on: a retarget, or a new base
-  // commit, may have brought other files into the pull request, so the head is measured again.
+  // commit, may have brought other files into the pull request, so the head is measured again. Nor
+  // does it stand beside a request at the same head, posted or only in a run's artifact, whatever
+  // their dates: a re-read dispatched before it posted is dated before it, though it answered
+  // after. The head is then read again.
   const atHead = ctx.reread ? null : verdictAtHead(reviews, headSha);
-  const standing = atHead && isSmallApproval(atHead) && !sameSmallBase(smallApprovalBase(atHead.body), pr.base) ? null : atHead;
-  if (atHead && !standing) ctx.log?.('the small change approval at this head was measured on another base; it does not stand');
+  const smallAtHead = atHead !== null && isSmallApproval(atHead);
+  const otherBase = smallAtHead && !sameSmallBase(smallApprovalBase(atHead.body), pr.base);
+  const askedHere = smallAtHead && [...postedReviews, ...fromRuns].some((r) => String(r?.user?.login ?? '').toLowerCase() === REVIEWER_LOGIN && r.state === 'CHANGES_REQUESTED' && r.commit_id === headSha);
+  const standing = otherBase || askedHere ? null : atHead;
+  if (otherBase) ctx.log?.('the small change approval at this head was measured on another base; it does not stand');
+  else if (askedHere) ctx.log?.('Redline asked for changes at this head, where a small change approval was posted; the approval does not stand');
   if (standing) {
     const verdict = standing.state === 'APPROVED' ? 'APPROVE' : 'REQUEST_CHANGES';
     const record = !ctx.dryRun && typeof standing.body === 'string' && standing.body.trim()

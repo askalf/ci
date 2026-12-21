@@ -2996,6 +2996,13 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
       check('a re-read dispatched before a small change approval posted at its head, its request only in its artifact, is not cleared by the approval: the next small push is read',
         r.outcome === 'posted' && w.calls.model.length === 1 && lines.includes('not approved as a small change: Redline asked for changes at a head it also approved'));
+      // The same, repeated at that head: the approval is not handed back as the standing verdict.
+      const smallAtHead = { ...smallAt1, commit_id: HEAD, body: reviewModule.renderSmallApprovalBody({ lines: 1, files: 1, limit: 30, base: { ref: 'main', sha: BASE } }, HEAD) };
+      const again = world({ reviews: [smallAtHead], runs: [run(1, { display_title: title(HEAD, ' (re-read)') })], artifacts: artsOf([1]), zips: { 101: makeZip('verdict.json', JSON.stringify(vr(HEAD))) }, files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const againLines = [];
+      const ra = await runReview({ ...again.ctx, smallLines: 30, log: (l) => againLines.push(l) });
+      check('a repeat run at the head of that small change approval does not hand it back: the head is read again',
+        ra.outcome === 'posted' && again.calls.model.length === 1 && againLines.includes('Redline asked for changes at this head, where a small change approval was posted; the approval does not stand'));
       const { hiddenRequest } = reviewModule;
       check('hiddenRequest: a request at a head holding a small change approval is hidden whichever is dated first',
         hiddenRequest([smallAt1], [{ ...smallAt1, state: 'CHANGES_REQUESTED', body: 'asked', submitted_at: '2026-11-08T01:00:00Z', from_run: true }])
