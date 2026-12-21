@@ -1182,13 +1182,16 @@ export function dispatchTitleOf(title) {
   return m ? { repo: m[1], pr: Number(m[2]), head: m[3], reread: m[4] !== undefined } : null;
 }
 /**
- * Whether a run row is a dispatch of redline.yml on the default branch, the kind whose title says
- * which pull request and head it reviews. Such a row whose title is not whole, or names another
- * repository, cannot be told to be another pull request's, so a search that meets one is not
- * whole. Pure.
+ * Whether a row of a listing of redline.yml's dispatches on the default branch (the query both
+ * searches make) can be told apart: it is whole (runRowWhole), it agrees with the query (that
+ * workflow, that event, that branch, and this repository when it names one), and its title is a
+ * whole dispatch title for this repository, which says which pull request and head it reviews. A
+ * row that does not cannot be told to be another pull request's or another workflow's, so a
+ * search that meets one is not whole. Pure.
  */
-export function titledDispatch(r, defaultBranch) {
-  return r?.path === '.github/workflows/redline.yml' && r.event === 'workflow_dispatch' && r.head_branch === defaultBranch;
+export function dispatchRowWhole(r, { repo, defaultBranch }) {
+  return runRowWhole(r) && r.path === '.github/workflows/redline.yml' && r.event === 'workflow_dispatch' && r.head_branch === defaultBranch
+    && (r.repository == null || r.repository.full_name === repo) && dispatchTitleOf(r.display_title)?.repo === repo;
 }
 
 /** The title a dispatched review run carries: `Redline review <repo>#<pr> @ <head>[ (re-read)]`. */
@@ -1274,12 +1277,11 @@ export async function pendingElsewhere(ctx, { pr, headSha }) {
       return { pending: false, whole: false };
     }
     const rows = listed?.workflow_runs;
-    if (!Array.isArray(rows) || listed.total_count !== rows.length || !idsDistinct(rows) || !rows.every(runRowWhole)) return { pending: false, whole: false };
+    // A row that cannot be told apart, or contradicts the query, may be this pull request's.
+    if (!Array.isArray(rows) || listed.total_count !== rows.length || !idsDistinct(rows) || !rows.every((r) => dispatchRowWhole(r, { repo, defaultBranch }))) return { pending: false, whole: false };
     for (const r of rows) {
-      if (r.status === 'completed' || !titledDispatch(r, defaultBranch)) continue;
+      if (r.status === 'completed') continue;
       const t = dispatchTitleOf(r.display_title);
-      // A title that is not whole may be this pull request's.
-      if (t?.repo !== repo) return { pending: false, whole: false };
       if (t.pr === n && t.head !== headSha) return { pending: true, whole: true };
     }
   }
@@ -1442,10 +1444,8 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
       // A run listed twice on one page may stand where another was left out.
       if (!idsDistinct(rows)) cut = true;
       for (const r of rows) {
-        // A row that lacks what tells whose run it is may be a run of this PR, and so may a
-        // dispatch whose title is not whole.
-        if (!runRowWhole(r)) cut = true;
-        else if (titledDispatch(r, defaultBranch) && dispatchTitleOf(r.display_title)?.repo !== repo) cut = true;
+        // A row that lacks what tells whose run it is, or contradicts the query, may be a run of this PR.
+        if (!dispatchRowWhole(r, { repo, defaultBranch })) cut = true;
         if (!Number.isInteger(r?.id)) continue;
         if (listedIds.has(r.id)) continue;
         listedIds.add(r.id);
@@ -1530,6 +1530,22 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
  * here, nor is the approval of a small change: a re-read's verdict at the same head is kept with
  * it, and the newer of the two stands. Pure.
  */
+/**
+ * Whether mergeVerdicts left out a request a run made after Redline's newest posted verdict at
+ * that head, an approval: a re-read whose request was never posted. The standing verdict there is
+ * still the posted one, but the pull request was asked to change, so it is no small change. Pure.
+ */
+export function hiddenRequest(posted, fromRuns) {
+  const at = (r) => Date.parse(r?.submitted_at ?? '');
+  const counted = (posted ?? []).filter((r) => isReviewer(r) && !isCarriedApproval(r) && !isSmallApproval(r) && (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED'));
+  return (fromRuns ?? []).some((v) => {
+    if (v?.state !== 'CHANGES_REQUESTED') return false;
+    const there = counted.filter((r) => r.commit_id === v.commit_id).sort((a, b) => at(a) - at(b));
+    const newest = there.at(-1);
+    return newest !== undefined && newest.state === 'APPROVED' && !(at(v) <= at(newest));
+  });
+}
+
 export function mergeVerdicts(posted, fromRuns) {
   const postedHeads = new Set((posted ?? []).filter((r) => isReviewer(r) && !isCarriedApproval(r) && !isSmallApproval(r) && (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED')).map((r) => r.commit_id));
   const extra = (fromRuns ?? []).filter((r) => !postedHeads.has(r.commit_id));
@@ -2962,7 +2978,8 @@ export async function runReview(ctx) {
   const unfinished = smallAsked ? await pendingElsewhere(ctx, { pr, headSha }) : null;
   const reviewsEnded = smallAsked && await nextPageEmpty(ctx, `/repos/${repo}/pulls/${n}/reviews`, postedReviews.length);
   const history = {};
-  const reviews = mergeVerdicts(postedReviews, await earlierVerdicts(ctx, { pr, history }));
+  const fromRuns = await earlierVerdicts(ctx, { pr, history });
+  const reviews = mergeVerdicts(postedReviews, fromRuns);
   // A re-read reviews the head again: the verdict standing there is the one being reconsidered. A
   // standing verdict is written to verdict.json too, so this run carries it like the run that made
   // it; a dry run writes nothing. The copy says when the verdict was first given (standing_since),
@@ -3055,6 +3072,7 @@ export async function runReview(ctx) {
   // and that diff must hold the files and lines the pull request counts (smallChange).
   if (smallAsked && rounds === 0) {
     const why = !(history.whole && reviewsWhole(postedReviews) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
+      : hiddenRequest(postedReviews, fromRuns) ? 'a re-read asked for changes after the approval posted at its head, and the request was not posted'
       : !unfinished.whole ? 'the unfinished runs of this pull request could not all be listed'
         : unfinished.pending ? 'a run of this pull request at another head is not finished' : '';
     const diff = why ? { why } : await headDiff(ctx, pr.base.sha, headSha);

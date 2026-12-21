@@ -322,8 +322,8 @@ when all of these hold:
   GitHub gives with it, lists one row twice, or has a row without the fields it is told by (a
   posted review's state, one GitHub gives, its author's login, commit, submission time and body;
   a run's actor, title, path, event, branch and creation time, a conclusion GitHub gives for a
-  completed run, and for a dispatch of redline.yml on the default branch a whole title naming this
-  repository; an artifact's name and whether it expired), and a verdict
+  completed run, agreement with the query (redline.yml, a dispatch, the default branch, this
+  repository) and a whole title naming this repository; an artifact's name and whether it expired), and a verdict
   artifact that is expired, malformed or for another head, may each hide a request, and the head
   is read;
 - a page of a listing that comes back as no list fails the run, and the posted reviews must hold
@@ -331,6 +331,9 @@ when all of these hold:
   GitHub gives no count for them;
 - the pull request's base is the same ref and commit when the approval is given as when the diff
   was measured; a retarget or a new base commit in between stops the run;
+- no re-read asked for changes at a head after the approval posted there with its request left
+  unposted (a post that failed): the posted approval still stands at that head, but the pull
+  request was asked to change;
 - no dispatched Redline run of the pull request at another head is still unfinished, since it
   may yet ask for a change. The unfinished runs are listed before the finished ones, and a
   listing that does not show it is whole has the head read.

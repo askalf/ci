@@ -2942,14 +2942,32 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const otherRepo = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), display_title: `Redline review askalf/other#7 @ ${sha(1)}` }] } } });
     const otherPr = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), display_title: `Redline review askalf/r#8 @ ${sha(1)}` }] } } });
     const prRun = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), event: 'pull_request', display_title: 'feat: a title a person wrote' }] } } });
-    check('earlierVerdicts: a dispatch whose title lost the last character of its head, or names another repository, leaves the history not whole; one of another pull request, or a run of another event, does not',
-      cutTitle.whole === false && otherRepo.whole === false && otherPr.whole === true && otherPr.got === 0 && prRun.whole === true);
+    const cutPath = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), path: '.github/workflows/redline.ym' }] } } });
+    const otherBranch = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), head_branch: 'feature' }] } } });
+    const foreign = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), repository: { full_name: 'askalf/other' } }] } } });
+    check('earlierVerdicts: a dispatch whose title lost the last character of its head, or names another repository, leaves the history not whole; one of another pull request does not',
+      cutTitle.whole === false && otherRepo.whole === false && otherPr.whole === true && otherPr.got === 0);
+    check('earlierVerdicts: a row that contradicts the query (a path cut short, another event, another branch, another repository) leaves the history not whole',
+      cutPath.whole === false && prRun.whole === false && otherBranch.whole === false && foreign.whole === false);
     const { dispatchTitleOf } = reviewModule;
     check('dispatchTitleOf: a whole title, with or without the re-read mark, and nothing short of one',
       dispatchTitleOf(`Redline review askalf/r#7 @ ${sha(1)}`)?.head === sha(1) && dispatchTitleOf(`Redline review askalf/r#7 @ ${sha(1)} (re-read)`)?.reread === true
       && dispatchTitleOf(`Redline review askalf/r#7 @ ${sha(1).slice(0, 39)}`) === null && dispatchTitleOf(`Redline review askalf/r#0 @ ${sha(1)}`) === null && dispatchTitleOf(undefined) === null);
     check('earlierVerdicts: an artifact with an empty name, a run listed twice on one page, or a run with an empty actor login leaves the history not whole',
       blankName.whole === false && twice.whole === false && blankActor.whole === false);
+    {
+      // An approval posted at a head, then a re-read there that asked for changes and whose post
+      // failed: the request is only in its run's artifact, and the standing verdict is the approval.
+      const approvedAt1 = { id: 1, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: sha(1), submitted_at: '2026-11-08T00:30:00Z', body: '**Verdict: approve.** Fine.' };
+      const reread = run(1, { display_title: title(sha(1), ' (re-read)') });
+      const one = { filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
+      const w = world({ reviews: [approvedAt1], runs: [reread], artifacts: artsOf([1]), zips: zipsOf([1]), files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const lines = [];
+      const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
+      check('a small push after a posted approval and a later re-read request found only in its artifact is read by the model',
+        r.outcome === 'posted' && w.calls.model.length === 1
+        && lines.includes('not approved as a small change: a re-read asked for changes after the approval posted at its head, and the request was not posted'));
+    }
     check('nor does one that is not JSON, one for another head, or one that expired; an artifact of another name is no verdict artifact',
       notJson.whole === false && notJson.got === 0 && otherHead.whole === false && otherHead.got === 0 && expired.whole === false && expired.got === 0 && otherName.whole === true && otherName.got === 0);
   }
@@ -3999,6 +4017,12 @@ console.log('\n  carried approval');
     const kept = mergeVerdicts([asReview({ commit_id: OLD })], [rereadAsked]);
     check('mergeVerdicts: a run\'s request at the head of a posted small approval is kept, stands there as the newer, and is a round',
       kept.length === 2 && verdictAtHead(kept, OLD) === rereadAsked && roundsAsked(kept, HEAD) === 1);
+    const { hiddenRequest } = reviewModule;
+    const posted = asReview({ commit_id: OLD, body: '**Verdict: approve.** Fine.' });
+    check('hiddenRequest: a run\'s request after the approval posted at its head is hidden; one before it, one at a head with no posted verdict, or one after a posted request is not',
+      hiddenRequest([posted], [rereadAsked]) && !hiddenRequest([posted], [{ ...rereadAsked, submitted_at: '2026-11-08T01:00:00Z' }])
+      && !hiddenRequest([], [rereadAsked]) && !hiddenRequest([{ ...posted, state: 'CHANGES_REQUESTED', body: '**Verdict: request changes.** x' }], [rereadAsked])
+      && hiddenRequest([posted], [{ ...rereadAsked, submitted_at: 'later' }]));
     const dropped = mergeVerdicts([asReview({ commit_id: OLD, body: '**Verdict: approve.** Fine.' })], [rereadAsked]);
     check('mergeVerdicts: at the head of a posted approval a model gave, the run\'s verdict is still left out', dropped.length === 1 && roundsAsked(dropped, HEAD) === 0);
   }
@@ -4133,6 +4157,9 @@ console.log('\n  carried approval');
     const finishedCut = world(opts({ runs: [{ ...asRun, display_title: `Redline review askalf/r#7 @ ${OLD.slice(0, 39)}` }], artifacts: { 11: [] } }));
     const rfc = await runReview({ ...finishedCut.ctx, smallLines: 30 });
     check('and so is a finished one, otherwise listed whole', rfc.outcome === 'posted' && finishedCut.calls.model.length === 1 && (finishedCut.calls.headDiffs ?? 0) === 0);
+    const pathCut = world(opts({ runs: [running(OLD, { path: '.github/workflows/redline.ym' })] }));
+    const rpc = await runReview({ ...pathCut.ctx, smallLines: 30 });
+    check('an unfinished dispatch whose path is cut short is no evidence of another workflow\'s run: the head is read', rpc.outcome === 'posted' && pathCut.calls.model.length === 1);
     const { pendingElsewhere } = reviewModule;
     const prOf = { created_at: '2026-11-08T00:00:00Z', base: { repo: { default_branch: 'main' } } };
     const pendingOf = (w, pr = prOf) => pendingElsewhere(w.ctx, { pr, headSha: HEAD });
