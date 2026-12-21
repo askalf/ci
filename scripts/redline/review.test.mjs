@@ -4103,10 +4103,11 @@ console.log('\n  carried approval');
   {
     const { boundedFile } = reviewModule;
     const outsized = ['.npmrc', '.yarnrc.yml', 'pip.conf', '.gitmodules', 'setup.py', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Makefile', 'CODEOWNERS', 'docs/CODEOWNERS',
-      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm'];
+      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm',
+      'requirements/prod.txt', 'requirements/base.txt', 'dev-requirements.txt', 'test-requirements.txt', 'constraints.txt', 'deps/pins.txt', 'notes.txt'];
     check('boundedFile: configuration, build, package, ownership, submodule, action and tool files, dotted paths and other kinds are not of a bounded kind',
       outsized.every((name) => !boundedFile(name)));
-    check('boundedFile: documentation and plain source are', ['README.md', 'docs/guide.mdx', 'src/b.js', 'src/a.ts', 'lib/x.py', 'cmd/main.go', 'src/lib.rs', 'web/app.tsx', 'notes.txt'].every(boundedFile));
+    check('boundedFile: documentation and plain source are', ['README.md', 'docs/guide.mdx', 'src/b.js', 'src/a.ts', 'lib/x.py', 'cmd/main.go', 'src/lib.rs', 'web/app.tsx', 'docs/notes.rst'].every(boundedFile));
     const kinds = outsized.map((name) => judge([file(name, 1)]));
     check('smallChange: a one-line change of any of them is not small, and the why names no file',
       kinds.every((k) => !k.ok) && kinds.every((k, i) => !k.why.includes(outsized[i])) && judge([file('.npmrc', 1)]).why === 'a file is of a kind whose effect its lines may not show');
@@ -4135,7 +4136,7 @@ console.log('\n  carried approval');
   check('smallChange: a dependency file is not small, at the root or in a folder, under either name of a rename',
     ['package.json', 'package-lock.json', 'apps/web/package.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'deno.lock', 'apps/web/flake.lock', 'truecopy.lock', 'Pipfile.lock', 'requirements-dev.txt', 'pyproject.toml', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'Gemfile', 'composer.json'].every((name) => !judge([file(name)]).ok)
     && !judge([file('notes/old.json', 3, { status: 'renamed', previous_filename: 'package.json' })]).ok);
-  check('smallChange: a file whose name only holds such a name is small', judge([file('src/package.json.md')]).ok && judge([file('docs/my-go.mod.txt')]).ok && judge([file('docs/unlock.md')]).ok && judge([file('src/lock.js')]).ok);
+  check('smallChange: a file whose name only holds such a name is small', judge([file('src/package.json.md')]).ok && judge([file('docs/my-go.mod.md')]).ok && judge([file('docs/unlock.md')]).ok && judge([file('src/lock.js')]).ok);
   check('smallChange: a why never holds a file name', ['src/auth.js', 'package.json', 'img/logo.png'].every((name) => !judge([name === 'img/logo.png' ? noPatch : file(name)]).why.includes(name)));
 
   check('smallLinesOf: a whole number from 1 to 999 is the limit; anything else is 0',

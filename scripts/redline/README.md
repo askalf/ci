@@ -327,8 +327,9 @@ when all of these hold:
   named `*.lock`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `go.mod`, `go.sum`,
   `Cargo.toml`, `Gemfile`, `composer.json`);
 - every file, under either name of a rename, is of a kind whose effect its lines show:
-  documentation or plain source by its extension (`.md`, `.txt`, `.js`, `.ts`, `.py`, `.go`,
-  `.rs` and the like), not a tool's own file (`setup.py`, `CMakeLists.txt`, a `*.config.js`, a
+  documentation or plain source by its extension (`.md`, `.rst`, `.js`, `.ts`, `.py`, `.go`,
+  `.rs` and the like, never `.txt`, since pip reads a requirements or constraints file under any
+  name), not a tool's own file (`setup.py`, `CMakeLists.txt`, a `*.config.js`, a
   gulpfile, `Package.swift`, `build.rs` and the like), and under no directory or name that starts with a dot. Configuration,
   build, package-manager, ownership, submodule, workflow and action files, and every other kind,
   are always read: one line of `.npmrc` moves every install to another registry, and one of

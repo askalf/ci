@@ -2721,7 +2721,10 @@ const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\
 // manifests, workflow and action files, ownership and submodule files and anything without one of
 // these extensions can change far more than their lines show (one line of .npmrc moves every
 // install to another registry, one of CODEOWNERS drops a required owner), so they are always read.
-const BOUNDED_FILE = /\.(md|mdx|markdown|txt|rst|adoc|js|mjs|cjs|jsx|ts|mts|cts|tsx|py|go|rs|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|css|scss|html|vue|svelte)$/i;
+// Plain text is not among them: pip reads a requirements or constraints file under any name
+// (requirements/prod.txt, constraints.txt), and one line there adds a package or moves every
+// install to another index.
+const BOUNDED_FILE = /\.(md|mdx|markdown|rst|adoc|js|mjs|cjs|jsx|ts|mts|cts|tsx|py|go|rs|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|css|scss|html|vue|svelte)$/i;
 // Files of a bounded kind by extension that a tool runs as its configuration or build, not as the
 // project's code: a setup script, a config file of a build tool, a test runner or a linter.
 const TOOL_FILE = /(^|\/)(CMakeLists\.txt|Package\.swift|build\.rs|setup\.py|conftest\.py|noxfile\.py|fabfile\.py|[^/]*\.config\.[cm]?[jt]s|gulpfile\.[cm]?[jt]s|gruntfile\.[cm]?[jt]s|Jakefile(\.[cm]?js)?)$/i;
