@@ -338,7 +338,9 @@ Anything else is read as before. The approval opens with "Small change approval"
 model read the head. It names the base it was measured on, ref and commit, in a marker; the post
 job posts it only while every read it makes of the pull request shows that base, and a later run
 at the same head takes it as the standing verdict only on that base, measuring the head again on
-any other. It is not a deterministic approval: it stands as Redline's verdict at the
+any other. The post job does not count one measured on another base as a review at the head, so
+the review that replaces it is posted. Every time a listing gives (a review's submission time, a
+run's creation time) must be whole, as GitHub writes it, for the history to count as read. It is not a deterministic approval: it stands as Redline's verdict at the
 head, so whatever merges on Redline's approval merges on it, with no model having read those
 lines. No later round reads its delta from that head, no approval is carried from it, and a
 re-read is not answered by it. Each lens reads the setting from its own env file and models file, so a

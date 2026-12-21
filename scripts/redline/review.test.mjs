@@ -2917,6 +2917,9 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const rows = (k) => Array.from({ length: k }, (_, i) => ({ ...row, id: i + 1 }));
     check('runRowWhole: a row without a creation time it can be placed by is not whole',
       !runRowWhole({ ...run(1), created_at: undefined }) && !runRowWhole({ ...run(1), created_at: 'yesterday' }));
+    check('reviewsWhole: a submission time that is not whole, the year or the day alone, is not whole',
+      !reviewsWhole([{ ...row, submitted_at: '2026' }]) && !reviewsWhole([{ ...row, submitted_at: '2026-11-08' }]) && reviewsWhole([{ ...row, submitted_at: '2026-11-08T01:00:00.123Z' }]));
+    check('runRowWhole: and so is a creation time of the year alone', !runRowWhole({ ...run(1), created_at: '2026' }));
     check('reviewsWhole: a row without its head, a head that is no full sha, no submission time or one that is no time, or no body is not whole',
       !reviewsWhole([{ ...row, commit_id: null }]) && !reviewsWhole([{ ...row, commit_id: '1111111' }]) && !reviewsWhole([{ ...row, submitted_at: undefined }])
       && !reviewsWhole([{ ...row, submitted_at: 'soon' }]) && !reviewsWhole([{ ...row, body: null }]));
@@ -3328,7 +3331,8 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
         !('standing_since' in verdictRecord(base)) && !('standing_since' in verdictRecord({ ...base, standingSince: '' })) && !('standing_since' in verdictRecord({ ...base, standingSince: 5 }))
         && verdictRecord({ ...base, standingSince: '2026-11-08T04:00:00Z' }).standing_since === '2026-11-08T04:00:00Z'
         && verdictProblem(verdictRecord(base)) === null && verdictProblem(verdictRecord({ ...base, standingSince: '2026-11-08T04:00:00Z' })) === null
-        && verdictProblem({ ...verdictRecord(base), standing_since: 'soon' }) === 'standing_since must be a time' && verdictProblem({ ...verdictRecord(base), standing_since: 5 }) === 'standing_since must be a time');
+        && verdictProblem({ ...verdictRecord(base), standing_since: 'soon' }) === 'standing_since must be a time as GitHub writes one' && verdictProblem({ ...verdictRecord(base), standing_since: 5 }) === 'standing_since must be a time as GitHub writes one'
+        && verdictProblem({ ...verdictRecord(base), standing_since: '2026' }) !== null && !('standing_since' in verdictRecord({ ...base, standingSince: '2026' })));
     }
     check('localReadsDir: unset or blank is no directory, a path is read trimmed, and one that is not absolute is refused',
       localReadsDir(undefined) === '' && localReadsDir('') === '' && localReadsDir('  ') === '' && localReadsDir(' /var/lib/reads ') === '/var/lib/reads'
@@ -4052,6 +4056,17 @@ console.log('\n  carried approval');
     check('a posted request with no commit, which counts as no round, sends the head to the model',
       rnc.outcome === 'posted' && noCommit.calls.model.length === 1 && (noCommit.calls.headDiffs ?? 0) === 0
       && noCommitLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
+    const approvedEarlier = { id: 7, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: '8'.repeat(40), body: '**Verdict: approve.** Fine.', submitted_at: '2026-10-08T01:00:00Z' };
+    const yearOnly = world(opts({ reviews: [approvedEarlier, { ...earlierAsk, id: 8, commit_id: OLD, submitted_at: '2026' }] }));
+    const ryo = await runReview({ ...yearOnly.ctx, smallLines: 30 });
+    check('a request after an earlier approval whose submission time comes back as the year alone sends the head to the model',
+      ryo.outcome === 'posted' && yearOnly.calls.model.length === 1 && (yearOnly.calls.headDiffs ?? 0) === 0);
+    const nullRead = world(opts());
+    const ghOf = nullRead.ctx.fetch;
+    let prReads = 0;
+    const nulled = { ...nullRead.ctx, fetch: async (url, init) => (/\/pulls\/7$/.test(new URL(url).pathname) && ++prReads === 2 ? { ok: true, status: 200, headers: new Headers(), json: async () => null, text: async () => 'null' } : ghOf(url, init)) };
+    const rnr = await runReview({ ...nulled, smallLines: 30 });
+    check('a final read of the pull request that comes back as null gives no approval', rnr.outcome === 'skipped' && nullRead.calls.posted.length === 0);
     const noTime = world(opts({ reviews: [{ ...earlierAsk, commit_id: OLD, submitted_at: undefined }] }));
     const rnt = await runReview({ ...noTime.ctx, smallLines: 30 });
     check('and so does a posted review with no submission time', rnt.outcome === 'posted' && noTime.calls.model.length === 1 && (noTime.calls.headDiffs ?? 0) === 0);

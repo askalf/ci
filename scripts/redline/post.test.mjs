@@ -11,9 +11,9 @@ import {
   parseDispatchTitle, pinOnlyPatchSha, callerPin, referencedPin, runFromApi, zipEntry, exitCode, postRun,
   ruleNotYetReviewed, rulePrRun, ruleDispatchRun, ruleNoCiChanges, ruleDispatchOnDefault, rulePinnedOnMain, ruleVerdictMatches,
   baseCallerChoice, CALLER_PATH, BASE_CALLER_COMMITS, plainLine, refusalReasons, commandData, logLine, literal, resultLines,
-  readsSinceRun, ruleSmallBase,
+  readsSinceRun, ruleSmallBase, standingAtHead,
 } from './post.mjs';
-import { renderCapBody, renderCarriedBody, renderPinApprovalBody, renderSmallApprovalBody } from './review.mjs';
+import { renderCapBody, renderCarriedBody, renderPinApprovalBody, renderSmallApprovalBody, REVIEWER_LOGIN } from './review.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -459,6 +459,19 @@ console.log('\n  postRun, pull_request');
     ruleSmallBase({ review: { event: 'APPROVE', body: '**Verdict: approve.** Fine.' }, bases: [{ ref: 'x' }] }).action === 'post'
     && ruleSmallBase({ review: { event: 'APPROVE', body: small.body }, bases: [measured, measured] }).action === 'post'
     && ruleSmallBase({ review: { event: 'APPROVE', body: small.body }, bases: [measured, { ref: 'main', sha: BASE_LATER }] }).action === 'skip');
+  // A small change approval posted on the old base, then a retarget at the same head: the new
+  // review's request replaces it, since the old approval no longer stands.
+  const REVIEWER = REVIEWER_LOGIN;
+  const oldApproval = { id: 1, user: { login: REVIEWER }, state: 'APPROVED', commit_id: HEAD, submitted_at: '2026-11-01T09:00:00Z', body: renderSmallApprovalBody({ lines: 3, files: 1, limit: 30, base: { ref: 'feature', sha: BASE_LATER } }, HEAD) };
+  const request = verdict({ event: 'REQUEST_CHANGES', body: '**Verdict: request changes.** The manifest change needs a read.' });
+  const wReplace = world({ verdict: request, run: prRunRaw({ conclusion: 'failure' }), pr: onBase, prs: [onBase, onBase], reviews: [[oldApproval]] });
+  const outReplace = await postRun(wReplace.ctx);
+  check('a request at the head of a small change approval measured on another base is posted in its place',
+    outReplace[0].outcome === 'posted' && wReplace.posts().length === 1);
+  const sameBase = { ...oldApproval, body: small.body };
+  check('standingAtHead: a small change approval stands on its own base only; any other review stands',
+    standingAtHead([oldApproval], measured).length === 0 && standingAtHead([sameBase], measured).length === 1
+    && standingAtHead([{ ...oldApproval, body: '**Verdict: approve.** Fine.' }], measured).length === 1);
   const w3 = world({ prs: [pr, { ...pr, state: 'closed' }] });
   const out3 = await postRun(w3.ctx);
   check('a PR closed while this one read stops the post', out3[0].outcome === 'skipped' && /state changed/.test(out3[0].reason) && w3.posts().length === 0);

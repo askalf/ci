@@ -933,7 +933,7 @@ export const VERDICT_EVENTS = ['APPROVE', 'REQUEST_CHANGES', 'COMMENT'];
 export function verdictRecord({ repo, pr, headSha, event, body, comments = [], posted, standingSince }) {
   return {
     version: VERDICT_VERSION, repo, pr, head_sha: headSha, event, body, comments, posted: posted === true,
-    ...(typeof standingSince === 'string' && standingSince ? { standing_since: standingSince } : {}),
+    ...(isTime(standingSince) ? { standing_since: standingSince } : {}),
   };
 }
 
@@ -953,7 +953,7 @@ export function verdictProblem(v) {
     }
   }
   if (typeof v.posted !== 'boolean') return 'posted must be true or false';
-  if (v.standing_since !== undefined && (typeof v.standing_since !== 'string' || !Number.isFinite(Date.parse(v.standing_since)))) return 'standing_since must be a time';
+  if (v.standing_since !== undefined && !isTime(v.standing_since)) return 'standing_since must be a time as GitHub writes one';
   return null;
 }
 
@@ -1179,8 +1179,8 @@ export function dispatchTitleRe(repo, pr) {
   return new RegExp(`^Redline review ${escapeRe(repo)}#${pr} @ ([0-9a-f]{40})( \\(re-read\\))?$`);
 }
 
-/** Whether a value is a time Date.parse reads. Pure. */
-const isTime = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v));
+/** Whether a value is a whole time as GitHub writes one (2026-11-08T01:00:00Z), which Date.parse reads. Pure. */
+const isTime = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
 /** Whether a value is a GitHub login. Pure. */
 const isLogin = (v) => typeof v === 'string' && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/.test(v);
 /** Whether a value is a string with something in it besides spaces. Pure. */
@@ -3050,8 +3050,8 @@ export async function runReview(ctx) {
     // the files and the pull request read before it are stale, so the run stops there too. The
     // approval names the base it was measured on, and the post checks it against the live one.
     const now = small.ok ? await gh(ctx, `/repos/${repo}/pulls/${n}`) : null;
-    if (now && now.head?.sha !== headSha) return { outcome: 'skipped', reason: `head moved to ${String(now.head?.sha).slice(0, 7)} while the change was measured` };
-    if (now && !sameSmallBase({ ref: pr.base.ref, sha: pr.base.sha }, now.base)) return { outcome: 'skipped', reason: 'the base of the pull request changed while the change was measured' };
+    if (small.ok && now?.head?.sha !== headSha) return { outcome: 'skipped', reason: `head moved to ${String(now?.head?.sha).slice(0, 7)} while the change was measured` };
+    if (small.ok && !sameSmallBase({ ref: pr.base.ref, sha: pr.base.sha }, now?.base)) return { outcome: 'skipped', reason: 'the base of the pull request changed while the change was measured' };
     if (small.ok) {
       ctx.log?.(approved);
       const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, event: 'APPROVE', body, comments: [], posted: wasPosted });

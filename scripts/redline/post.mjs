@@ -145,6 +145,16 @@ const short = (sha) => String(sha ?? '').slice(0, 7);
  * Rule 5. `reviewsSinceRun` (readsSinceRun) counts only for a re-read, which replaces the verdict at
  * the head.
  */
+/**
+ * Of the reviewer's reviews at the head, the ones that stand there on the pull request's base: a
+ * small change approval measured on another base (review.mjs, smallApprovalBase and
+ * sameSmallBase) does not stand, as it does not for review.mjs, so a review that replaces it is
+ * posted. Pure.
+ */
+export function standingAtHead(mine, base) {
+  return mine.filter((r) => !isSmallApproval(r) || sameSmallBase(smallApprovalBase(r.body), base));
+}
+
 export function ruleNotYetReviewed({ prHead, reviewsAtHead, reviewsSinceRun = 0, reread = false }) {
   const n = reread ? reviewsSinceRun : reviewsAtHead;
   return n > 0 ? skip(`${REVIEWER_LOGIN} already reviewed ${short(prHead)}${reread ? ' since this re-read was dispatched' : ''}`) : null;
@@ -590,7 +600,7 @@ async function decideAndPost(ctx, run, number, mode, defaultBranch, reread) {
     if (mine === null) return retry('could not read the reviews');
     return ruleNotYetReviewed({
       prHead: facts.prHead, reread,
-      reviewsAtHead: mine.length,
+      reviewsAtHead: standingAtHead(mine, pr.base).length,
       reviewsSinceRun: readsSinceRun(mine, run.createdAt),
     });
   };
