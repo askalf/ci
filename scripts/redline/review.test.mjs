@@ -3017,6 +3017,15 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       const off = world({ reviews: [smallAtHead], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
       const ro = await runReview({ ...off.ctx, smallLines: 0 });
       check('nor does a host that no longer sets the limit hand it back', ro.outcome === 'posted' && off.calls.model.length === 1);
+      const lowered = world({ reviews: [{ ...smallAtHead, body: reviewModule.renderSmallApprovalBody({ lines: 20, files: 1, limit: 30, base: { ref: 'main', sha: BASE } }, HEAD) }], files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const lowLines = [];
+      const rlow = await runReview({ ...lowered.ctx, smallLines: 5, log: (l) => lowLines.push(l) });
+      check('nor does a host that lowered its limit below the lines the approval counted: the head is measured again on the new limit',
+        rlow.outcome === 'small-approved' && lowered.calls.posted.length === 1 && lowered.calls.posted[0].body.includes('changes 1 line in 1 file, fewer than the 5 this host sets')
+        && lowLines.includes('the small change approval at this head does not stand: it counted as many lines as the limit set now, or more'));
+      const { smallApprovalLines } = reviewModule;
+      check('smallApprovalLines: the count an approval gives, and NaN for any other body',
+        smallApprovalLines(smallAtHead.body) === 1 && smallApprovalLines(reviewModule.renderSmallApprovalBody({ lines: 20, files: 2, limit: 30, base: { ref: 'main', sha: BASE } }, HEAD)) === 20 && Number.isNaN(smallApprovalLines('**Verdict: approve.** Fine.')));
       check('a repeat run at the head of that small change approval does not hand it back: the head is read again',
         ra.outcome === 'posted' && again.calls.model.length === 1 && againLines.includes('the small change approval at this head does not stand: Redline asked for changes at a head it also approved'));
       const { hiddenRequest } = reviewModule;
@@ -4056,7 +4065,7 @@ console.log('\n  carried approval');
   {
     const { boundedFile } = reviewModule;
     const outsized = ['.npmrc', '.yarnrc.yml', 'pip.conf', '.gitmodules', 'setup.py', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Makefile', 'CODEOWNERS', 'docs/CODEOWNERS',
-      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm'];
+      'actions/tree-tested/action.yml', 'actions/x/action.yaml', 'CMakeLists.txt', 'Package.swift', 'build.rs', 'crates/x/build.rs', 'vite.config.ts', 'jest.config.js', '.eslintrc.js', '.husky/pre-commit', 'tsconfig.json', 'img/logo.png', 'vendor/a.wasm'];
     check('boundedFile: configuration, build, package, ownership, submodule, action and tool files, dotted paths and other kinds are not of a bounded kind',
       outsized.every((name) => !boundedFile(name)));
     check('boundedFile: documentation and plain source are', ['README.md', 'docs/guide.mdx', 'src/b.js', 'src/a.ts', 'lib/x.py', 'cmd/main.go', 'src/lib.rs', 'web/app.tsx', 'notes.txt'].every(boundedFile));
@@ -4294,7 +4303,7 @@ console.log('\n  carried approval');
     check('a run of the pull request at another head that is not finished sends the head to the model, and the log says why',
       rq.outcome === 'posted' && queued.calls.model.length === 1 && (queued.calls.headDiffs ?? 0) === 0
       && queuedLines.includes('not approved as a small change: a run of this pull request at another head is not finished')
-      && queuedLists.some((q) => q.get('status') === 'queued' && q.get('event') === 'workflow_dispatch' && q.get('branch') === 'main'));
+      && queuedLists.some((q) => !q.has('status') && q.get('created') === '>=2026-11-08T00:00:00Z' && q.get('event') === 'workflow_dispatch' && q.get('branch') === 'main'));
     const inProgress = world(opts({ runs: [running(OLD, { status: 'in_progress' })] }));
     const rip = await runReview({ ...inProgress.ctx, smallLines: 30 });
     check('and so does one in progress', rip.outcome === 'posted' && inProgress.calls.model.length === 1);
@@ -4308,30 +4317,46 @@ console.log('\n  carried approval');
     const untitledLines = [];
     const rut = await runReview({ ...untitled.ctx, smallLines: 30, log: (l) => untitledLines.push(l) });
     check('an unfinished run whose row lacks its title may be one of this pull request: the head is read',
-      rut.outcome === 'posted' && untitled.calls.model.length === 1 && untitledLines.includes('not approved as a small change: the unfinished runs of this pull request could not all be listed'));
+      rut.outcome === 'posted' && untitled.calls.model.length === 1 && untitledLines.includes('not approved as a small change: the runs of this pull request could not all be listed at once'));
     const truncated = world(opts({ runs: [running(OLD, { display_title: `Redline review askalf/r#7 @ ${OLD.slice(0, 39)}` })] }));
     const truncatedLines = [];
     const rtr = await runReview({ ...truncated.ctx, smallLines: 30, log: (l) => truncatedLines.push(l) });
     check('an unfinished dispatch whose title lost the last character of its head may be this pull request\'s: the head is read',
-      rtr.outcome === 'posted' && truncated.calls.model.length === 1 && truncatedLines.includes('not approved as a small change: the unfinished runs of this pull request could not all be listed'));
+      rtr.outcome === 'posted' && truncated.calls.model.length === 1 && truncatedLines.includes('not approved as a small change: the runs of this pull request could not all be listed at once'));
     const finishedCut = world(opts({ runs: [{ ...asRun, display_title: `Redline review askalf/r#7 @ ${OLD.slice(0, 39)}` }], artifacts: { 11: [] } }));
     const rfc = await runReview({ ...finishedCut.ctx, smallLines: 30 });
     check('and so is a finished one, otherwise listed whole', rfc.outcome === 'posted' && finishedCut.calls.model.length === 1 && (finishedCut.calls.headDiffs ?? 0) === 0);
-    const completedInQueue = world(opts({ runs: { raw: { total_count: 1, workflow_runs: [running(OLD, { status: 'completed', conclusion: 'failure', display_title: `Redline review askalf/r#8 @ ${OLD}` })] } } }));
-    const unf = await reviewModule.pendingElsewhere(completedInQueue.ctx, { pr: { base: { repo: { default_branch: 'main' } } }, headSha: HEAD });
-    check('pendingElsewhere: a listing of queued runs that gives a completed one is not whole', unf.whole === false);
+    // A finished run of this pull request re-run between the snapshot and the search of finished runs:
+    // finished in the one, queued (so not listed) in the other.
+    const rerun = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
+    const rerunFetch = rerun.ctx.fetch;
+    const rerunCtx = { ...rerun.ctx, fetch: async (url, init) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith('/actions/workflows/redline.yml/runs') && u.searchParams.get('status') === 'completed') {
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ total_count: 0, workflow_runs: [] }), text: async () => '{}' };
+      }
+      return rerunFetch(url, init);
+    } };
+    const rerunLines = [];
+    const rrr = await runReview({ ...rerunCtx, smallLines: 30, log: (l) => rerunLines.push(l) });
+    check('a finished run of the pull request re-run between the two listings, so missing from the search of finished runs, sends the head to the model',
+      rrr.outcome === 'posted' && rerun.calls.model.length === 1 && rerunLines.includes('not approved as a small change: a run of this pull request changed between the two listings of its runs'));
     const pathCut = world(opts({ runs: [running(OLD, { path: '.github/workflows/redline.ym' })] }));
     const rpc = await runReview({ ...pathCut.ctx, smallLines: 30 });
     check('an unfinished dispatch whose path is cut short is no evidence of another workflow\'s run: the head is read', rpc.outcome === 'posted' && pathCut.calls.model.length === 1);
-    const { pendingElsewhere } = reviewModule;
+    const { dispatchSnapshot } = reviewModule;
     const prOf = { created_at: '2026-11-08T00:00:00Z', base: { repo: { default_branch: 'main' } } };
-    const pendingOf = (w, pr = prOf) => pendingElsewhere(w.ctx, { pr, headSha: HEAD });
-    const shortList = await pendingOf(world({ runs: { raw: { total_count: 1, workflow_runs: [] } } }));
-    const noList = await pendingOf(world({ runs: { raw: {} } }));
-    const noBranch = await pendingOf(world({}), { base: { repo: {} } });
-    const nothing = await pendingOf(world({}));
-    check('pendingElsewhere: a listing short of its count, no list or no default branch is not whole; no unfinished run is whole and none pending',
-      shortList.whole === false && noList.whole === false && noBranch.whole === false && nothing.whole === true && nothing.pending === false);
+    const snapOf = (w, pr = prOf) => dispatchSnapshot(w.ctx, { pr, headSha: HEAD });
+    const shortList = await snapOf(world({ runs: { raw: { total_count: 1, workflow_runs: [] } } }));
+    const noList = await snapOf(world({ runs: { raw: {} } }));
+    const noBranch = await snapOf(world({}), { created_at: prOf.created_at, base: { repo: {} } });
+    const noOpening = await snapOf(world({}), { base: prOf.base });
+    const fullPage = await snapOf(world({ runs: { raw: { total_count: 100, workflow_runs: Array.from({ length: 100 }, (_, i) => ({ ...asRun, id: 2000 + i, display_title: `Redline review askalf/r#8 @ ${OLD}` })) } } }));
+    const nothing = await snapOf(world({}));
+    const finishedOne = await snapOf(world({ runs: [asRun] }));
+    check('dispatchSnapshot: a listing short of its count, no list, no default branch, no opening time or a full page is not whole; none is whole and none pending; a finished run of the PR is named',
+      shortList.whole === false && noList.whole === false && noBranch.whole === false && noOpening.whole === false && fullPage.whole === false
+      && nothing.whole === true && nothing.pending === false && finishedOne.whole === true && finishedOne.finished.join() === '11');
     const { earlierVerdicts } = reviewModule;
     const whole = async (w, pr = prOf) => { const history = {}; await earlierVerdicts(w.ctx, { pr, history }); return history.whole; };
     check('earlierVerdicts: history.whole is true for a search that ended on its own, and false for a failed listing, a failed artifact read and an unknown default branch',

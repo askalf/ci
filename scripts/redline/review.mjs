@@ -208,6 +208,11 @@ export function smallApprovalBase(body) {
     return null;
   }
 }
+/** The changed lines a small change approval counted (renderSmallApprovalBody), or NaN. Pure. */
+export function smallApprovalLines(body) {
+  const m = /^\*\*Small change approval\.\*\* This pull request changes (\d+) lines? in /.exec(String(body ?? '').trimStart());
+  return m ? Number(m[1]) : NaN;
+}
 /** Whether a pull request's base is the one a small change approval was measured on. Pure. */
 export const sameSmallBase = (measured, base) => measured !== null && typeof base?.ref === 'string' && measured.ref === base.ref && measured.sha === base?.sha;
 
@@ -1215,7 +1220,7 @@ const idsDistinct = (rows) => rows.every((r) => Number.isInteger(r?.id)) && new 
 /** The states GitHub gives a pull request review. */
 export const REVIEW_STATES = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'];
 
-/** The statuses of a run that is not finished, as the runs listing filters by them. */
+/** The statuses GitHub gives a run that is not finished. */
 export const UNFINISHED_RUN_STATUSES = ['requested', 'queued', 'pending', 'waiting', 'in_progress'];
 /** The conclusions GitHub gives a finished run. */
 export const RUN_CONCLUSIONS = ['success', 'failure', 'cancelled', 'skipped', 'timed_out', 'action_required', 'neutral', 'stale', 'startup_failure'];
@@ -1301,34 +1306,41 @@ export function smallBasis(pr) {
 }
 
 /**
- * Whether a dispatched Redline run of this pull request at a head other than headSha is not
- * finished: { pending, whole }. Such a run may yet ask for changes, and earlierVerdicts reads
- * finished runs only. whole is false when a listing failed or came back short, or a row lacks
- * what tells whose run it is; then a run may be pending that was not seen. The run of headSha
- * itself (this one) is no other head's.
+ * One snapshot of the dispatches of redline.yml since the pull request opened, of every status,
+ * for the approval of a small change: { whole, pending, finished }. It is whole only as one page:
+ * a list as long as its count, under 100, no row twice, each row whole and in agreement with the
+ * query (dispatchRowWhole). pending says a run of this pull request at a head other than headSha
+ * is not finished (it may yet ask for changes). finished holds the ids of this pull request's
+ * finished runs, which the search of finished runs must have listed too: a run re-run between the
+ * two (finished here, queued there, or the other way) is then in one and not the other.
  */
-export async function pendingElsewhere(ctx, { pr, headSha }) {
+export async function dispatchSnapshot(ctx, { pr, headSha }) {
   const { repo, pr: n } = ctx;
+  const no = { whole: false, pending: false, finished: [] };
   const defaultBranch = pr?.base?.repo?.default_branch;
-  if (!defaultBranch) return { pending: false, whole: false };
-  for (const status of UNFINISHED_RUN_STATUSES) {
-    const q = new URLSearchParams({ event: 'workflow_dispatch', branch: defaultBranch, status, per_page: '100' });
-    let listed;
-    try {
-      listed = await gh(ctx, `/repos/${repo}/actions/workflows/redline.yml/runs?${q}`);
-    } catch (e) {
-      ctx.log?.(`unfinished runs: the ${status} runs could not be listed (${e.message})`);
-      return { pending: false, whole: false };
-    }
-    const rows = listed?.workflow_runs;
-    // A row that cannot be told apart, or contradicts the query, may be this pull request's.
-    if (!Array.isArray(rows) || listed.total_count !== rows.length || !idsDistinct(rows) || !rows.every((r) => dispatchRowWhole(r, { repo, defaultBranch, status }))) return { pending: false, whole: false };
-    for (const r of rows) {
-      const t = dispatchTitleOf(r.display_title);
-      if (t.pr === n && t.head !== headSha) return { pending: true, whole: true };
-    }
+  const since = pr?.created_at;
+  if (!defaultBranch || !isTime(since)) return no;
+  const q = new URLSearchParams({ event: 'workflow_dispatch', branch: defaultBranch, created: `>=${since}`, per_page: '100' });
+  let listed;
+  try {
+    listed = await gh(ctx, `/repos/${repo}/actions/workflows/redline.yml/runs?${q}`);
+  } catch (e) {
+    ctx.log?.(`dispatch snapshot: the runs could not be listed (${e.message})`);
+    return no;
   }
-  return { pending: false, whole: true };
+  const rows = listed?.workflow_runs;
+  // A row that cannot be told apart, or contradicts the query, may be this pull request's.
+  if (!Array.isArray(rows) || !Number.isInteger(listed.total_count) || listed.total_count >= 100 || listed.total_count !== rows.length || !idsDistinct(rows)
+    || !rows.every((r) => dispatchRowWhole(r, { repo, defaultBranch, from: since }))) return no;
+  let pending = false;
+  const finished = [];
+  for (const r of rows) {
+    const t = dispatchTitleOf(r.display_title);
+    if (t.pr !== n) continue;
+    if (r.status === 'completed') finished.push(r.id);
+    else if (t.head !== headSha) pending = true;
+  }
+  return { whole: true, pending, finished };
 }
 
 /**
@@ -1604,6 +1616,7 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
       }
     }
     history.whole = !cut;
+    history.listed = listedIds;
   } catch (e) {
     ctx.log?.(`earlier verdicts from the runs not all read: ${e.message}`);
   }
@@ -2693,7 +2706,7 @@ const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\
 const BOUNDED_FILE = /\.(md|mdx|markdown|txt|rst|adoc|js|mjs|cjs|jsx|ts|mts|cts|tsx|py|go|rs|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|css|scss|html|vue|svelte)$/i;
 // Files of a bounded kind by extension that a tool runs as its configuration or build, not as the
 // project's code: a setup script, a config file of a build tool, a test runner or a linter.
-const TOOL_FILE = /(^|\/)(CMakeLists\.txt|setup\.py|conftest\.py|noxfile\.py|fabfile\.py|[^/]*\.config\.[cm]?[jt]s|gulpfile\.[cm]?[jt]s|gruntfile\.[cm]?[jt]s|Jakefile(\.[cm]?js)?)$/i;
+const TOOL_FILE = /(^|\/)(CMakeLists\.txt|Package\.swift|build\.rs|setup\.py|conftest\.py|noxfile\.py|fabfile\.py|[^/]*\.config\.[cm]?[jt]s|gulpfile\.[cm]?[jt]s|gruntfile\.[cm]?[jt]s|Jakefile(\.[cm]?js)?)$/i;
 /**
  * Whether a file may be part of a small change: a bounded kind (BOUNDED_FILE), no tool's own file
  * (TOOL_FILE), no dependency file, on no path the deep model reads, and under no directory or name
@@ -3092,7 +3105,7 @@ export async function runReview(ctx) {
   const smallAsked = ctx.smallLines > 0 && !ctx.reread;
   const smallReadable = smallAsked && ctx.dispatchOnly === true;
   const identity = smallReadable ? await pullIdentity(ctx, pr) : null;
-  const unfinished = smallReadable ? await pendingElsewhere(ctx, { pr, headSha }) : null;
+  const snapshot = smallReadable ? await dispatchSnapshot(ctx, { pr, headSha }) : null;
   const reviewsEnded = smallReadable && await nextPageEmpty(ctx, `/repos/${repo}/pulls/${n}/reviews`, postedReviews.length);
   const history = {};
   const fromRuns = await earlierVerdicts(ctx, { pr, history });
@@ -3108,8 +3121,9 @@ export async function runReview(ctx) {
       : !identity.ok ? identity.why
         : !(history.whole && reviewsWhole(postedReviews, { repo, pr: n }) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
           : hiddenRequest(postedReviews, fromRuns) ? 'Redline asked for changes at a head it also approved'
-            : !unfinished.whole ? 'the unfinished runs of this pull request could not all be listed'
-              : unfinished.pending ? 'a run of this pull request at another head is not finished' : '';
+            : !snapshot.whole ? 'the runs of this pull request could not all be listed at once'
+              : snapshot.pending ? 'a run of this pull request at another head is not finished'
+                : !snapshot.finished.every((id) => history.listed?.has(id)) ? 'a run of this pull request changed between the two listings of its runs' : '';
   // A re-read reviews the head again: the verdict standing there is the one being reconsidered. A
   // standing verdict is written to verdict.json too, so this run carries it like the run that made
   // it; a dry run writes nothing. The copy says when the verdict was first given (standing_since),
@@ -3125,10 +3139,13 @@ export async function runReview(ctx) {
   // Nor does it stand once Redline asked for changes at another head since its newest approval: a
   // branch taken back to a small approved head still has that round open.
   const openRound = smallAtHead && roundsAsked(reviews, headSha) > 0;
-  const standing = smallAtHead && (otherBase || smallWhy || openRound) ? null : atHead;
+  // Nor once the host lowered its limit below the lines the approval counted.
+  const overLimit = smallAtHead && !(smallApprovalLines(atHead.body) < ctx.smallLines);
+  const standing = smallAtHead && (otherBase || smallWhy || openRound || overLimit) ? null : atHead;
   if (otherBase) ctx.log?.('the small change approval at this head was measured on another base; it does not stand');
   else if (smallAtHead && smallWhy) ctx.log?.(`the small change approval at this head does not stand: ${smallWhy}`);
   else if (openRound) ctx.log?.('the small change approval at this head does not stand: Redline asked for changes since, at another head');
+  else if (overLimit) ctx.log?.('the small change approval at this head does not stand: it counted as many lines as the limit set now, or more');
   if (standing) {
     const verdict = standing.state === 'APPROVED' ? 'APPROVE' : 'REQUEST_CHANGES';
     const record = !ctx.dryRun && typeof standing.body === 'string' && standing.body.trim()
@@ -3206,7 +3223,7 @@ export async function runReview(ctx) {
   // may sit in the lines that are left, and so is a re-read: a person asked for a model's read.
   // That no change was asked is only known when the earlier verdicts were all read: the posted
   // reviews (reviewsWhole, and an empty page after them: nextPageEmpty) and the runs' verdicts (history.whole), with no run of another head
-  // still running (pendingElsewhere). A listing or an artifact that failed or came back short may
+  // still running (dispatchSnapshot). A listing or an artifact that failed or came back short may
   // hold a request, so the head is read.
   // The change is measured on the diff of the head the approval names, not on the PR's file list,
   // and that diff must hold the files and lines the pull request counts (smallChange).

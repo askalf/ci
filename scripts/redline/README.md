@@ -329,7 +329,7 @@ when all of these hold:
 - every file, under either name of a rename, is of a kind whose effect its lines show:
   documentation or plain source by its extension (`.md`, `.txt`, `.js`, `.ts`, `.py`, `.go`,
   `.rs` and the like), not a tool's own file (`setup.py`, `CMakeLists.txt`, a `*.config.js`, a
-  gulpfile and the like), and under no directory or name that starts with a dot. Configuration,
+  gulpfile, `Package.swift`, `build.rs` and the like), and under no directory or name that starts with a dot. Configuration,
   build, package-manager, ownership, submodule, workflow and action files, and every other kind,
   are always read: one line of `.npmrc` moves every install to another registry, and one of
   `CODEOWNERS` drops a required owner. A submodule pointer is always read too;
@@ -363,16 +363,18 @@ when all of these hold:
   order the two are dated: the round count may not see such a request (a run's verdict is left
   out at a head with a posted one, and a re-read dispatched before an approval posted is dated
   before it, though it answered after);
-- no dispatched Redline run of the pull request at another head is still unfinished, since it
-  may yet ask for a change. The unfinished runs are listed before the finished ones, and a
-  listing that does not show it is whole has the head read.
+- one listing of the dispatches since the pull request opened, of every status, made before the
+  search of finished runs, shows it is whole on one page; no run of the pull request at another
+  head is unfinished in it (it may yet ask for a change), and every finished run of the pull
+  request in it was listed by that search too (a run re-run between the two is in one and not
+  the other).
 
 Anything else is read as before. The approval opens with "Small change approval" and says no
 model read the head. It names the base it was measured on, ref and commit, in a marker; the post
 job posts it only while every read it makes of the pull request shows that base, and a later run
 at the same head takes it as the standing verdict only on that base and only when every check
 above on the history still holds (no request of Redline's at that head, posted or in a run's
-artifact, among them), with the limit still set and no round opened since (a request at another
+artifact, among them), with the limit still set above the lines it counted and no round opened since (a request at another
 head after its newest approval); otherwise the head is read again. In the
 post job a small change approval keeps out only another small change approval on the same base,
 never a model's verdict, so the read that replaces it is posted. Every time a listing gives (a review's submission time, a
