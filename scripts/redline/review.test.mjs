@@ -2938,6 +2938,16 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const blankName = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 1, artifacts: [{ id: 101, name: '', expired: false }] } } } });
     const twice = await read({ runs: { raw: { total_count: 2, workflow_runs: [run(1), run(1)] } }, artifacts: artsOf([1]), zips: zipsOf([1]) });
     const blankActor = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), actor: { login: '' } }] } } });
+    const cutTitle = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), display_title: run(1).display_title.slice(0, -1) }] } } });
+    const otherRepo = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), display_title: `Redline review askalf/other#7 @ ${sha(1)}` }] } } });
+    const otherPr = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), display_title: `Redline review askalf/r#8 @ ${sha(1)}` }] } } });
+    const prRun = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), event: 'pull_request', display_title: 'feat: a title a person wrote' }] } } });
+    check('earlierVerdicts: a dispatch whose title lost the last character of its head, or names another repository, leaves the history not whole; one of another pull request, or a run of another event, does not',
+      cutTitle.whole === false && otherRepo.whole === false && otherPr.whole === true && otherPr.got === 0 && prRun.whole === true);
+    const { dispatchTitleOf } = reviewModule;
+    check('dispatchTitleOf: a whole title, with or without the re-read mark, and nothing short of one',
+      dispatchTitleOf(`Redline review askalf/r#7 @ ${sha(1)}`)?.head === sha(1) && dispatchTitleOf(`Redline review askalf/r#7 @ ${sha(1)} (re-read)`)?.reread === true
+      && dispatchTitleOf(`Redline review askalf/r#7 @ ${sha(1).slice(0, 39)}`) === null && dispatchTitleOf(`Redline review askalf/r#0 @ ${sha(1)}`) === null && dispatchTitleOf(undefined) === null);
     check('earlierVerdicts: an artifact with an empty name, a run listed twice on one page, or a run with an empty actor login leaves the history not whole',
       blankName.whole === false && twice.whole === false && blankActor.whole === false);
     check('nor does one that is not JSON, one for another head, or one that expired; an artifact of another name is no verdict artifact',
@@ -4115,6 +4125,14 @@ console.log('\n  carried approval');
     const rut = await runReview({ ...untitled.ctx, smallLines: 30, log: (l) => untitledLines.push(l) });
     check('an unfinished run whose row lacks its title may be one of this pull request: the head is read',
       rut.outcome === 'posted' && untitled.calls.model.length === 1 && untitledLines.includes('not approved as a small change: the unfinished runs of this pull request could not all be listed'));
+    const truncated = world(opts({ runs: [running(OLD, { display_title: `Redline review askalf/r#7 @ ${OLD.slice(0, 39)}` })] }));
+    const truncatedLines = [];
+    const rtr = await runReview({ ...truncated.ctx, smallLines: 30, log: (l) => truncatedLines.push(l) });
+    check('an unfinished dispatch whose title lost the last character of its head may be this pull request\'s: the head is read',
+      rtr.outcome === 'posted' && truncated.calls.model.length === 1 && truncatedLines.includes('not approved as a small change: the unfinished runs of this pull request could not all be listed'));
+    const finishedCut = world(opts({ runs: [{ ...asRun, display_title: `Redline review askalf/r#7 @ ${OLD.slice(0, 39)}` }], artifacts: { 11: [] } }));
+    const rfc = await runReview({ ...finishedCut.ctx, smallLines: 30 });
+    check('and so is a finished one, otherwise listed whole', rfc.outcome === 'posted' && finishedCut.calls.model.length === 1 && (finishedCut.calls.headDiffs ?? 0) === 0);
     const { pendingElsewhere } = reviewModule;
     const prOf = { created_at: '2026-11-08T00:00:00Z', base: { repo: { default_branch: 'main' } } };
     const pendingOf = (w, pr = prOf) => pendingElsewhere(w.ctx, { pr, headSha: HEAD });

@@ -321,8 +321,9 @@ when all of these hold:
   artifacts that failed, came back as no list, holds another number of rows than the count
   GitHub gives with it, lists one row twice, or has a row without the fields it is told by (a
   posted review's state, one GitHub gives, its author's login, commit, submission time and body;
-  a run's actor, title, path, event, branch and creation time, and a conclusion GitHub gives for
-  a completed run; an artifact's name and whether it expired), and a verdict
+  a run's actor, title, path, event, branch and creation time, a conclusion GitHub gives for a
+  completed run, and for a dispatch of redline.yml on the default branch a whole title naming this
+  repository; an artifact's name and whether it expired), and a verdict
   artifact that is expired, malformed or for another head, may each hide a request, and the head
   is read;
 - a page of a listing that comes back as no list fails the run, and the posted reviews must hold

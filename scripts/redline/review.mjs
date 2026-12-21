@@ -1174,6 +1174,23 @@ export const DISPATCH_ACTOR = dispatchActor(process.env.REDLINE_DISPATCH_ACTOR);
 /** Whether `login` is DISPATCH_ACTOR; GitHub logins compare without case. */
 export const isDispatchActor = (login) => typeof login === 'string' && login.toLowerCase() === DISPATCH_ACTOR;
 
+/** A whole dispatch title, any repository and pull request (post.mjs reads its runs by the same form). */
+const DISPATCH_TITLE = /^Redline review ([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)#([1-9]\d*) @ ([0-9a-f]{40})( \(re-read\))?$/;
+/** A dispatch title as { repo, pr, head, reread }, or null for a title that is not whole. Pure. */
+export function dispatchTitleOf(title) {
+  const m = DISPATCH_TITLE.exec(String(title ?? ''));
+  return m ? { repo: m[1], pr: Number(m[2]), head: m[3], reread: m[4] !== undefined } : null;
+}
+/**
+ * Whether a run row is a dispatch of redline.yml on the default branch, the kind whose title says
+ * which pull request and head it reviews. Such a row whose title is not whole, or names another
+ * repository, cannot be told to be another pull request's, so a search that meets one is not
+ * whole. Pure.
+ */
+export function titledDispatch(r, defaultBranch) {
+  return r?.path === '.github/workflows/redline.yml' && r.event === 'workflow_dispatch' && r.head_branch === defaultBranch;
+}
+
 /** The title a dispatched review run carries: `Redline review <repo>#<pr> @ <head>[ (re-read)]`. */
 export function dispatchTitleRe(repo, pr) {
   return new RegExp(`^Redline review ${escapeRe(repo)}#${pr} @ ([0-9a-f]{40})( \\(re-read\\))?$`);
@@ -1247,7 +1264,6 @@ export async function pendingElsewhere(ctx, { pr, headSha }) {
   const { repo, pr: n } = ctx;
   const defaultBranch = pr?.base?.repo?.default_branch;
   if (!defaultBranch) return { pending: false, whole: false };
-  const title = dispatchTitleRe(repo, n);
   for (const status of UNFINISHED_RUN_STATUSES) {
     const q = new URLSearchParams({ event: 'workflow_dispatch', branch: defaultBranch, status, per_page: '100' });
     let listed;
@@ -1260,9 +1276,11 @@ export async function pendingElsewhere(ctx, { pr, headSha }) {
     const rows = listed?.workflow_runs;
     if (!Array.isArray(rows) || listed.total_count !== rows.length || !idsDistinct(rows) || !rows.every(runRowWhole)) return { pending: false, whole: false };
     for (const r of rows) {
-      if (r.status === 'completed' || r.path !== '.github/workflows/redline.yml' || r.event !== 'workflow_dispatch' || r.head_branch !== defaultBranch) continue;
-      const m = title.exec(r.display_title);
-      if (m && m[1] !== headSha) return { pending: true, whole: true };
+      if (r.status === 'completed' || !titledDispatch(r, defaultBranch)) continue;
+      const t = dispatchTitleOf(r.display_title);
+      // A title that is not whole may be this pull request's.
+      if (t?.repo !== repo) return { pending: false, whole: false };
+      if (t.pr === n && t.head !== headSha) return { pending: true, whole: true };
     }
   }
   return { pending: false, whole: true };
@@ -1424,8 +1442,10 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
       // A run listed twice on one page may stand where another was left out.
       if (!idsDistinct(rows)) cut = true;
       for (const r of rows) {
-        // A row that lacks what tells whose run it is may be a run of this PR.
+        // A row that lacks what tells whose run it is may be a run of this PR, and so may a
+        // dispatch whose title is not whole.
         if (!runRowWhole(r)) cut = true;
+        else if (titledDispatch(r, defaultBranch) && dispatchTitleOf(r.display_title)?.repo !== repo) cut = true;
         if (!Number.isInteger(r?.id)) continue;
         if (listedIds.has(r.id)) continue;
         listedIds.add(r.id);
