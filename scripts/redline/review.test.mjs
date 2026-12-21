@@ -4309,6 +4309,22 @@ console.log('\n  carried approval');
     } };
     const rsw = await runReview({ ...swappedCtx, smallLines: 30 });
     check('a final read that names another pull request gives no approval', rsw.outcome === 'skipped' && rsw.reason === 'the final read of the pull request is not this one' && swapped.calls.posted.length === 0);
+    // Two reads of the same number, head and base that disagree on another field the approval rests on.
+    const disagree = async (field, value) => {
+      const w = world(opts());
+      const inner = w.ctx.fetch;
+      let n2 = 0;
+      const ctx2 = { ...w.ctx, fetch: async (url, init) => {
+        const res = await inner(url, init);
+        if (!/\/pulls\/7$/.test(new URL(url).pathname) || (init?.method ?? 'GET') !== 'GET' || ++n2 !== 2) return res;
+        const b = await res.json();
+        return { ...res, json: async () => ({ ...b, [field]: value }) };
+      } };
+      const r = await runReview({ ...ctx2, smallLines: 30 });
+      return r.outcome === 'skipped' && r.reason === 'the final read of the pull request does not agree with the first on what the approval rests on' && w.calls.posted.length === 0;
+    };
+    check('a final read that gives an earlier opening time than the first, which the history was searched from, gives no approval', await disagree('created_at', '2026-11-07T00:00:00Z'));
+    check('and so does one that gives other counts, or another standing for the author', await disagree('additions', 40) && await disagree('author_association', 'CONTRIBUTOR'));
     const lostBase = world(opts({ bases: [{ ref: 'main', sha: BASE }, {}] }));
     const rlb = await runReview({ ...lostBase.ctx, smallLines: 30 });
     check('and so does a final read that gives no base', rlb.outcome === 'skipped' && lostBase.calls.posted.length === 0);

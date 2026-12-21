@@ -1287,6 +1287,20 @@ export async function pullIdentity(ctx, pr) {
 }
 
 /**
+ * The fields of a pull request the approval of a small change rests on: its number and opening
+ * time (the history's window), its base (the diff's base and the history's branch), its head and
+ * its branch's repository, its author's standing, and its counts (what the diff must hold). Two
+ * reads that do not give the same ones are two answers about different pull requests, or a pull
+ * request that changed in between. Pure.
+ */
+export function smallBasis(pr) {
+  return JSON.stringify([
+    pr?.number, pr?.created_at, pr?.base?.ref, pr?.base?.sha, pr?.base?.repo?.full_name, pr?.base?.repo?.default_branch,
+    pr?.head?.sha, pr?.head?.repo?.full_name, pr?.author_association, pr?.changed_files, pr?.additions, pr?.deletions,
+  ]);
+}
+
+/**
  * Whether a dispatched Redline run of this pull request at a head other than headSha is not
  * finished: { pending, whole }. Such a run may yet ask for changes, and earlierVerdicts reads
  * finished runs only. whole is false when a listing failed or came back short, or a row lacks
@@ -3154,6 +3168,9 @@ export async function runReview(ctx) {
     if (small.ok && now?.number !== n) return { outcome: 'skipped', reason: 'the final read of the pull request is not this one' };
     if (small.ok && now?.head?.sha !== headSha) return { outcome: 'skipped', reason: `head moved to ${String(now?.head?.sha).slice(0, 7)} while the change was measured` };
     if (small.ok && !sameSmallBase({ ref: pr.base.ref, sha: pr.base.sha }, now?.base)) return { outcome: 'skipped', reason: 'the base of the pull request changed while the change was measured' };
+    // Everything else the approval rests on must read the same too: the opening time the history
+    // was searched from, the default branch, the author's standing and the counts the diff held.
+    if (small.ok && smallBasis(now) !== smallBasis(pr)) return { outcome: 'skipped', reason: 'the final read of the pull request does not agree with the first on what the approval rests on' };
     if (small.ok) {
       ctx.log?.(approved);
       const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, event: 'APPROVE', body, comments: [], posted: wasPosted });

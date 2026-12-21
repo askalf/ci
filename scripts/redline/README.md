@@ -305,7 +305,9 @@ when all of these hold:
   repository itself;
 - the pull request read shows it is this one (its number, a whole opening time, its base
   repository, ref and commit), and a read of the repository gives the same default branch: the
-  history is searched over that window and that branch;
+  history is searched over that window and that branch. The read made just before the approval
+  must give the same number, opening time, base, head, author's standing and counts, or the run
+  stops;
 - the diff of the head shows a patch for every file that opens with a hunk and holds as many
   added and removed lines as the file counts, at least one, and changes fewer lines in all than
   the number set. A binary file, a rename or a mode change alone, and a diff too large to show
