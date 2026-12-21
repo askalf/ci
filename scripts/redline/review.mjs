@@ -1160,24 +1160,66 @@ export function dispatchTitleRe(repo, pr) {
   return new RegExp(`^Redline review ${escapeRe(repo)}#${pr} @ ([0-9a-f]{40})( \\(re-read\\))?$`);
 }
 
+/** Whether a value is a time Date.parse reads. Pure. */
+const isTime = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v));
+
 /**
  * Whether a row of a runs listing has every field reviewRunsOf tells a run of a pull request by:
  * its id, status, path, event, branch, title and actor, and a conclusion that is a string or
- * null (a run not finished has none). A row that lacks one is passed over there as no run of the
- * pull request, and it may be one. Pure.
+ * null (a run not finished has none), and the creation time its verdict is placed by
+ * (mergeVerdicts). A row that lacks one is passed over there as no run of the pull request, or
+ * sorted as the oldest verdict, and it may be neither. Pure.
  */
 export function runRowWhole(r) {
   return Number.isInteger(r?.id) && ['status', 'path', 'event', 'head_branch', 'display_title'].every((k) => typeof r[k] === 'string')
-    && typeof r.actor?.login === 'string' && (r.conclusion === null || typeof r.conclusion === 'string');
+    && typeof r.actor?.login === 'string' && (r.conclusion === null || typeof r.conclusion === 'string') && isTime(r.created_at);
 }
 
 /**
  * Whether the posted reviews came back whole: fewer rows than the listing reads at most, each
- * with the state and the author a round is counted from. Pure.
+ * with the state and the author a round is counted from, the head it was given at, the time it
+ * was submitted (mergeVerdicts places it by that) and a body. A row without one may be a request
+ * that counts as no round, or that sorts as the oldest verdict. Pure.
  */
 export const POSTED_REVIEWS_MAX = 3000;
 export function reviewsWhole(rows) {
-  return Array.isArray(rows) && rows.length < POSTED_REVIEWS_MAX && rows.every((r) => typeof r?.state === 'string' && typeof r?.user?.login === 'string');
+  return Array.isArray(rows) && rows.length < POSTED_REVIEWS_MAX && rows.every((r) => typeof r?.state === 'string' && typeof r?.user?.login === 'string'
+    && typeof r.commit_id === 'string' && /^[0-9a-f]{40}$/.test(r.commit_id) && isTime(r.submitted_at) && typeof r.body === 'string');
+}
+
+/** The statuses of a run that is not finished, as the runs listing filters by them. */
+export const UNFINISHED_RUN_STATUSES = ['requested', 'queued', 'pending', 'waiting', 'in_progress', 'action_required'];
+
+/**
+ * Whether a dispatched Redline run of this pull request at a head other than headSha is not
+ * finished: { pending, whole }. Such a run may yet ask for changes, and earlierVerdicts reads
+ * finished runs only. whole is false when a listing failed or came back short, or a row lacks
+ * what tells whose run it is; then a run may be pending that was not seen. The run of headSha
+ * itself (this one) is no other head's.
+ */
+export async function pendingElsewhere(ctx, { pr, headSha }) {
+  const { repo, pr: n } = ctx;
+  const defaultBranch = pr?.base?.repo?.default_branch;
+  if (!defaultBranch) return { pending: false, whole: false };
+  const title = dispatchTitleRe(repo, n);
+  for (const status of UNFINISHED_RUN_STATUSES) {
+    const q = new URLSearchParams({ event: 'workflow_dispatch', branch: defaultBranch, status, per_page: '100' });
+    let listed;
+    try {
+      listed = await gh(ctx, `/repos/${repo}/actions/workflows/redline.yml/runs?${q}`);
+    } catch (e) {
+      ctx.log?.(`unfinished runs: the ${status} runs could not be listed (${e.message})`);
+      return { pending: false, whole: false };
+    }
+    const rows = listed?.workflow_runs;
+    if (!Array.isArray(rows) || listed.total_count !== rows.length || !rows.every(runRowWhole)) return { pending: false, whole: false };
+    for (const r of rows) {
+      if (r.path !== '.github/workflows/redline.yml' || r.event !== 'workflow_dispatch' || r.head_branch !== defaultBranch) continue;
+      const m = title.exec(r.display_title);
+      if (m && m[1] !== headSha) return { pending: true, whole: true };
+    }
+  }
+  return { pending: false, whole: true };
 }
 
 /**
@@ -2462,6 +2504,7 @@ const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\
  * number of files or of changed lines, or a pull request with no counts, is not small. A why
  * names a count or a kind and never a file, since a file name is the author's. Pure.
  */
+const FILE_STATUSES = new Set(['added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged']);
 export function smallChange({ pr, repo, files, limit }) {
   const no = (why, lines = 0) => ({ ok: false, lines, why });
   if (!Number.isInteger(limit) || limit < 1) return no('no limit is set');
@@ -2470,8 +2513,12 @@ export function smallChange({ pr, repo, files, limit }) {
   if (!Array.isArray(files) || files.length === 0) return no('the diff lists no file');
   let lines = 0;
   for (const f of files) {
-    const names = [f?.filename, f?.previous_filename].filter((x) => typeof x === 'string' && x !== '');
-    if (typeof f?.filename !== 'string' || typeof f.patch !== 'string' || !Number.isInteger(f.changes) || f.changes < 0) return no('a file has no patch or no count of changed lines');
+    if (typeof f?.filename !== 'string' || f.filename === '' || !FILE_STATUSES.has(f.status)) return no('a file has no name or no known status');
+    // A rename or a copy names the file it came from; one that does not cannot have that path checked.
+    const moved = f.status === 'renamed' || f.status === 'copied';
+    if (moved && (typeof f.previous_filename !== 'string' || f.previous_filename === '')) return no('a renamed or copied file does not name the file it came from');
+    const names = moved ? [f.filename, f.previous_filename] : [f.filename];
+    if (typeof f.patch !== 'string' || !Number.isInteger(f.changes) || f.changes < 0) return no('a file has no patch or no count of changed lines');
     if (names.some((x) => DEEP_PATH.test(x))) return no('a file is on a path the deep model reads');
     if (names.some((x) => DEPENDENCY_FILE.test(x))) return no('a file is a dependency file');
     lines += f.changes;
@@ -2801,6 +2848,11 @@ export async function runReview(ctx) {
   const files = await ghAll(ctx, `/repos/${repo}/pulls/${n}/files`);
   const commits = await ghAll(ctx, `/repos/${repo}/pulls/${n}/commits`, 3);
   const postedReviews = await ghAll(ctx, `/repos/${repo}/pulls/${n}/reviews`);
+  // Whether a run of this PR at another head is still running, for the approval of a small
+  // change. It is asked before the finished runs are listed, so a run that finishes in between
+  // is one or the other.
+  const smallAsked = ctx.smallLines > 0 && !ctx.reread;
+  const unfinished = smallAsked ? await pendingElsewhere(ctx, { pr, headSha }) : null;
   const history = {};
   const reviews = mergeVerdicts(postedReviews, await earlierVerdicts(ctx, { pr, history }));
   // A re-read reviews the head again: the verdict standing there is the one being reconsidered. A
@@ -2884,13 +2936,16 @@ export async function runReview(ctx) {
   // (smallChange). A pull request Redline has asked to change is read, since what it asked for
   // may sit in the lines that are left, and so is a re-read: a person asked for a model's read.
   // That no change was asked is only known when the earlier verdicts were all read: the posted
-  // reviews (reviewsWhole) and the runs' verdicts (history.whole). A listing or an artifact that
-  // failed or came back short may hold a request, so the head is read.
+  // reviews (reviewsWhole) and the runs' verdicts (history.whole), with no run of another head
+  // still running (pendingElsewhere). A listing or an artifact that failed or came back short may
+  // hold a request, so the head is read.
   // The change is measured on the diff of the head the approval names, not on the PR's file list,
   // and that diff must hold the files and lines the pull request counts (smallChange).
-  if (ctx.smallLines > 0 && !ctx.reread && rounds === 0) {
-    const known = history.whole && reviewsWhole(postedReviews);
-    const diff = known ? await headDiff(ctx, pr.base.sha, headSha) : { why: 'the earlier verdicts of this pull request could not all be read' };
+  if (smallAsked && rounds === 0) {
+    const why = !(history.whole && reviewsWhole(postedReviews)) ? 'the earlier verdicts of this pull request could not all be read'
+      : !unfinished.whole ? 'the unfinished runs of this pull request could not all be listed'
+        : unfinished.pending ? 'a run of this pull request at another head is not finished' : '';
+    const diff = why ? { why } : await headDiff(ctx, pr.base.sha, headSha);
     const small = diff.files ? smallChange({ pr, repo, files: diff.files, limit: ctx.smallLines }) : { ok: false, why: diff.why };
     if (small.ok) {
       const body = renderSmallApprovalBody({ lines: small.lines, files: diff.files.length, limit: ctx.smallLines }, headSha);

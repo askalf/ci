@@ -2908,7 +2908,12 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     check('an artifact that is no row or has no name, or a list longer than its count, leaves the history not whole', nullArtifact.whole === false && noName.whole === false && overCount.whole === false && overCount.got === 1);
     const { runRowWhole, reviewsWhole, POSTED_REVIEWS_MAX } = reviewModule;
     check('runRowWhole: a finished run and one not finished are whole; a row without an id is not', runRowWhole(run(1)) && runRowWhole({ ...run(1), status: 'in_progress', conclusion: null }) && !runRowWhole({ ...run(1), id: '1' }) && !runRowWhole({ ...run(1), conclusion: undefined }) && !runRowWhole(undefined));
-    const row = { state: 'COMMENTED', user: { login: 'someone' } };
+    const row = { state: 'COMMENTED', user: { login: 'someone' }, commit_id: sha(1), submitted_at: '2026-11-08T01:00:00Z', body: '' };
+    check('runRowWhole: a row without a creation time it can be placed by is not whole',
+      !runRowWhole({ ...run(1), created_at: undefined }) && !runRowWhole({ ...run(1), created_at: 'yesterday' }));
+    check('reviewsWhole: a row without its head, a head that is no full sha, no submission time or one that is no time, or no body is not whole',
+      !reviewsWhole([{ ...row, commit_id: null }]) && !reviewsWhole([{ ...row, commit_id: '1111111' }]) && !reviewsWhole([{ ...row, submitted_at: undefined }])
+      && !reviewsWhole([{ ...row, submitted_at: 'soon' }]) && !reviewsWhole([{ ...row, body: null }]));
     check('reviewsWhole: rows with a state and an author are whole; a row without either, a list at the limit, or no list is not',
       reviewsWhole([]) && reviewsWhole([row]) && !reviewsWhole([row, {}]) && !reviewsWhole([{ ...row, user: null }]) && !reviewsWhole([{ ...row, state: undefined }]) && !reviewsWhole(null)
       && !reviewsWhole(Array.from({ length: POSTED_REVIEWS_MAX }, () => row)) && reviewsWhole(Array.from({ length: POSTED_REVIEWS_MAX - 1 }, () => row)));
@@ -3881,6 +3886,19 @@ console.log('\n  carried approval');
   check('smallChange: a workflow, a shell script, a Dockerfile and a path that names auth or a token are not small',
     ['.github/workflows/ci.yml', 'scripts/run.sh', 'Dockerfile', 'src/auth.js', 'src/token-store.js', '.github/redline-trust.md'].every((name) => !judge([file(name)]).ok));
   check('smallChange: nor is a file renamed from such a path', !judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: 'src/auth.js' })]).ok);
+  {
+    const renamedNoOld = judge([file('src/plain.js', 3, { status: 'renamed' })]);
+    const renamedEmptyOld = judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: '' })]);
+    const copiedNoOld = judge([file('src/plain.js', 3, { status: 'copied', previous_filename: null })]);
+    check('smallChange: an edited rename or a copy that does not name the file it came from is not small, and says so',
+      !renamedNoOld.ok && !renamedEmptyOld.ok && !copiedNoOld.ok && renamedNoOld.why === 'a renamed or copied file does not name the file it came from');
+    check('smallChange: an edited rename that names a plain file it came from is small', judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: 'src/old.js' })]).ok);
+    const noName = judge([file('', 3)]);
+    const noStatus = judge([file('src/plain.js', 3, { status: undefined })]);
+    const oddStatus = judge([file('src/plain.js', 3, { status: 'moved' })]);
+    check('smallChange: a file with an empty name, no status or a status GitHub does not give is not small',
+      !noName.ok && !noStatus.ok && !oddStatus.ok && noName.why === 'a file has no name or no known status');
+  }
   check('smallChange: a dependency file is not small, at the root or in a folder, under either name of a rename',
     ['package.json', 'package-lock.json', 'apps/web/package.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'deno.lock', 'apps/web/flake.lock', 'truecopy.lock', 'Pipfile.lock', 'requirements-dev.txt', 'pyproject.toml', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'Gemfile', 'composer.json'].every((name) => !judge([file(name)]).ok)
     && !judge([file('notes/old.json', 3, { status: 'renamed', previous_filename: 'package.json' })]).ok);
@@ -3973,6 +3991,19 @@ console.log('\n  carried approval');
     const oddReview = world(opts({ reviews: [{ id: 5, body: 'x' }] }));
     const ro = await runReview({ ...oddReview.ctx, smallLines: 30 });
     check('and when a posted review has no state and no author', ro.outcome === 'posted' && oddReview.calls.model.length === 1 && (oddReview.calls.headDiffs ?? 0) === 0);
+    const earlierAsk = { user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T01:00:00Z' };
+    const noCommit = world(opts({ reviews: [earlierAsk] }));
+    const noCommitLines = [];
+    const rnc = await runReview({ ...noCommit.ctx, smallLines: 30, log: (l) => noCommitLines.push(l) });
+    check('a posted request with no commit, which counts as no round, sends the head to the model',
+      rnc.outcome === 'posted' && noCommit.calls.model.length === 1 && (noCommit.calls.headDiffs ?? 0) === 0
+      && noCommitLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
+    const noTime = world(opts({ reviews: [{ ...earlierAsk, commit_id: OLD, submitted_at: undefined }] }));
+    const rnt = await runReview({ ...noTime.ctx, smallLines: 30 });
+    check('and so does a posted review with no submission time', rnt.outcome === 'posted' && noTime.calls.model.length === 1 && (noTime.calls.headDiffs ?? 0) === 0);
+    const undated = world(opts({ runs: { raw: { total_count: 1, workflow_runs: [{ ...asRun, created_at: undefined }] } }, artifacts: { 11: [] } }));
+    const rud = await runReview({ ...undated.ctx, smallLines: 30 });
+    check('and so does a run of the pull request with no creation time', rud.outcome === 'posted' && undated.calls.model.length === 1 && (undated.calls.headDiffs ?? 0) === 0);
     const missing = world(opts({ files: [file('README.md', 1), file('src/b.js', 2)], diff: [file('README.md', 1)] }));
     const rm = await runReview({ ...missing.ctx, smallLines: 30 });
     check('a compare that gives one of the two files the pull request counts is not measured: the model reads the head', rm.outcome === 'posted' && missing.calls.model.length === 1 && missing.calls.headDiffs === 1);
@@ -3985,8 +4016,40 @@ console.log('\n  carried approval');
     const none = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
     const rn = await runReview({ ...none.ctx, smallLines: 30 });
     check('a run that left no verdict is no failed read: the small change is approved', rn.outcome === 'small-approved' && none.calls.model.length === 0);
-    const { earlierVerdicts } = reviewModule;
+    // A run of this pull request still running at another head may yet ask for changes.
+    const running = (head, more = {}) => ({ ...asRun, id: 12, status: 'queued', conclusion: null, display_title: `Redline review askalf/r#7 @ ${head}`, ...more });
+    const queued = world(opts({ runs: [running(OLD)] }));
+    const queuedLines = [];
+    const rq = await runReview({ ...queued.ctx, smallLines: 30, log: (l) => queuedLines.push(l) });
+    const queuedLists = (queued.calls.lists ?? []).map((l) => new URLSearchParams(l));
+    check('a run of the pull request at another head that is not finished sends the head to the model, and the log says why',
+      rq.outcome === 'posted' && queued.calls.model.length === 1 && (queued.calls.headDiffs ?? 0) === 0
+      && queuedLines.includes('not approved as a small change: a run of this pull request at another head is not finished')
+      && queuedLists.some((q) => q.get('status') === 'queued' && q.get('event') === 'workflow_dispatch' && q.get('branch') === 'main'));
+    const inProgress = world(opts({ runs: [running(OLD, { status: 'in_progress' })] }));
+    const rip = await runReview({ ...inProgress.ctx, smallLines: 30 });
+    check('and so does one in progress', rip.outcome === 'posted' && inProgress.calls.model.length === 1);
+    const self = world(opts({ runs: [running(HEAD, { status: 'in_progress' })] }));
+    const rself = await runReview({ ...self.ctx, smallLines: 30 });
+    check('a run at this head, this run, is no other head\'s: the small change is approved', rself.outcome === 'small-approved' && self.calls.model.length === 0);
+    const otherPr = world(opts({ runs: [running(OLD, { display_title: `Redline review askalf/r#8 @ ${OLD}` })] }));
+    const rop = await runReview({ ...otherPr.ctx, smallLines: 30 });
+    check('and so is a change while a run of another pull request is not finished', rop.outcome === 'small-approved' && otherPr.calls.model.length === 0);
+    const untitled = world(opts({ runs: [running(OLD, { display_title: undefined })] }));
+    const untitledLines = [];
+    const rut = await runReview({ ...untitled.ctx, smallLines: 30, log: (l) => untitledLines.push(l) });
+    check('an unfinished run whose row lacks its title may be one of this pull request: the head is read',
+      rut.outcome === 'posted' && untitled.calls.model.length === 1 && untitledLines.includes('not approved as a small change: the unfinished runs of this pull request could not all be listed'));
+    const { pendingElsewhere } = reviewModule;
     const prOf = { created_at: '2026-11-08T00:00:00Z', base: { repo: { default_branch: 'main' } } };
+    const pendingOf = (w, pr = prOf) => pendingElsewhere(w.ctx, { pr, headSha: HEAD });
+    const shortList = await pendingOf(world({ runs: { raw: { total_count: 1, workflow_runs: [] } } }));
+    const noList = await pendingOf(world({ runs: { raw: {} } }));
+    const noBranch = await pendingOf(world({}), { base: { repo: {} } });
+    const nothing = await pendingOf(world({}));
+    check('pendingElsewhere: a listing short of its count, no list or no default branch is not whole; no unfinished run is whole and none pending',
+      shortList.whole === false && noList.whole === false && noBranch.whole === false && nothing.whole === true && nothing.pending === false);
+    const { earlierVerdicts } = reviewModule;
     const whole = async (w, pr = prOf) => { const history = {}; await earlierVerdicts(w.ctx, { pr, history }); return history.whole; };
     check('earlierVerdicts: history.whole is true for a search that ended on its own, and false for a failed listing, a failed artifact read and an unknown default branch',
       await whole(world({})) === true && await whole(world({ runs: [asRun], artifacts: { 11: [] } })) === true
