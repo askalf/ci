@@ -1242,12 +1242,15 @@ export function runRowWhole(r) {
  * Whether the posted reviews came back whole: fewer rows than the listing reads at most, no two
  * with one id, each with a state GitHub gives and an author's login (a round is counted from
  * those), the head it was given at, the time it was submitted (mergeVerdicts places it by that)
- * and a body. A row without one may be a request that counts as no round, or that sorts as the
- * oldest verdict, and a repeated row may stand where another was left out. Pure.
+ * and a body, and, when { repo, pr } is given, the pull request it was given on. A row without one
+ * may be a request that counts as no round, or that sorts as the oldest verdict, and a repeated
+ * row may stand where another was left out. Pure.
  */
 export const POSTED_REVIEWS_MAX = 3000;
-export function reviewsWhole(rows) {
-  return Array.isArray(rows) && rows.length < POSTED_REVIEWS_MAX && idsDistinct(rows) && rows.every((r) => REVIEW_STATES.includes(r.state) && isLogin(r.user?.login)
+export function reviewsWhole(rows, { repo, pr } = {}) {
+  // When the pull request is named, each review must be of it: a page of another's says nothing of its reviews.
+  const ofIt = (r) => !repo || (typeof r.pull_request_url === 'string' && r.pull_request_url.endsWith(`/repos/${repo}/pulls/${pr}`));
+  return Array.isArray(rows) && rows.length < POSTED_REVIEWS_MAX && idsDistinct(rows) && rows.every((r) => ofIt(r) && REVIEW_STATES.includes(r.state) && isLogin(r.user?.login)
     && typeof r.commit_id === 'string' && /^[0-9a-f]{40}$/.test(r.commit_id) && isTime(r.submitted_at) && typeof r.body === 'string');
 }
 
@@ -1517,12 +1520,14 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
         if (!Array.isArray(arts?.artifacts)) continue;
       }
       const named = arts.artifacts.filter((x) => x?.name === VERDICT_ARTIFACT);
-      // A run leaves one verdict artifact, its own: one that names another run, a second one, or
-      // an artifact another run's listing gave too may stand where this run's verdict was left out.
+      // A run leaves one verdict artifact, and every artifact listed for it is its own: an artifact
+      // that names another run or none (another run's listing, then, which says nothing of this
+      // run's), a second verdict artifact, or an artifact another run's listing gave too may stand
+      // where this run's verdict was left out.
       // The verdict is still read for the rounds, and the history is not whole.
       const recurring = arts.artifacts.some((x) => seenArtifacts.has(x?.id));
       for (const x of arts.artifacts) if (Number.isInteger(x?.id)) seenArtifacts.add(x.id);
-      if (named.length > 1 || recurring || !named.every((x) => x.workflow_run?.id === run.id)) {
+      if (named.length > 1 || recurring || !arts.artifacts.every((x) => x?.workflow_run?.id === run.id)) {
         ctx.log?.(`earlier verdicts: the artifacts of run ${run.id} do not show one verdict of its own; the history is not whole`);
         cut = true;
       }
@@ -2554,7 +2559,12 @@ export async function headDiff(ctx, baseSha, headSha) {
     const c = await gh(ctx, `/repos/${ctx.repo}/compare/${baseSha}...${headSha}`);
     if (!Array.isArray(c?.files)) return { why: `the diff of ${headSha.slice(0, 7)} lists no files` };
     if (c.files.length >= COMPARE_FILES_MAX) return { why: `the diff of ${headSha.slice(0, 7)} reaches the compare endpoint's file cap` };
-    return { files: c.files };
+    // Whether the answer shows it is the comparison asked for: its base commit is the base, and it
+    // lists every commit it counts, the last of them the head. The approval of a small change asks
+    // for that (an answer for another comparison says nothing of this one's files).
+    const commits = Array.isArray(c.commits) ? c.commits : null;
+    const named = c.base_commit?.sha === baseSha && commits !== null && commits.length > 0 && c.total_commits === commits.length && commits.at(-1)?.sha === headSha;
+    return { files: c.files, named };
   } catch (e) {
     return { why: `the diff of ${headSha.slice(0, 7)} could not be read (${e.message})` };
   }
@@ -3098,12 +3108,14 @@ export async function runReview(ctx) {
   // The change is measured on the diff of the head the approval names, not on the PR's file list,
   // and that diff must hold the files and lines the pull request counts (smallChange).
   if (smallAsked && rounds === 0) {
-    const why = !(history.whole && reviewsWhole(postedReviews) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
+    const why = !(history.whole && reviewsWhole(postedReviews, { repo, pr: n }) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
       : hiddenRequest(postedReviews, fromRuns) ? 'a re-read asked for changes after the approval posted at its head, and the request was not posted'
       : !unfinished.whole ? 'the unfinished runs of this pull request could not all be listed'
         : unfinished.pending ? 'a run of this pull request at another head is not finished' : '';
     const diff = why ? { why } : await headDiff(ctx, pr.base.sha, headSha);
-    const small = diff.files ? smallChange({ pr, repo, files: diff.files, limit: ctx.smallLines }) : { ok: false, why: diff.why };
+    const small = !diff.files ? { ok: false, why: diff.why }
+      : !diff.named ? { ok: false, why: 'the diff does not show it is the comparison of the base and the head' }
+        : smallChange({ pr, repo, files: diff.files, limit: ctx.smallLines });
     const approved = `a small change (${small.lines} changed lines, fewer than ${ctx.smallLines}); approved without a model call`;
     const body = small.ok ? renderSmallApprovalBody({ lines: small.lines, files: diff.files.length, limit: ctx.smallLines, base: { ref: pr.base.ref, sha: pr.base.sha } }, headSha) : '';
     if (small.ok && ctx.dryRun) {

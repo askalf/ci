@@ -489,7 +489,9 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     if (/\/pulls\/7$/.test(p)) { const read = headReads++; const sha = heads[Math.min(read, heads.length - 1)]; const b = bases[Math.min(read, bases.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, ...prCounts, ...(association === null ? {} : { author_association: association }), head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: b.ref, sha: b.sha, repo: { full_name: 'askalf/r', default_branch: 'main' } } }); }
     // reviews as { raw }: that answer as it is, for a page that is no list.
     if (p.endsWith('/reviews')) (calls.reviewLists ??= []).push(u.searchParams.toString());
-    if (p.endsWith('/reviews')) return json(u.searchParams.get('page') === '1' ? (Array.isArray(reviews) ? reviews : reviews.raw) : laterReviews);
+    // Each review row names its pull request, as GitHub's do, unless a case gives it otherwise.
+    const ofPr = (rows) => (Array.isArray(rows) ? rows.map((r) => (r && typeof r === 'object' && !('pull_request_url' in r) ? { ...r, pull_request_url: 'https://api.github.com/repos/askalf/r/pulls/7' } : r)) : rows);
+    if (p.endsWith('/reviews')) return json(ofPr(u.searchParams.get('page') === '1' ? (Array.isArray(reviews) ? reviews : reviews.raw) : laterReviews));
     // trust: null for no entry at the path, a text for a regular file holding it, a number for that
     // status, { file } for that entry as GraphQL gives one, anything else as the whole answer.
     if (p === '/graphql') {
@@ -522,7 +524,9 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     // With pins set, the diff of the reviewed head: diff (a list, or a status) or else the PR's files.
     if (pins && p === `/repos/askalf/r/compare/${BASE}...${HEAD}`) {
       calls.headDiffs = (calls.headDiffs ?? 0) + 1;
-      return typeof diff === 'number' ? json({ message: 'down' }, diff) : json({ status: 'ahead', files: diff ?? files });
+      // As GitHub answers it: the base commit asked for and every commit, the head last, unless diff is a whole answer ({ raw }).
+      if (diff && !Array.isArray(diff) && typeof diff === 'object') return json(diff.raw);
+      return typeof diff === 'number' ? json({ message: 'down' }, diff) : json({ status: 'ahead', base_commit: { sha: BASE }, total_commits: 1, commits: [{ sha: HEAD }], files: diff ?? files });
     }
     const pinCompare = /^\/repos\/askalf\/ci\/compare\/([0-9a-f]{40})\.\.\.(main|[0-9a-f]{40})$/.exec(p);
     if (pinCompare && pins) {
@@ -2886,7 +2890,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const notJson = await read({ runs: [run(1)], artifacts: artsOf([1]), zips: { 101: makeZip('verdict.json', '{"version": 1,') } });
     const otherHead = await read({ runs: [run(1)], artifacts: artsOf([1]), zips: zipsOf([1], () => vr(sha(9))) });
     const expired = await read({ runs: [run(1)], artifacts: { 1: [{ id: 101, name: VERDICT_ARTIFACT, expired: true }] } });
-    const otherName = await read({ runs: [run(1)], artifacts: { 1: [{ id: 101, name: 'coverage', expired: false }] } });
+    const otherName = await read({ runs: [run(1)], artifacts: { 1: [{ id: 101, name: 'coverage', expired: false, workflow_run: { id: 1 } }] } });
     const noList = await read({ runs: [run(1)], artifacts: { 1: { raw: {} } } });
     const notAll = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 40, artifacts: art(1) } } }, zips: zipsOf([1]) });
     const noCount = await read({ runs: [run(1)], artifacts: { 1: { raw: { artifacts: [] } } } });
@@ -2967,6 +2971,10 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const noRunNamed = await read({ runs: [run(1)], artifacts: { 1: [{ ...art(1)[0], workflow_run: undefined }] }, zips: zipsOf([1]) });
     check('earlierVerdicts: a listing that repeats another run\'s artifact, a verdict artifact that names another run or none, or two verdict artifacts in one run leaves the history not whole',
       repeated.whole === false && foreignRun.whole === false && twoVerdicts.whole === false && noRunNamed.whole === false);
+    const modelsOnly = await read({ runs: [run(1)], artifacts: { 1: [{ id: 301, name: 'redline-models', expired: false, workflow_run: { id: 99 } }] } });
+    const emptyListing = await read({ runs: [run(1)], artifacts: { 1: [] } });
+    check('earlierVerdicts: a listing holding only another run\'s models artifact leaves the history not whole; a listing that is empty is whole',
+      modelsOnly.whole === false && emptyListing.whole === true);
     const { dispatchRowWhole } = reviewModule;
     const q = { repo: 'askalf/r', defaultBranch: 'main' };
     check('dispatchRowWhole: a status or a window of creation times the query names must hold; one it does not name is not asked',
@@ -4110,6 +4118,25 @@ console.log('\n  carried approval');
     const emptyState = world(opts({ reviews: [{ ...earlierAsk, id: 9, commit_id: OLD, state: '' }] }));
     const res = await runReview({ ...emptyState.ctx, smallLines: 30 });
     check('a posted request that comes back with an empty state sends the head to the model', res.outcome === 'posted' && emptyState.calls.model.length === 1 && (emptyState.calls.headDiffs ?? 0) === 0);
+    const otherPrsPage = world(opts({ reviews: [{ id: 4, state: 'COMMENTED', user: { login: 'someone' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: 'Fine.', pull_request_url: 'https://api.github.com/repos/askalf/r/pulls/8' }] }));
+    const rop2 = await runReview({ ...otherPrsPage.ctx, smallLines: 30 });
+    check('a page of posted reviews that holds another pull request\'s review sends the head to the model', rop2.outcome === 'posted' && otherPrsPage.calls.model.length === 1);
+    check('reviewsWhole: with the pull request named, a review of another or one that names none is not whole',
+      reviewModule.reviewsWhole([{ id: 1, state: 'COMMENTED', user: { login: 'a' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: '', pull_request_url: 'https://api.github.com/repos/askalf/r/pulls/7' }], { repo: 'askalf/r', pr: 7 })
+      && !reviewModule.reviewsWhole([{ id: 1, state: 'COMMENTED', user: { login: 'a' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: '' }], { repo: 'askalf/r', pr: 7 }));
+    const compareOf = (more) => world(opts({ diff: { raw: { status: 'ahead', base_commit: { sha: BASE }, total_commits: 1, commits: [{ sha: HEAD }], files: tiny, ...more } } }));
+    const lines2 = [];
+    const otherBase = compareOf({ base_commit: { sha: '7'.repeat(40) } });
+    const rob = await runReview({ ...otherBase.ctx, smallLines: 30, log: (l) => lines2.push(l) });
+    const otherHead = compareOf({ commits: [{ sha: OLD }] });
+    const roh = await runReview({ ...otherHead.ctx, smallLines: 30 });
+    const cutCommits = compareOf({ total_commits: 300 });
+    const rcc = await runReview({ ...cutCommits.ctx, smallLines: 30 });
+    const named = compareOf({});
+    const rnm = await runReview({ ...named.ctx, smallLines: 30 });
+    check('a compare answer for another base, one whose last commit is not the head, or one that does not list every commit it counts sends the head to the model; the comparison asked for does not',
+      rob.outcome === 'posted' && roh.outcome === 'posted' && rcc.outcome === 'posted' && rnm.outcome === 'small-approved'
+      && lines2.includes('not approved as a small change: the diff does not show it is the comparison of the base and the head'));
     const human = world(opts({ reviews: [{ id: 4, state: 'COMMENTED', user: { login: 'someone' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: 'Looks fine to me.' }] }));
     const rh = await runReview({ ...human.ctx, smallLines: 30 });
     check('a whole posted comment of a person leaves the small change approved', rh.outcome === 'small-approved' && human.calls.model.length === 0);
