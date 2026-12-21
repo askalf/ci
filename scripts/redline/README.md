@@ -332,7 +332,9 @@ when all of these hold:
   completed run, agreement with the query (redline.yml, a dispatch, the default branch, this
   repository, and the status and window of creation times it asked for) and a whole title naming this repository; an artifact's name and whether it expired), a run that does not show one verdict artifact of its
   own (any artifact listed for it naming another run or none, two verdict artifacts, or an
-  artifact another run's listing gave too), a posted review of another pull request, and a verdict
+  artifact another run's listing gave too), a dispatch of the pull request that stopped before
+  its conclusion (cancelled, timed out) with a verdict artifact or artifacts that cannot all be
+  listed, a posted review of another pull request, and a verdict
   artifact that is expired, malformed or for another head, may each hide a request, and the head
   is read;
 - a page of a listing that comes back as no list fails the run, and the posted reviews must hold

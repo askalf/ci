@@ -2976,6 +2976,12 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const emptyListing = await read({ runs: [run(1)], artifacts: { 1: [] } });
     check('earlierVerdicts: a listing holding only another run\'s models artifact leaves the history not whole; a listing that is empty is whole',
       modelsOnly.whole === false && emptyListing.whole === true);
+    const cancelledWithVerdict = await read({ runs: [run(1, { conclusion: 'cancelled' })], artifacts: artsOf([1]), zips: zipsOf([1]) });
+    const cancelledEmpty = await read({ runs: [run(1, { conclusion: 'cancelled' })], artifacts: { 1: [] } });
+    const timedOutUnlisted = await read({ runs: [run(1, { conclusion: 'timed_out' })], artifacts: { 1: { raw: {} } } });
+    const cancelledOtherPr = await read({ runs: [run(1, { conclusion: 'cancelled', display_title: `Redline review askalf/r#8 @ ${sha(1)}` })], artifacts: artsOf([1]) });
+    check('earlierVerdicts: a cancelled dispatch of this PR that uploaded a verdict, or a timed-out one whose artifacts cannot be listed, leaves the history not whole; one that left none, or one of another PR, does not',
+      cancelledWithVerdict.whole === false && cancelledWithVerdict.got === 0 && cancelledEmpty.whole === true && timedOutUnlisted.whole === false && cancelledOtherPr.whole === true);
     const { dispatchRowWhole } = reviewModule;
     const q = { repo: 'askalf/r', defaultBranch: 'main' };
     check('dispatchRowWhole: a status or a window of creation times the query names must hold; one it does not name is not asked',

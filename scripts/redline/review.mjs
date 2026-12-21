@@ -1442,6 +1442,7 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
   try {
     const since = typeof pr?.created_at === 'string' ? pr.created_at : '';
     const runs = [];
+    const stopped = [];
     const listedIds = new Set();
     // A creation time to the second, as GitHub writes one.
     const isoSecond = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -1506,6 +1507,14 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
         fresh.push(r);
       }
       runs.push(...reviewRunsOf(fresh, { repo, pr: n, defaultBranch }));
+      // A dispatch of this PR that finished without a verdict's conclusion (cancelled, timed out)
+      // may still have uploaded one before it stopped: its artifacts are checked below.
+      for (const r of fresh) {
+        if (r?.status !== 'completed' || r.conclusion === 'success' || r.conclusion === 'failure') continue;
+        if (!isDispatchActor(r.actor?.login) || !isDispatchActor(r.triggering_actor?.login ?? DISPATCH_ACTOR)) continue;
+        const t = dispatchTitleOf(r.display_title);
+        if (t?.repo === repo && t.pr === n) stopped.push(r.id);
+      }
       if (second) {
         // A crowded second is paged until a page is not full; then the runs made before it.
         if (rows.length < 100) {
@@ -1582,6 +1591,15 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
         continue;
       }
       out.push(verdictAsReview(v, run));
+    }
+    // A stopped dispatch gave no verdict only when a whole listing of its own artifacts holds none.
+    if (stopped.length > LIMITS.earlierRuns) cut = true;
+    for (const id of stopped.slice(0, LIMITS.earlierRuns)) {
+      const arts = await gh(ctx, `/repos/${repo}/actions/runs/${id}/artifacts?per_page=100`);
+      if (!artifactsWhole(arts) || !arts.artifacts.every((x) => x.workflow_run?.id === id) || arts.artifacts.some((x) => x.name === VERDICT_ARTIFACT)) {
+        ctx.log?.(`earlier verdicts: run ${id} of this PR stopped before its conclusion and may have left a verdict; the history is not whole`);
+        cut = true;
+      }
     }
     history.whole = !cut;
   } catch (e) {
