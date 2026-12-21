@@ -1703,6 +1703,11 @@ console.log('\n  CLI');
   check('a round cap in the models file that is not a count: exit 2, the error names the key, and neither file of an earlier run is left',
     badCap.status === 2 && badCap.stderr.includes('::error::REDLINE_ROUND_CAP in ') && badCap.stderr.includes('must be a whole number from 0 to 999 (0 is no cap); got eight') && left() === 0);
   leave();
+  writeFileSync(capModels, 'REDLINE_SMALL_LINES=sk-live-0123456789\n');
+  const badSmall = run({ ...base, REDLINE_MODELS_OUT: staleModels, REDLINE_ENV_FILE: capEnv, REDLINE_PROMPT_FILE: PROMPT_FIXTURE });
+  check('a small-change limit in the models file that is not a count: exit 2, the error names the key and not the value, and neither file of an earlier run is left',
+    badSmall.status === 2 && badSmall.stderr.includes('::error::REDLINE_SMALL_LINES in ') && badSmall.stderr.includes('must be a whole number from 0 to 999 (0 reads every change)') && !badSmall.stderr.includes('sk-live') && left() === 0);
+  leave();
   const groundsEnv = join(dir, 'grounds.env');
   writeFileSync(groundsEnv, 'DARIO_URL=http://127.0.0.1:9\nREDLINE_BLOCKING_RULES=sk-PASTED_BY_MISTAKE\n');
   const badGrounds = run({ ...base, REDLINE_MODELS_OUT: staleModels, REDLINE_ENV_FILE: groundsEnv, REDLINE_PROMPT_FILE: PROMPT_FIXTURE });
@@ -3792,6 +3797,133 @@ console.log('\n  carried approval');
   check('cleanMergeTree: the approved edit moved to the other function is another tree', made !== movedTree);
   check('cleanMergeTree: a commit it cannot fetch makes nothing', cleanMergeTree(repo, base0, approvedHead, '9'.repeat(40)) === null && cleanMergeTree(null, base0, approvedHead, tip) === null);
   rmSync(repo, { recursive: true, force: true });
+}
+
+// ---------- the approval of a small change ----------
+{
+  const { smallChange, smallLinesOf, renderSmallApprovalBody, isSmallApproval, SMALL_APPROVAL, SMALL_LINES_KEY, lastJudged, verdictAtHead, withModelsFile, isDeterministicApproval } = reviewModule;
+  const file = (filename, changes = 3, more = {}) => ({ filename, status: 'modified', additions: changes, deletions: 0, changes, patch: PATCH, ...more });
+  const ours = { author_association: 'COLLABORATOR', head: { repo: { full_name: 'askalf/r' } } };
+  const judge = (files, pr = ours, limit = 30) => smallChange({ pr, repo: 'askalf/r', files, limit });
+  const small = judge([file('src/b.js', 20), file('docs/a.md', 9)]);
+  check('smallChange: a first-party change of 29 lines against a limit of 30 is small, and says how many lines', small.ok && small.lines === 29 && small.why === '');
+  const even = judge([file('src/b.js', 20), file('docs/a.md', 10)]);
+  check('smallChange: 30 lines against a limit of 30 is not, and the why gives both counts', !even.ok && even.lines === 30 && even.why === 'the diff changes 30 lines, and a small change is fewer than 30');
+  check('smallChange: no limit, or a limit that is no whole number from 1 up, is never small', !judge([file('src/b.js')], ours, 0).ok && !smallChange({ pr: ours, repo: 'askalf/r', files: [file('src/b.js')] }).ok && !judge([file('src/b.js')], ours, 2.5).ok && !judge([file('src/b.js')], ours, '30').ok);
+  check('smallChange: a head in another repository is not small', !judge([file('src/b.js')], { ...ours, head: { repo: { full_name: 'someone/r' } } }).ok && !judge([file('src/b.js')], { ...ours, head: {} }).ok);
+  check('smallChange: an author who is a contributor, no one, or not named is not first-party',
+    ['CONTRIBUTOR', 'NONE', 'FIRST_TIME_CONTRIBUTOR', undefined].every((a) => !judge([file('src/b.js')], { ...ours, author_association: a }).ok)
+    && ['OWNER', 'MEMBER', 'COLLABORATOR'].every((a) => judge([file('src/b.js')], { ...ours, author_association: a }).ok));
+  check('smallChange: a diff with no file is not small', !judge([]).ok && !judge(null).ok);
+  const noPatch = file('img/logo.png', 0); delete noPatch.patch;
+  const noCount = file('src/b.js'); delete noCount.changes;
+  check('smallChange: a file with no patch, or with no count of changed lines, is not small', !judge([file('src/b.js'), noPatch]).ok && !judge([noCount]).ok && !judge([file('src/b.js', -1)]).ok && !judge([file('src/b.js', 1.5)]).ok);
+  check('smallChange: a workflow, a shell script, a Dockerfile and a path that names auth or a token are not small',
+    ['.github/workflows/ci.yml', 'scripts/run.sh', 'Dockerfile', 'src/auth.js', 'src/token-store.js', '.github/redline-trust.md'].every((name) => !judge([file(name)]).ok));
+  check('smallChange: nor is a file renamed from such a path', !judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: 'src/auth.js' })]).ok);
+  check('smallChange: a dependency file is not small, at the root or in a folder, under either name of a rename',
+    ['package.json', 'package-lock.json', 'apps/web/package.json', 'pnpm-lock.yaml', 'yarn.lock', 'requirements-dev.txt', 'pyproject.toml', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'Gemfile'].every((name) => !judge([file(name)]).ok)
+    && !judge([file('notes/old.json', 3, { status: 'renamed', previous_filename: 'package.json' })]).ok);
+  check('smallChange: a file whose name only holds such a name is small', judge([file('src/package.json.md')]).ok && judge([file('docs/my-go.mod.txt')]).ok);
+  check('smallChange: a why never holds a file name', ['src/auth.js', 'package.json', 'img/logo.png'].every((name) => !judge([name === 'img/logo.png' ? noPatch : file(name)]).why.includes(name)));
+
+  check('smallLinesOf: a whole number from 1 to 999 is the limit; anything else is 0',
+    smallLinesOf('30') === 30 && smallLinesOf(' 12 ') === 12 && smallLinesOf('999') === 999 && smallLinesOf('0') === 0
+    && smallLinesOf('') === 0 && smallLinesOf(undefined) === 0 && smallLinesOf('thirty') === 0 && smallLinesOf('1000') === 0 && smallLinesOf('-5') === 0 && smallLinesOf('3.5') === 0);
+  check('SMALL_LINES_KEY is the setting\'s name', SMALL_LINES_KEY === 'REDLINE_SMALL_LINES');
+  const from = (text, envFile = {}) => withModelsFile({ ...envFile, REDLINE_MODELS_FILE: '/m.env' }, () => text);
+  check('the models file may set the limit, and it replaces the env file\'s', from('REDLINE_SMALL_LINES=30\n').secrets.REDLINE_SMALL_LINES === '30' && from('REDLINE_SMALL_LINES=30\n', { REDLINE_SMALL_LINES: '8' }).secrets.REDLINE_SMALL_LINES === '30');
+  check('a models file that does not set it leaves the env file\'s', from('REDLINE_MODEL=m\n', { REDLINE_SMALL_LINES: '8' }).secrets.REDLINE_SMALL_LINES === '8' && from('REDLINE_MODEL=m\n').secrets.REDLINE_SMALL_LINES === undefined);
+  const badLimit = from('REDLINE_SMALL_LINES=sk-live-0123456789\n');
+  check('a limit there that is no whole number from 0 to 999 ends the run, and the error does not repeat the value',
+    badLimit.error === 'REDLINE_SMALL_LINES in /m.env must be a whole number from 0 to 999 (0 reads every change)' && from('REDLINE_SMALL_LINES=\n').error !== undefined && from('REDLINE_SMALL_LINES=1000\n').error !== undefined && from('REDLINE_SMALL_LINES=0\n').secrets.REDLINE_SMALL_LINES === '0');
+
+  const body = renderSmallApprovalBody({ lines: 4, files: 1, limit: 30 }, HEAD);
+  const asReview = (more = {}) => ({ user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: HEAD, body, submitted_at: '2026-11-08T02:00:00Z', ...more });
+  check('the approval opens as a small change approval, gives the counts, says no model read the head and carries the head marker',
+    body.startsWith(`${SMALL_APPROVAL}.** This pull request changes 4 lines in 1 file, fewer than the 30 this host sets,`) && body.includes('No model read this head.') && body.endsWith(`<!-- redline:head=${HEAD} -->`));
+  check('one line in two files reads as one line and two files', renderSmallApprovalBody({ lines: 1, files: 2, limit: 9 }, HEAD).includes('changes 1 line in 2 files, fewer than the 9 this host sets'));
+  check('isSmallApproval: the reviewer\'s approval that opens so, and nothing else',
+    isSmallApproval(asReview()) && !isSmallApproval(asReview({ state: 'CHANGES_REQUESTED' })) && !isSmallApproval(asReview({ user: { login: 'someone' } }))
+    && !isSmallApproval(asReview({ body: '**Verdict: approve.** Fine.' })) && !isSmallApproval(null) && !isDeterministicApproval(asReview()));
+  check('it stands as the verdict at its head', verdictAtHead([asReview()], HEAD) !== null && verdictAtHead([asReview()], HEAD).state === 'APPROVED');
+  const OLD = '5'.repeat(40);
+  check('and it is not a head a later round reads its delta from', lastJudged([asReview({ commit_id: OLD })], HEAD) === null
+    && lastJudged([asReview({ commit_id: OLD, body: '**Verdict: approve.** Fine.' })], HEAD)?.commit_id === OLD);
+
+  const tiny = [file('src/b.js', 4)];
+  const opts = (more = {}) => ({ files: tiny, pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)], ...more });
+  {
+    const { ctx, calls } = world(opts());
+    const lines = [];
+    const r = await runReview({ ...ctx, smallLines: 30, log: (l) => lines.push(l) });
+    check('with a limit set, a small first-party change is approved without a model call and posted as the reviewer',
+      r.outcome === 'small-approved' && r.verdict === 'APPROVE' && calls.model.length === 0 && calls.headDiffs === 1
+      && calls.posted.length === 1 && calls.posted[0].event === 'APPROVE' && calls.posted[0].commit_id === HEAD && calls.posted[0].body === body && calls.posted[0].auth === 'Bearer review');
+    check('its record is a verdict that says it was posted', verdictProblem(r.record) === null && r.record.posted === true && r.record.event === 'APPROVE' && r.record.head_sha === HEAD && r.record.body === body);
+    check('and the log says why no model read it', lines.some((l) => l === 'a small change (4 changed lines, fewer than 30); approved without a model call'));
+  }
+  {
+    const { ctx, calls } = world(opts());
+    const r = await runReview(ctx);
+    check('with no limit set the same change is read by the model', r.outcome === 'posted' && calls.model.length === 1 && (calls.headDiffs ?? 0) === 0);
+    const zero = world(opts());
+    const rz = await runReview({ ...zero.ctx, smallLines: 0 });
+    check('and with a limit of 0', rz.outcome === 'posted' && zero.calls.model.length === 1);
+  }
+  {
+    const { ctx, calls } = world(opts());
+    const r = await runReview({ ...ctx, smallLines: 30, reread: true });
+    check('a re-read is read by the model', r.outcome === 'posted' && calls.model.length === 1);
+  }
+  {
+    const asked = { user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: OLD, body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T01:00:00Z' };
+    const { ctx, calls } = world(opts({ reviews: [asked] }));
+    const r = await runReview({ ...ctx, smallLines: 30 });
+    check('a pull request Redline asked to change is read by the model, however small it is now', r.outcome === 'posted' && calls.model.length === 1 && (calls.headDiffs ?? 0) === 0);
+  }
+  {
+    const { ctx, calls } = world(opts({ reviews: [asReview()] }));
+    const r = await runReview({ ...ctx, smallLines: 30 });
+    check('a run at a head that holds the approval gives it once: nothing is posted again', r.outcome === 'existing' && r.verdict === 'APPROVE' && calls.posted.length === 0 && calls.model.length === 0);
+  }
+  {
+    const { ctx, calls } = world(opts({ files: [file('src/b.js', 30)] }));
+    const lines = [];
+    const r = await runReview({ ...ctx, smallLines: 30, log: (l) => lines.push(l) });
+    check('a change at the limit is read by the model, and the log says why it was not approved unread',
+      r.outcome === 'posted' && calls.model.length === 1 && lines.includes('not approved as a small change: the diff changes 30 lines, and a small change is fewer than 30'));
+  }
+  {
+    const { ctx, calls } = world(opts({ association: 'CONTRIBUTOR' }));
+    const r = await runReview({ ...ctx, smallLines: 30 });
+    check('a contributor\'s small change is read by the model', r.outcome === 'posted' && calls.model.length === 1);
+    const dep = world(opts({ files: [file('package.json', 1)] }));
+    const rd = await runReview({ ...dep.ctx, smallLines: 30 });
+    check('and so is a one-line change of package.json', rd.outcome === 'posted' && dep.calls.model.length === 1);
+  }
+  {
+    const { ctx, calls } = world(opts({ diff: [file('src/b.js', 4), file('src/c.js', 40)] }));
+    const r = await runReview({ ...ctx, smallLines: 30 });
+    check('the change is measured on the diff of the head, not on the PR\'s file list', r.outcome === 'posted' && calls.model.length === 1 && calls.headDiffs === 1);
+    const down = world(opts({ diff: 502 }));
+    const rdn = await runReview({ ...down.ctx, smallLines: 30 });
+    check('a diff that cannot be read sends the head to the model', rdn.outcome === 'posted' && down.calls.model.length === 1);
+  }
+  {
+    const { ctx, calls } = world(opts());
+    const r = await runReview({ ...ctx, smallLines: 30, reviewToken: '' });
+    check('with no reviewer token the approval is left in the record for the post', r.outcome === 'small-approved' && calls.posted.length === 0 && calls.model.length === 0 && r.record.posted === false && r.record.body === body);
+    const dry = world(opts());
+    const rdry = await runReview({ ...dry.ctx, smallLines: 30, dryRun: true });
+    check('a dry run reports the approval and posts and records nothing', rdry.outcome === 'dry-run' && rdry.verdict === 'APPROVE' && rdry.body === body && rdry.record === undefined && dry.calls.posted.length === 0);
+  }
+  {
+    const MOVED = '6'.repeat(40);
+    const { ctx, calls } = world(opts({ heads: [HEAD, MOVED] }));
+    const r = await runReview({ ...ctx, smallLines: 30 });
+    check('a head that moved while the change was measured gets no approval', r.outcome === 'skipped' && r.reason === 'head moved to 6666666 while the change was measured' && calls.posted.length === 0 && calls.model.length === 0);
+  }
 }
 
 rmSync(root, { recursive: true, force: true });

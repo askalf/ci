@@ -13,7 +13,7 @@ import {
   baseCallerChoice, CALLER_PATH, BASE_CALLER_COMMITS, plainLine, refusalReasons, commandData, logLine, literal, resultLines,
   readsSinceRun,
 } from './post.mjs';
-import { renderCapBody, renderCarriedBody, renderPinApprovalBody } from './review.mjs';
+import { renderCapBody, renderCarriedBody, renderPinApprovalBody, renderSmallApprovalBody } from './review.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -231,6 +231,8 @@ console.log('\n  the rules');
       readsSinceRun([at('2026-11-01T10:00:02Z', { state: 'APPROVED', body: renderCarriedBody(Y, 'main', HEAD) })], C) === 0);
     check('readsSinceRun: nor is a deterministic approval of a pin move, posted after the dispatch',
       readsSinceRun([at('2026-11-01T10:00:02Z', { state: 'APPROVED', body: renderPinApprovalBody([Y], HEAD) })], C) === 0);
+    check('readsSinceRun: nor is the approval of a small change, posted after the dispatch',
+      readsSinceRun([at('2026-11-01T10:00:02Z', { state: 'APPROVED', body: renderSmallApprovalBody({ lines: 3, files: 1, limit: 30 }, HEAD) })], C) === 0);
     check('readsSinceRun: an approval after the dispatch is a read',
       readsSinceRun([at('2026-11-01T10:30:00Z', { state: 'APPROVED', body: '**Verdict: approve.** Fine.' })], C) === 1);
     check('readsSinceRun: reviews from before the dispatch are not counted', readsSinceRun([at('2026-11-01T09:59:59Z'), cap('2026-11-01T09:00:00Z')], C) === 0);

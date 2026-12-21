@@ -26,6 +26,13 @@
 // on the tooling repository's main that is ahead of the one it replaces (pinApproval): Redline read
 // that commit's change before it merged there, and a pin moved back or off main is read.
 //
+// A host that sets REDLINE_SMALL_LINES has a small change approved without a model call too
+// (smallChange): a first-party author's pull request from a branch of the repository, fewer than
+// that many changed lines, none on a path the deep model reads and none in a dependency file.
+// No model read it and its approval says so, yet it stands as Redline's verdict at the head. A
+// pull request Redline has asked to change is read, and so is a re-read. Unset or 0, every change
+// is read.
+//
 // Hardening, each with a reason:
 //   - A verdict already posted at this head is reused, never posted twice (re-runs are free),
 //     except in a re-read (REDLINE_REREAD=1, the ops tick's dispatch after a description-only finding
@@ -176,6 +183,14 @@ export const LENS = lensOf(process.env.REDLINE_LENS);
 export const DETERMINISTIC_APPROVAL = '**Deterministic approval';
 export const isDeterministicApproval = (r) => r?.state === 'APPROVED' && String(r?.body ?? '').trimStart().startsWith(DETERMINISTIC_APPROVAL);
 const isReviewer = (r) => String(r?.user?.login ?? '').toLowerCase() === REVIEWER_LOGIN && !isDeterministicApproval(r);
+/**
+ * How the approval of a small change opens (smallChange). It is not a deterministic approval: it
+ * stands as Redline's verdict at its head, so the head is not asked about again. No model read
+ * that head, so no later round reads its delta from it (isRead), and no re-read is answered by it.
+ */
+export const SMALL_APPROVAL = '**Small change approval';
+/** True for Redline's approval of a small change (SMALL_APPROVAL). Pure. */
+export const isSmallApproval = (r) => isReviewer(r) && r?.state === 'APPROVED' && String(r?.body ?? '').trimStart().startsWith(SMALL_APPROVAL);
 
 // The review is public text on a public repository. It talks about the change and never about the
 // reviewer's own machinery. Until 2026-09-26 every review opened with a "fleet code reviewer /
@@ -962,8 +977,8 @@ function footerRule(body) {
 }
 /** A cap notice's raw body without its footer (the rule line and the head marker). */
 const withoutFooter = (body) => String(body ?? '').replace(/\r\n/g, '\n').replace(FOOTER, '').trim();
-/** Redline's own verdict on a head it read: its login, not a deterministic approval, not a cap. */
-const isRead = (r) => isReviewer(r) && !isCapNotice(r);
+/** Redline's own verdict on a head it read: its login, not a deterministic approval, not a cap, not the approval of a small change. */
+const isRead = (r) => isReviewer(r) && !isCapNotice(r) && !isSmallApproval(r);
 
 /** renderCapBody's first paragraph: the count it states, and (separately) the head it names. */
 const CAP_HEADER = /^\*\*Verdict: request changes\.\*\* This pull request has had (\d+) rounds of requested changes and the cap is \d+, so this head is not read/;
@@ -2346,6 +2361,55 @@ export function renderPinApprovalBody(shas, headSha) {
   ].join('\n\n');
 }
 
+/** The setting that turns the approval of a small change on, in the env file or the models file. */
+export const SMALL_LINES_KEY = 'REDLINE_SMALL_LINES';
+/** REDLINE_SMALL_LINES as it is written: a whole number from 0 to 999. */
+const SMALL_LINES_VALUE = /^\d{1,3}$/;
+/** REDLINE_SMALL_LINES as a count: a whole number from 1 to 999, and 0 (every change is read) for anything else. Pure. */
+export function smallLinesOf(value) {
+  const text = String(value ?? '').trim();
+  return SMALL_LINES_VALUE.test(text) ? Number(text) : 0;
+}
+
+// A file that names what a project installs: a one-line change there changes far more code than
+// the diff shows, so it is never a small change.
+const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile|Pipfile\.lock|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|Gemfile|Gemfile\.lock|composer\.json|composer\.lock)$/i;
+
+/**
+ * Whether a change is a small one: { ok, lines, why }, lines the changed lines counted and why
+ * empty when ok. A small change is a pull request a first-party author opened from a branch of
+ * the repository itself, whose diff shows a patch and a count for every file, changes fewer than
+ * `limit` lines in all, and touches no path the deep model reads (DEEP_PATH, under either name
+ * of a rename) and no dependency file. A file with no patch (a binary file, a rename or a mode
+ * change alone, a diff too large to show) is not counted, so the change is not small. `files` is
+ * the diff of the head an approval would name (headDiff). A why names a count or a kind and never
+ * a file, since a file name is the author's. Pure.
+ */
+export function smallChange({ pr, repo, files, limit }) {
+  const no = (why, lines = 0) => ({ ok: false, lines, why });
+  if (!Number.isInteger(limit) || limit < 1) return no('no limit is set');
+  if (!repo || pr?.head?.repo?.full_name !== repo) return no('the head is not a branch of this repository');
+  if (!FIRST_PARTY.has(pr?.author_association)) return no('the author is not an owner, a member or a collaborator of this repository');
+  if (!Array.isArray(files) || files.length === 0) return no('the diff lists no file');
+  let lines = 0;
+  for (const f of files) {
+    const names = [f?.filename, f?.previous_filename].filter((x) => typeof x === 'string' && x !== '');
+    if (typeof f?.filename !== 'string' || typeof f.patch !== 'string' || !Number.isInteger(f.changes) || f.changes < 0) return no('a file has no patch or no count of changed lines');
+    if (names.some((x) => DEEP_PATH.test(x))) return no('a file is on a path the deep model reads');
+    if (names.some((x) => DEPENDENCY_FILE.test(x))) return no('a file is a dependency file');
+    lines += f.changes;
+  }
+  return lines < limit ? { ok: true, lines, why: '' } : no(`the diff changes ${lines} lines, and a small change is fewer than ${limit}`, lines);
+}
+
+/** The approval smallChange earns. It opens as no model's verdict does and says no model read the head. Pure. */
+export function renderSmallApprovalBody({ lines, files, limit }, headSha) {
+  return [
+    `${SMALL_APPROVAL}.** This pull request changes ${lines} line${lines === 1 ? '' : 's'} in ${files} file${files === 1 ? '' : 's'}, fewer than the ${limit} this host sets, none on a path Redline reads on its deep model and none in a dependency file. Its author is first-party, its branch is in this repository, and Redline has not asked it to change. No model read this head.`,
+    `<!-- redline:head=${headSha} -->`,
+  ].join('\n\n');
+}
+
 // An action pinned to a full commit sha (a trailing version comment allowed), and an image pinned to
 // a sha256 digest. The captures are the whole line without its version (indentation, platform and
 // stage name kept, case kept since action paths are case-sensitive), so a bump (same line, new sha)
@@ -2636,8 +2700,8 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
 
 /**
  * Review one PR head. ctx: { repo, pr, headSha, checkout, readToken, reviewToken, darioUrl, darioKey,
- * model, fallbackModel, pinModel?, deepModel?, pinApproval?, system, context?, fetch, sleep, now, log }. With no reviewToken the review is built but not posted.
- * Returns { outcome: 'posted'|'unposted'|'existing'|'skipped'|'capped'|'pin-approved'|'carried'|'dry-run', verdict?, url?, reason?, record? };
+ * model, fallbackModel, pinModel?, deepModel?, pinApproval?, smallLines?, system, context?, fetch, sleep, now, log }. With no reviewToken the review is built but not posted.
+ * Returns { outcome: 'posted'|'unposted'|'existing'|'skipped'|'capped'|'pin-approved'|'small-approved'|'carried'|'dry-run', verdict?, url?, reason?, record? };
  * record (verdict.json) is set when a review was built for this head, posted or not.
  */
 export async function runReview(ctx) {
@@ -2733,6 +2797,27 @@ export async function runReview(ctx) {
       return { outcome: 'pin-approved', verdict: 'APPROVE', url: p.html_url, record: record(true) };
     }
     ctx.log?.(`no approval without a read: ${pins.why}`);
+  }
+
+  // A host that sets REDLINE_SMALL_LINES has a small change approved here, with no model call
+  // (smallChange). A pull request Redline has asked to change is read, since what it asked for
+  // may sit in the lines that are left, and so is a re-read: a person asked for a model's read.
+  // The change is measured on the diff of the head the approval names, not on the PR's file list.
+  if (ctx.smallLines > 0 && !ctx.reread && rounds === 0) {
+    const diff = await headDiff(ctx, pr.base.sha, headSha);
+    const small = diff.files ? smallChange({ pr, repo, files: diff.files, limit: ctx.smallLines }) : { ok: false, why: diff.why };
+    if (small.ok) {
+      const body = renderSmallApprovalBody({ lines: small.lines, files: diff.files.length, limit: ctx.smallLines }, headSha);
+      ctx.log?.(`a small change (${small.lines} changed lines, fewer than ${ctx.smallLines}); approved without a model call`);
+      if (ctx.dryRun) return { outcome: 'dry-run', verdict: 'APPROVE', body };
+      const now = await gh(ctx, `/repos/${repo}/pulls/${n}`);
+      if (now.head.sha !== headSha) return { outcome: 'skipped', reason: `head moved to ${now.head.sha.slice(0, 7)} while the change was measured` };
+      const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, event: 'APPROVE', body, comments: [], posted: wasPosted });
+      if (!ctx.reviewToken) return { outcome: 'small-approved', verdict: 'APPROVE', record: record(false) };
+      const p = await gh(ctx, `/repos/${repo}/pulls/${n}/reviews`, { token: ctx.reviewToken, method: 'POST', body: { commit_id: headSha, event: 'APPROVE', body } });
+      return { outcome: 'small-approved', verdict: 'APPROVE', url: p.html_url, record: record(true) };
+    }
+    ctx.log?.(`not approved as a small change: ${small.why}`);
   }
 
   routeModel(ctx, files);
@@ -2859,6 +2944,8 @@ export function compareVersions(a, b) {
  * not an absolute path ends a review in CI and only leaves a local approval off the record.
  * The GROUNDS_KEYS it sets replace the env file's the same way, with no note, and groundsOf
  * judges the three together once both files are read.
+ * SMALL_LINES_KEY, when the file sets it, must be a whole number from 0 to 999 and replaces the env
+ * file's, with no note; the env file's own, when it is no such number, counts as 0 (smallLinesOf).
  * Returns { secrets, tracks, notes } or { error }.
  */
 export function withModelsFile(secrets, readFile = (p) => readFileSync(p, 'utf8')) {
@@ -2894,6 +2981,11 @@ export function withModelsFile(secrets, readFile = (p) => readFileSync(p, 'utf8'
       }
     }
     out[ROUND_CAP_KEY] = cap;
+  }
+  if (Object.hasOwn(pins, SMALL_LINES_KEY)) {
+    const small = String(pins[SMALL_LINES_KEY]).trim();
+    if (!SMALL_LINES_VALUE.test(small)) return { error: `${SMALL_LINES_KEY} in ${file} must be a whole number from 0 to 999 (0 reads every change)` };
+    out[SMALL_LINES_KEY] = small;
   }
   if (Object.hasOwn(pins, LOCAL_READS_KEY)) out[LOCAL_READS_KEY] = String(pins[LOCAL_READS_KEY]);
   for (const k of GROUNDS_KEYS) if (Object.hasOwn(pins, k)) out[k] = String(pins[k]);
@@ -2986,6 +3078,8 @@ async function main() {
     dryRun: env.REDLINE_DRY_RUN === '1',
     reread: env.REDLINE_REREAD === '1',
     pinApproval: env.REDLINE_PIN_APPROVAL === '1',
+    // The host's env file and models file set it; the job's environment does not.
+    smallLines: smallLinesOf(secrets[SMALL_LINES_KEY]),
     roundCap: roundCapOf(secrets.REDLINE_ROUND_CAP ?? env.REDLINE_ROUND_CAP),
     localReads,
     grounds: grounds.grounds,
@@ -3026,6 +3120,7 @@ async function main() {
     : result.outcome === 'capped' ? `${who} stopped at ${stoppedAt(result)} (${result.rounds} rounds, cap ${result.cap}), ${result.url ? 'posted' : 'not posted from this run'}: ${result.verdict} ${result.url ?? ''}`
     : result.outcome === 'dry-run' ? `${who} dry run (nothing posted): ${result.verdict}`
       : result.outcome === 'pin-approved' ? `${who} approved a pin-only change without a model call, ${result.url ? `posted: ${result.url}` : 'not posted from this run'}`
+      : result.outcome === 'small-approved' ? `${who} approved a small change without a model call, ${result.url ? `posted: ${result.url}` : 'not posted from this run'}`
       : result.outcome === 'carried' ? `${who} carried an approval to a merge of the base without a model call, ${result.url ? `posted: ${result.url}` : 'not posted from this run'}`
         : result.outcome === 'unposted' ? `${who} verdict, not posted from this run: ${result.verdict}`
           : `${who} ${result.outcome === 'existing' ? 'already reviewed' : 'posted'}: ${result.verdict} ${result.url ?? ''}`;

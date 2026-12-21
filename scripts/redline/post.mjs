@@ -68,7 +68,7 @@
 
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { gh, verdictProblem, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT, isWrittenCapNotice, isCarriedApproval, isDeterministicApproval } from './review.mjs';
+import { gh, verdictProblem, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT, isWrittenCapNotice, isCarriedApproval, isDeterministicApproval, isSmallApproval } from './review.mjs';
 export { DISPATCH_ACTOR, VERDICT_ARTIFACT };
 import { CI_REPO } from './pin.mjs';
 import { zipEntry, MAX_ARTIFACT_BYTES } from './zip.mjs';
@@ -154,14 +154,15 @@ export function ruleNotYetReviewed({ prHead, reviewsAtHead, reviewsSinceRun = 0,
  * Of the reviewer's reviews at the head, the ones that answer a re-read: each one submitted at or
  * after the run was created (a time that cannot be read counts it), except a round-cap notice as
  * review.mjs writes it (isWrittenCapNotice) and an approval carried to a merge of the base
- * (isCarriedApproval), and a deterministic approval such as a pin move's (isDeterministicApproval).
- * None reads the head: a notice is what a re-read is dispatched past, a carry or a deterministic
- * approval is no model's read, and the PR's own run at the same head can post any of them after
- * the dispatch. Pure.
+ * (isCarriedApproval), a deterministic approval such as a pin move's (isDeterministicApproval) and
+ * the approval of a small change (isSmallApproval).
+ * None reads the head: a notice is what a re-read is dispatched past, a carry, a deterministic
+ * approval or the approval of a small change is no model's read, and the PR's own run at the same
+ * head can post any of them after the dispatch. Pure.
  */
 export function readsSinceRun(reviews, createdAt) {
   const created = Date.parse(String(createdAt ?? ''));
-  return reviews.filter((r) => !isWrittenCapNotice(r) && !isCarriedApproval(r) && !isDeterministicApproval(r) && !(Date.parse(String(r?.submitted_at ?? '')) < created)).length;
+  return reviews.filter((r) => !isWrittenCapNotice(r) && !isCarriedApproval(r) && !isDeterministicApproval(r) && !isSmallApproval(r) && !(Date.parse(String(r?.submitted_at ?? '')) < created)).length;
 }
 
 /** Rule 1, pull_request. */

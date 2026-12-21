@@ -297,6 +297,30 @@ The file may set `REDLINE_BLOCKING_RULES`, `REDLINE_CLOSING_RULES` and `REDLINE_
 prompt that defines them comes from. Each replaces the env file's, with no note in the log, and
 the three are judged together once both files are read.
 
+The file may set `REDLINE_SMALL_LINES` too. Unset or 0, every change is read. Set to a whole
+number from 1 to 999, it has a small change approved without a model call. A change is small
+when all of these hold:
+
+- its author is the repository's owner, a member or a collaborator, and its branch is in the
+  repository itself;
+- the diff of the head shows a patch and a count of changed lines for every file, and changes
+  fewer lines in all than the number set. A binary file, a rename or a mode change alone, and a
+  diff too large to show have no patch, so a change with one is read;
+- no file, under either name of a rename, is on a path the deep model reads, or is a dependency
+  file (`package.json`, a lock file, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `go.mod`,
+  `go.sum`, `Cargo.toml`, `Gemfile`, `composer.json`);
+- Redline has asked for no change on the pull request since its last approval, and the run is
+  not a re-read.
+
+Anything else is read as before. The approval opens with "Small change approval" and says no
+model read the head. It is not a deterministic approval: it stands as Redline's verdict at the
+head, so whatever merges on Redline's approval merges on it, with no model having read those
+lines. A later head that is not small is read whole, never as a delta from it, and a re-read is
+not answered by it. Each lens reads the setting from its own env file and models file, so a
+host with a second lens sets the number for both for a small change to go unread by both. The
+models file's value replaces the env file's, with no note in the log. In the models file a value that is not a whole number from 0 to 999 ends the
+run; in the env file such a value counts as 0.
+
 Every run lists the models dario serves on `GET /v1/models` (its Claude catalog and the ChatGPT
 seat's models, whatever the key), prints them in the log, and writes `models.json`: the pins, their
 families, the newest of each family in the list, the pins behind it, the whole list, and the model
