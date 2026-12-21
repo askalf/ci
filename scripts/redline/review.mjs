@@ -1246,11 +1246,18 @@ export async function ghBytes(ctx, path, maxBytes = LIMITS.artifactBytes) {
  *
  * An artifact that is missing, expired, malformed, or for another PR or head is passed over; an
  * artifact read that fails leaves the rest unread and is logged, never a failed review.
+ *
+ * `history.whole` says whether the search read all it looks for: true only when the default
+ * branch is known, no listing failed or lacked creation times, neither the listings nor the runs
+ * kept were cut at their limits, and every artifact read succeeded. A caller that gives an
+ * approval on the absence of an earlier request (the approval of a small change) asks for it.
  */
-export async function earlierVerdicts(ctx, { pr }) {
+export async function earlierVerdicts(ctx, { pr, history = {} }) {
   const { repo, pr: n } = ctx;
   const defaultBranch = pr?.base?.repo?.default_branch;
   const out = [];
+  history.whole = false;
+  let cut = false;
   // reviewRunsOf trusts no run when the default branch is not known.
   if (!defaultBranch) return out;
   try {
@@ -1279,6 +1286,7 @@ export async function earlierVerdicts(ctx, { pr }) {
       } catch (e) {
         ctx.log?.(`earlier verdicts: listing ${listing} of runs failed (${e.message}); the ${runs.length} run(s) of this PR found before it are read`);
         ended = true;
+        cut = true;
         break;
       }
       const rows = Array.isArray(listed?.workflow_runs) ? listed.workflow_runs : [];
@@ -1312,6 +1320,7 @@ export async function earlierVerdicts(ctx, { pr }) {
       if (!times.length) {
         ctx.log?.(`earlier verdicts: listing ${listing} of runs gave no creation time to list older runs from; this PR's runs older than those, if any, are not read`);
         ended = true;
+        cut = true;
         break;
       }
       const oldestAt = Math.min(...times);
@@ -1325,6 +1334,7 @@ export async function earlierVerdicts(ctx, { pr }) {
       }
     }
     if (!ended && runs.length < LIMITS.earlierRuns) ctx.log?.(`earlier verdicts: listed runs ${LIMITS.runPages} times, as many as are made; this PR's runs older than those, if any, are not read`);
+    if (!ended || runs.length > LIMITS.earlierRuns) cut = true;
     for (const run of runs.slice(0, LIMITS.earlierRuns)) {
       const arts = await gh(ctx, `/repos/${repo}/actions/runs/${run.id}/artifacts`);
       const a = (arts?.artifacts ?? []).find((x) => x?.name === VERDICT_ARTIFACT && x.expired !== true && Number.isInteger(x.id));
@@ -1335,6 +1345,7 @@ export async function earlierVerdicts(ctx, { pr }) {
       if (!v || verdictProblem(v) || v.repo !== repo || v.pr !== n || v.head_sha !== run.head) continue;
       out.push(verdictAsReview(v, run));
     }
+    history.whole = !cut;
   } catch (e) {
     ctx.log?.(`earlier verdicts from the runs not all read: ${e.message}`);
   }
@@ -1344,10 +1355,11 @@ export async function earlierVerdicts(ctx, { pr }) {
 /**
  * The posted reviews and the runs' verdicts as one list, oldest first: a head with a posted
  * Redline verdict keeps it, a head with none takes the run's. A carried approval is not one
- * here: a re-read's verdict at the same head is kept with it, and the newer of the two stands. Pure.
+ * here, nor is the approval of a small change: a re-read's verdict at the same head is kept with
+ * it, and the newer of the two stands. Pure.
  */
 export function mergeVerdicts(posted, fromRuns) {
-  const postedHeads = new Set((posted ?? []).filter((r) => isReviewer(r) && !isCarriedApproval(r) && (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED')).map((r) => r.commit_id));
+  const postedHeads = new Set((posted ?? []).filter((r) => isReviewer(r) && !isCarriedApproval(r) && !isSmallApproval(r) && (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED')).map((r) => r.commit_id));
   const extra = (fromRuns ?? []).filter((r) => !postedHeads.has(r.commit_id));
   const at = (r) => Date.parse(r?.submitted_at ?? '') || 0;
   return [...(posted ?? []), ...extra].sort((a, b) => at(a) - at(b));
@@ -2372,8 +2384,9 @@ export function smallLinesOf(value) {
 }
 
 // A file that names what a project installs: a one-line change there changes far more code than
-// the diff shows, so it is never a small change.
-const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile|Pipfile\.lock|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|Gemfile|Gemfile\.lock|composer\.json|composer\.lock)$/i;
+// the diff shows, so it is never a small change. Any file named *.lock is one (yarn.lock,
+// bun.lock, deno.lock, Cargo.lock, Gemfile.lock and the rest).
+const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|[^/]*\.lock|requirements[^/]*\.txt|pyproject\.toml|Pipfile|go\.mod|go\.sum|Cargo\.toml|Gemfile|composer\.json)$/i;
 
 /**
  * Whether a change is a small one: { ok, lines, why }, lines the changed lines counted and why
@@ -2721,7 +2734,8 @@ export async function runReview(ctx) {
   const files = await ghAll(ctx, `/repos/${repo}/pulls/${n}/files`);
   const commits = await ghAll(ctx, `/repos/${repo}/pulls/${n}/commits`, 3);
   const postedReviews = await ghAll(ctx, `/repos/${repo}/pulls/${n}/reviews`);
-  const reviews = mergeVerdicts(postedReviews, await earlierVerdicts(ctx, { pr }));
+  const history = {};
+  const reviews = mergeVerdicts(postedReviews, await earlierVerdicts(ctx, { pr, history }));
   // A re-read reviews the head again: the verdict standing there is the one being reconsidered. A
   // standing verdict is written to verdict.json too, so this run carries it like the run that made
   // it; a dry run writes nothing. The copy says when the verdict was first given (standing_since),
@@ -2802,9 +2816,11 @@ export async function runReview(ctx) {
   // A host that sets REDLINE_SMALL_LINES has a small change approved here, with no model call
   // (smallChange). A pull request Redline has asked to change is read, since what it asked for
   // may sit in the lines that are left, and so is a re-read: a person asked for a model's read.
+  // That no change was asked is only known when the earlier verdicts were all read
+  // (history.whole): a listing or an artifact that failed may hold a request, so the head is read.
   // The change is measured on the diff of the head the approval names, not on the PR's file list.
   if (ctx.smallLines > 0 && !ctx.reread && rounds === 0) {
-    const diff = await headDiff(ctx, pr.base.sha, headSha);
+    const diff = history.whole ? await headDiff(ctx, pr.base.sha, headSha) : { why: 'the earlier verdicts of this pull request could not all be read' };
     const small = diff.files ? smallChange({ pr, repo, files: diff.files, limit: ctx.smallLines }) : { ok: false, why: diff.why };
     if (small.ok) {
       const body = renderSmallApprovalBody({ lines: small.lines, files: diff.files.length, limit: ctx.smallLines }, headSha);

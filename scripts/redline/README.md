@@ -307,16 +307,18 @@ when all of these hold:
   fewer lines in all than the number set. A binary file, a rename or a mode change alone, and a
   diff too large to show have no patch, so a change with one is read;
 - no file, under either name of a rename, is on a path the deep model reads, or is a dependency
-  file (`package.json`, a lock file, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `go.mod`,
-  `go.sum`, `Cargo.toml`, `Gemfile`, `composer.json`);
+  file (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, any file
+  named `*.lock`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `go.mod`, `go.sum`,
+  `Cargo.toml`, `Gemfile`, `composer.json`);
 - Redline has asked for no change on the pull request since its last approval, and the run is
-  not a re-read.
+  not a re-read. The earlier verdicts must all have been read for that: when a listing of the
+  runs or a run's artifacts could not be read, a request may be among them, and the head is read.
 
 Anything else is read as before. The approval opens with "Small change approval" and says no
 model read the head. It is not a deterministic approval: it stands as Redline's verdict at the
 head, so whatever merges on Redline's approval merges on it, with no model having read those
-lines. A later head that is not small is read whole, never as a delta from it, and a re-read is
-not answered by it. Each lens reads the setting from its own env file and models file, so a
+lines. No later round reads its delta from that head, no approval is carried from it, and a
+re-read is not answered by it. Each lens reads the setting from its own env file and models file, so a
 host with a second lens sets the number for both for a small change to go unread by both. The
 models file's value replaces the env file's, with no note in the log. In the models file a value that is not a whole number from 0 to 999 ends the
 run; in the env file such a value counts as 0.

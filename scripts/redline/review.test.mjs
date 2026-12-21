@@ -3822,9 +3822,9 @@ console.log('\n  carried approval');
     ['.github/workflows/ci.yml', 'scripts/run.sh', 'Dockerfile', 'src/auth.js', 'src/token-store.js', '.github/redline-trust.md'].every((name) => !judge([file(name)]).ok));
   check('smallChange: nor is a file renamed from such a path', !judge([file('src/plain.js', 3, { status: 'renamed', previous_filename: 'src/auth.js' })]).ok);
   check('smallChange: a dependency file is not small, at the root or in a folder, under either name of a rename',
-    ['package.json', 'package-lock.json', 'apps/web/package.json', 'pnpm-lock.yaml', 'yarn.lock', 'requirements-dev.txt', 'pyproject.toml', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'Gemfile'].every((name) => !judge([file(name)]).ok)
+    ['package.json', 'package-lock.json', 'apps/web/package.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'deno.lock', 'apps/web/flake.lock', 'truecopy.lock', 'Pipfile.lock', 'requirements-dev.txt', 'pyproject.toml', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'Gemfile', 'composer.json'].every((name) => !judge([file(name)]).ok)
     && !judge([file('notes/old.json', 3, { status: 'renamed', previous_filename: 'package.json' })]).ok);
-  check('smallChange: a file whose name only holds such a name is small', judge([file('src/package.json.md')]).ok && judge([file('docs/my-go.mod.txt')]).ok);
+  check('smallChange: a file whose name only holds such a name is small', judge([file('src/package.json.md')]).ok && judge([file('docs/my-go.mod.txt')]).ok && judge([file('docs/unlock.md')]).ok && judge([file('src/lock.js')]).ok);
   check('smallChange: a why never holds a file name', ['src/auth.js', 'package.json', 'img/logo.png'].every((name) => !judge([name === 'img/logo.png' ? noPatch : file(name)]).why.includes(name)));
 
   check('smallLinesOf: a whole number from 1 to 999 is the limit; anything else is 0',
@@ -3850,6 +3850,18 @@ console.log('\n  carried approval');
   const OLD = '5'.repeat(40);
   check('and it is not a head a later round reads its delta from', lastJudged([asReview({ commit_id: OLD })], HEAD) === null
     && lastJudged([asReview({ commit_id: OLD, body: '**Verdict: approve.** Fine.' })], HEAD)?.commit_id === OLD);
+
+  {
+    // A re-read asked for changes at the head a small approval was posted at, and its verdict is
+    // only in its run's artifact: the head moved before the post.
+    const { mergeVerdicts, roundsAsked } = reviewModule;
+    const rereadAsked = { user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: OLD, body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T03:00:00Z', from_run: true };
+    const kept = mergeVerdicts([asReview({ commit_id: OLD })], [rereadAsked]);
+    check('mergeVerdicts: a run\'s request at the head of a posted small approval is kept, stands there as the newer, and is a round',
+      kept.length === 2 && verdictAtHead(kept, OLD) === rereadAsked && roundsAsked(kept, HEAD) === 1);
+    const dropped = mergeVerdicts([asReview({ commit_id: OLD, body: '**Verdict: approve.** Fine.' })], [rereadAsked]);
+    check('mergeVerdicts: at the head of a posted approval a model gave, the run\'s verdict is still left out', dropped.length === 1 && roundsAsked(dropped, HEAD) === 0);
+  }
 
   const tiny = [file('src/b.js', 4)];
   const opts = (more = {}) => ({ files: tiny, pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)], ...more });
@@ -3881,6 +3893,26 @@ console.log('\n  carried approval');
     const { ctx, calls } = world(opts({ reviews: [asked] }));
     const r = await runReview({ ...ctx, smallLines: 30 });
     check('a pull request Redline asked to change is read by the model, however small it is now', r.outcome === 'posted' && calls.model.length === 1 && (calls.headDiffs ?? 0) === 0);
+  }
+  {
+    const { ctx, calls } = world(opts({ runs: null }));
+    const lines = [];
+    const r = await runReview({ ...ctx, smallLines: 30, log: (l) => lines.push(l) });
+    check('when the runs cannot be listed, an earlier request may be unread, so the head is read by the model',
+      r.outcome === 'posted' && calls.model.length === 1 && (calls.headDiffs ?? 0) === 0 && lines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
+    const asRun = { id: 11, status: 'completed', conclusion: 'failure', event: 'workflow_dispatch', path: '.github/workflows/redline.yml', display_title: `Redline review askalf/r#7 @ ${OLD}`, head_branch: 'main', actor: { login: reviewModule.DISPATCH_ACTOR }, triggering_actor: { login: reviewModule.DISPATCH_ACTOR }, created_at: '2026-11-08T01:00:00Z' };
+    const lost = world(opts({ runs: [asRun], artifacts: { 11: 500 } }));
+    const rl = await runReview({ ...lost.ctx, smallLines: 30 });
+    check('and when a run\'s artifacts cannot be read', rl.outcome === 'posted' && lost.calls.model.length === 1 && (lost.calls.headDiffs ?? 0) === 0);
+    const none = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
+    const rn = await runReview({ ...none.ctx, smallLines: 30 });
+    check('a run that left no verdict is no failed read: the small change is approved', rn.outcome === 'small-approved' && none.calls.model.length === 0);
+    const { earlierVerdicts } = reviewModule;
+    const prOf = { created_at: '2026-11-08T00:00:00Z', base: { repo: { default_branch: 'main' } } };
+    const whole = async (w, pr = prOf) => { const history = {}; await earlierVerdicts(w.ctx, { pr, history }); return history.whole; };
+    check('earlierVerdicts: history.whole is true for a search that ended on its own, and false for a failed listing, a failed artifact read and an unknown default branch',
+      await whole(world({})) === true && await whole(world({ runs: [asRun], artifacts: { 11: [] } })) === true
+      && await whole(world({ runs: null })) === false && await whole(world({ runs: [asRun], artifacts: { 11: 500 } })) === false && await whole(world({}), { created_at: prOf.created_at, base: { repo: {} } }) === false);
   }
   {
     const { ctx, calls } = world(opts({ reviews: [asReview()] }));
