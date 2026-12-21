@@ -1185,13 +1185,18 @@ export function dispatchTitleOf(title) {
  * Whether a row of a listing of redline.yml's dispatches on the default branch (the query both
  * searches make) can be told apart: it is whole (runRowWhole), it agrees with the query (that
  * workflow, that event, that branch, and this repository when it names one), and its title is a
- * whole dispatch title for this repository, which says which pull request and head it reviews. A
- * row that does not cannot be told to be another pull request's or another workflow's, so a
- * search that meets one is not whole. Pure.
+ * whole dispatch title for this repository, which says which pull request and head it reviews.
+ * When the query names a status, or a window of creation times (from and to, each included,
+ * either open), the row must have that status and a creation time in that window. A row that does
+ * not cannot be told to be another pull request's or another workflow's, or a run outside the
+ * window, so a search that meets one is not whole. Pure.
  */
-export function dispatchRowWhole(r, { repo, defaultBranch }) {
-  return runRowWhole(r) && r.path === '.github/workflows/redline.yml' && r.event === 'workflow_dispatch' && r.head_branch === defaultBranch
-    && (r.repository == null || r.repository.full_name === repo) && dispatchTitleOf(r.display_title)?.repo === repo;
+export function dispatchRowWhole(r, { repo, defaultBranch, status = '', from = '', to = '' }) {
+  if (!runRowWhole(r) || r.path !== '.github/workflows/redline.yml' || r.event !== 'workflow_dispatch' || r.head_branch !== defaultBranch) return false;
+  if ((r.repository != null && r.repository.full_name !== repo) || dispatchTitleOf(r.display_title)?.repo !== repo) return false;
+  if (status && r.status !== status) return false;
+  const at = Date.parse(r.created_at);
+  return !(from && at < Date.parse(from)) && !(to && at > Date.parse(to));
 }
 
 /** The title a dispatched review run carries: `Redline review <repo>#<pr> @ <head>[ (re-read)]`. */
@@ -1278,9 +1283,8 @@ export async function pendingElsewhere(ctx, { pr, headSha }) {
     }
     const rows = listed?.workflow_runs;
     // A row that cannot be told apart, or contradicts the query, may be this pull request's.
-    if (!Array.isArray(rows) || listed.total_count !== rows.length || !idsDistinct(rows) || !rows.every((r) => dispatchRowWhole(r, { repo, defaultBranch }))) return { pending: false, whole: false };
+    if (!Array.isArray(rows) || listed.total_count !== rows.length || !idsDistinct(rows) || !rows.every((r) => dispatchRowWhole(r, { repo, defaultBranch, status }))) return { pending: false, whole: false };
     for (const r of rows) {
-      if (r.status === 'completed') continue;
       const t = dispatchTitleOf(r.display_title);
       if (t.pr === n && t.head !== headSha) return { pending: true, whole: true };
     }
@@ -1408,13 +1412,17 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
     let ended = false;
     for (let listing = 1; listing <= LIMITS.runPages && runs.length < LIMITS.earlierRuns; listing++) {
       const q = new URLSearchParams({ event: 'workflow_dispatch', branch: defaultBranch, per_page: '100' });
+      // What the query asks for, which every row it gives must agree with (dispatchRowWhole).
+      let asked;
       if (second) {
         q.set('created', `${second}..${second}`);
         q.set('page', String(page));
+        asked = { from: second, to: second };
       } else {
         q.set('status', 'completed');
         if (before) q.set('created', since ? `${since}..${before}` : `<=${before}`);
         else if (since) q.set('created', `>=${since}`);
+        asked = { status: 'completed', from: since, to: before };
       }
       let listed;
       try {
@@ -1445,7 +1453,7 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
       if (!idsDistinct(rows)) cut = true;
       for (const r of rows) {
         // A row that lacks what tells whose run it is, or contradicts the query, may be a run of this PR.
-        if (!dispatchRowWhole(r, { repo, defaultBranch })) cut = true;
+        if (!dispatchRowWhole(r, { repo, defaultBranch, ...asked })) cut = true;
         if (!Number.isInteger(r?.id)) continue;
         if (listedIds.has(r.id)) continue;
         listedIds.add(r.id);

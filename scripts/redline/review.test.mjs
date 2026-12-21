@@ -2947,6 +2947,16 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const foreign = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), repository: { full_name: 'askalf/other' } }] } } });
     check('earlierVerdicts: a dispatch whose title lost the last character of its head, or names another repository, leaves the history not whole; one of another pull request does not',
       cutTitle.whole === false && otherRepo.whole === false && otherPr.whole === true && otherPr.got === 0);
+    const unfinished = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), status: 'in_progress', conclusion: null }] } } });
+    const tooOld = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), created_at: '2026-11-07T00:00:00Z' }] } } });
+    check('earlierVerdicts: a run in the completed-runs listing that says it is in progress, or one made before the window asked for, leaves the history not whole',
+      unfinished.whole === false && tooOld.whole === false);
+    const { dispatchRowWhole } = reviewModule;
+    const q = { repo: 'askalf/r', defaultBranch: 'main' };
+    check('dispatchRowWhole: a status or a window of creation times the query names must hold; one it does not name is not asked',
+      dispatchRowWhole(run(1), q) && dispatchRowWhole(run(1), { ...q, status: 'completed', from: '2026-11-08T01:00:00Z', to: '2026-11-08T01:00:00Z' })
+      && !dispatchRowWhole(run(1), { ...q, status: 'queued' }) && !dispatchRowWhole(run(1), { ...q, from: '2026-11-08T01:00:01Z' }) && !dispatchRowWhole(run(1), { ...q, to: '2026-11-08T00:59:59Z' })
+      && dispatchRowWhole({ ...run(1), status: 'in_progress', conclusion: null }, q));
     check('earlierVerdicts: a row that contradicts the query (a path cut short, another event, another branch, another repository) leaves the history not whole',
       cutPath.whole === false && prRun.whole === false && otherBranch.whole === false && foreign.whole === false);
     const { dispatchTitleOf } = reviewModule;
@@ -4157,6 +4167,9 @@ console.log('\n  carried approval');
     const finishedCut = world(opts({ runs: [{ ...asRun, display_title: `Redline review askalf/r#7 @ ${OLD.slice(0, 39)}` }], artifacts: { 11: [] } }));
     const rfc = await runReview({ ...finishedCut.ctx, smallLines: 30 });
     check('and so is a finished one, otherwise listed whole', rfc.outcome === 'posted' && finishedCut.calls.model.length === 1 && (finishedCut.calls.headDiffs ?? 0) === 0);
+    const completedInQueue = world(opts({ runs: { raw: { total_count: 1, workflow_runs: [running(OLD, { status: 'completed', conclusion: 'failure', display_title: `Redline review askalf/r#8 @ ${OLD}` })] } } }));
+    const unf = await reviewModule.pendingElsewhere(completedInQueue.ctx, { pr: { base: { repo: { default_branch: 'main' } } }, headSha: HEAD });
+    check('pendingElsewhere: a listing of queued runs that gives a completed one is not whole', unf.whole === false);
     const pathCut = world(opts({ runs: [running(OLD, { path: '.github/workflows/redline.ym' })] }));
     const rpc = await runReview({ ...pathCut.ctx, smallLines: 30 });
     check('an unfinished dispatch whose path is cut short is no evidence of another workflow\'s run: the head is read', rpc.outcome === 'posted' && pathCut.calls.model.length === 1);

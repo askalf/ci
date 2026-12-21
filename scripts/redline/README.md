@@ -323,7 +323,7 @@ when all of these hold:
   posted review's state, one GitHub gives, its author's login, commit, submission time and body;
   a run's actor, title, path, event, branch and creation time, a conclusion GitHub gives for a
   completed run, agreement with the query (redline.yml, a dispatch, the default branch, this
-  repository) and a whole title naming this repository; an artifact's name and whether it expired), and a verdict
+  repository, and the status and window of creation times it asked for) and a whole title naming this repository; an artifact's name and whether it expired), and a verdict
   artifact that is expired, malformed or for another head, may each hide a request, and the head
   is read;
 - a page of a listing that comes back as no list fails the run, and the posted reviews must hold
