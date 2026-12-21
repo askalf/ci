@@ -1611,25 +1611,19 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
 }
 
 /**
- * Whether a request the round count does not see stands somewhere in the history, so the pull
- * request was asked to change and is no small change: a request a run made after Redline's newest
- * posted verdict at that head, an approval, which mergeVerdicts left out (a re-read whose request
- * was never posted); or any request at a head that holds a small change approval, in whatever
- * order the two are dated (a re-read dispatched before the approval posted is dated before it,
- * and the approval would clear it). Pure.
+ * Whether the history holds a request at a head that also holds an approval of Redline's, of any
+ * kind (a model's, a carried one, a small change's or a pin move's), posted or only in a run's
+ * artifact. The round count may not see that request: mergeVerdicts leaves a run's verdict out at
+ * a head with a posted one, and an approval dated after the request clears it, while a re-read
+ * dispatched before an approval posted is dated before it though it answered after. Whatever the
+ * order, the pull request was asked to change at a head it was also approved at, so it is no small
+ * change. Pure.
  */
 export function hiddenRequest(posted, fromRuns) {
   const all = [...(posted ?? []), ...(fromRuns ?? [])];
-  const smallHeads = new Set(all.filter((r) => isSmallApproval(r)).map((r) => r.commit_id));
-  if (all.some((r) => isReviewer(r) && r.state === 'CHANGES_REQUESTED' && smallHeads.has(r.commit_id))) return true;
-  const at = (r) => Date.parse(r?.submitted_at ?? '');
-  const counted = (posted ?? []).filter((r) => isReviewer(r) && !isCarriedApproval(r) && !isSmallApproval(r) && (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED'));
-  return (fromRuns ?? []).some((v) => {
-    if (v?.state !== 'CHANGES_REQUESTED') return false;
-    const there = counted.filter((r) => r.commit_id === v.commit_id).sort((a, b) => at(a) - at(b));
-    const newest = there.at(-1);
-    return newest !== undefined && newest.state === 'APPROVED' && !(at(v) <= at(newest));
-  });
+  const byReviewer = (r) => String(r?.user?.login ?? '').toLowerCase() === REVIEWER_LOGIN;
+  const approvedHeads = new Set(all.filter((r) => byReviewer(r) && r.state === 'APPROVED').map((r) => r.commit_id));
+  return all.some((r) => byReviewer(r) && r.state === 'CHANGES_REQUESTED' && approvedHeads.has(r.commit_id));
 }
 
 /**
@@ -3173,7 +3167,7 @@ export async function runReview(ctx) {
   if (smallAsked && rounds === 0) {
     const why = !identity.ok ? identity.why
       : !(history.whole && reviewsWhole(postedReviews, { repo, pr: n }) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
-      : hiddenRequest(postedReviews, fromRuns) ? 'a re-read asked for changes after the approval posted at its head, and the request was not posted'
+      : hiddenRequest(postedReviews, fromRuns) ? 'Redline asked for changes at a head it also approved'
       : !unfinished.whole ? 'the unfinished runs of this pull request could not all be listed'
         : unfinished.pending ? 'a run of this pull request at another head is not finished' : '';
     const diff = why ? { why } : await headDiff(ctx, pr.base.sha, headSha);

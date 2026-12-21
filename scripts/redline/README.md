@@ -345,10 +345,11 @@ when all of these hold:
 - the dispatched runs of redline.yml made since the pull request opened fit on one page of the
   listing (fewer than 100): a search over more pages cannot show that no run fell between two of
   them, so on a repository that busy the head is read;
-- no re-read asked for changes at a head after the approval posted there with its request left
-  unposted (a post that failed): the posted approval still stands at that head, but the pull
-  request was asked to change. Nor any request at a head that holds a small change approval,
-  however the two are dated: a re-read dispatched before that approval posted is dated before it;
+- Redline has not asked for changes at any head it also approved there (a model's approval, a
+  carried one, a small change's or a pin move's), posted or only in a run's artifact, in whatever
+  order the two are dated: the round count may not see such a request (a run's verdict is left
+  out at a head with a posted one, and a re-read dispatched before an approval posted is dated
+  before it, though it answered after);
 - no dispatched Redline run of the pull request at another head is still unfinished, since it
   may yet ask for a change. The unfinished runs are listed before the finished ones, and a
   listing that does not show it is whole has the head read.

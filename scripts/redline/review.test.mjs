@@ -2992,12 +2992,23 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       const lines = [];
       const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
       check('a re-read dispatched before a small change approval posted at its head, its request only in its artifact, is not cleared by the approval: the next small push is read',
-        r.outcome === 'posted' && w.calls.model.length === 1 && lines.some((l) => l.startsWith('not approved as a small change: a re-read asked for changes')));
+        r.outcome === 'posted' && w.calls.model.length === 1 && lines.includes('not approved as a small change: Redline asked for changes at a head it also approved'));
       const { hiddenRequest } = reviewModule;
       check('hiddenRequest: a request at a head holding a small change approval is hidden whichever is dated first',
         hiddenRequest([smallAt1], [{ ...smallAt1, state: 'CHANGES_REQUESTED', body: 'asked', submitted_at: '2026-11-08T01:00:00Z', from_run: true }])
         && hiddenRequest([smallAt1], [{ ...smallAt1, state: 'CHANGES_REQUESTED', body: 'asked', submitted_at: '2026-11-08T02:00:00Z', from_run: true }])
         && !hiddenRequest([smallAt1], []));
+    }
+    {
+      // A carried approval posted at 01:30 after a re-read dispatched at 01:00 at the same head,
+      // whose request is only in its artifact.
+      const carriedAt1 = { id: 1, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: sha(1), submitted_at: '2026-11-08T01:30:00Z', body: reviewModule.renderCarriedBody(sha(2), 'main', sha(1)) };
+      const one = { filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: PATCH };
+      const w = world({ reviews: [carriedAt1], runs: [run(1, { display_title: title(sha(1), ' (re-read)') })], artifacts: artsOf([1]), zips: zipsOf([1]), files: [one], pins: {}, association: 'COLLABORATOR', turns: [submit(APPROVE)] });
+      const lines = [];
+      const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
+      check('a re-read dispatched before a carried approval posted at its head, its request only in its artifact, is not cleared by the carry: the next small push is read',
+        r.outcome === 'posted' && w.calls.model.length === 1 && lines.includes('not approved as a small change: Redline asked for changes at a head it also approved'));
     }
     const stoppedRepeat = await read({ runs: [run(2), run(1, { conclusion: 'cancelled' })], artifacts: { 2: [{ id: 500, name: 'redline-models', expired: false, workflow_run: { id: 2 } }], 1: [{ id: 500, name: 'redline-models', expired: false, workflow_run: { id: 1 } }] } });
     check('earlierVerdicts: a stopped dispatch whose listing repeats an artifact id another run\'s gave leaves the history not whole', stoppedRepeat.whole === false);
@@ -3026,7 +3037,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       const r = await runReview({ ...w.ctx, smallLines: 30, log: (l) => lines.push(l) });
       check('a small push after a posted approval and a later re-read request found only in its artifact is read by the model',
         r.outcome === 'posted' && w.calls.model.length === 1
-        && lines.includes('not approved as a small change: a re-read asked for changes after the approval posted at its head, and the request was not posted'));
+        && lines.includes('not approved as a small change: Redline asked for changes at a head it also approved'));
     }
     check('nor does one that is not JSON, one for another head, or one that expired; an artifact of another name is no verdict artifact',
       notJson.whole === false && notJson.got === 0 && otherHead.whole === false && otherHead.got === 0 && expired.whole === false && expired.got === 0 && otherName.whole === true && otherName.got === 0);
@@ -4082,10 +4093,10 @@ console.log('\n  carried approval');
       kept.length === 2 && verdictAtHead(kept, OLD) === rereadAsked && roundsAsked(kept, HEAD) === 1);
     const { hiddenRequest } = reviewModule;
     const posted = asReview({ commit_id: OLD, body: '**Verdict: approve.** Fine.' });
-    check('hiddenRequest: a run\'s request after the approval posted at its head is hidden; one before it, one at a head with no posted verdict, or one after a posted request is not',
-      hiddenRequest([posted], [rereadAsked]) && !hiddenRequest([posted], [{ ...rereadAsked, submitted_at: '2026-11-08T01:00:00Z' }])
+    check('hiddenRequest: a request at a head that also holds an approval is hidden, dated after it or before it; one at a head with no approval is not',
+      hiddenRequest([posted], [rereadAsked]) && hiddenRequest([posted], [{ ...rereadAsked, submitted_at: '2026-11-08T01:00:00Z' }])
       && !hiddenRequest([], [rereadAsked]) && !hiddenRequest([{ ...posted, state: 'CHANGES_REQUESTED', body: '**Verdict: request changes.** x' }], [rereadAsked])
-      && hiddenRequest([posted], [{ ...rereadAsked, submitted_at: 'later' }]));
+      && hiddenRequest([posted], [{ ...rereadAsked, submitted_at: 'later' }]) && !hiddenRequest([posted], [{ ...rereadAsked, commit_id: HEAD }]));
     const dropped = mergeVerdicts([asReview({ commit_id: OLD, body: '**Verdict: approve.** Fine.' })], [rereadAsked]);
     check('mergeVerdicts: at the head of a posted approval a model gave, the run\'s verdict is still left out', dropped.length === 1 && roundsAsked(dropped, HEAD) === 0);
   }
