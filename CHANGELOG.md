@@ -22,8 +22,8 @@ names the commit's date and the pull request it came from.
   a pin move is always read; only a caller reviewed by dispatch alone takes it; and Redline must not have asked the pull
   request to change. The diff must hold the files and lines the pull request counts, and the
   earlier verdicts must all have been read, each listing as long as GitHub's count for it; a
-  short or malformed answer, or a run of the pull request with no verdict artifact listed that
-  failed, that the second lens reads, or that is older than its verdict artifact is kept, sends
+  short or malformed answer, a run of the pull request that stopped before its conclusion, or one
+  with no verdict artifact listed that failed, that the second lens reads, or that is older than its verdict artifact is kept, sends
   the head to the model, and so does any run of the pull request
   other than this one that has not finished, at any head; only a run's first attempt takes it, and only while every finished run of the pull
   request shows its first attempt. The approval opens with "Small change

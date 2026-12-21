@@ -977,7 +977,8 @@ export function saveVerdict(file, record) {
  * The verdict artifact a review uploads (redline-review.yml), and the file in it. Each lens has its
  * own artifact, so one lens never reads or posts the other's verdict.
  */
-export const VERDICT_ARTIFACT = LENS ? `redline-verdict-${LENS}` : 'redline-verdict';
+export const verdictArtifactOf = (lens) => (lens ? `redline-verdict-${lens}` : 'redline-verdict');
+export const VERDICT_ARTIFACT = verdictArtifactOf(LENS);
 export const VERDICT_FILE = 'verdict.json';
 /** Request-changes rounds on one PR after which a new head is not reviewed and a person takes it. */
 export const DEFAULT_ROUND_CAP = 4;
@@ -1462,12 +1463,14 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
   history.whole = false;
   history.retried = false;
   let cut = false;
+  // The lens whose verdicts these are (ctx.lens, else REDLINE_LENS) and the artifact it uploads.
+  const lens = ctx.lens ?? LENS;
+  const ownArtifact = verdictArtifactOf(lens);
   // reviewRunsOf trusts no run when the default branch is not known.
   if (!defaultBranch) return out;
   try {
     const since = typeof pr?.created_at === 'string' ? pr.created_at : '';
     const runs = [];
-    const stopped = [];
     const listedIds = new Set();
     // The runs whose artifacts were checked for a verdict.
     const checked = new Set();
@@ -1539,12 +1542,16 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
       }
       runs.push(...reviewRunsOf(fresh, { repo, pr: n, defaultBranch }));
       // A dispatch of this PR that finished without a verdict's conclusion (cancelled, timed out)
-      // may still have uploaded one before it stopped: its artifacts are checked below.
+      // may have made a verdict and stopped before or during its upload, so no listing of its
+      // artifacts shows that it gave none: the history is not whole.
       for (const r of fresh) {
         if (r?.status !== 'completed' || r.conclusion === 'success' || r.conclusion === 'failure') continue;
         if (!isDispatchActor(r.actor?.login) || !isDispatchActor(r.triggering_actor?.login ?? DISPATCH_ACTOR)) continue;
         const t = dispatchTitleOf(r.display_title);
-        if (t?.repo === repo && t.pr === n) stopped.push({ id: r.id, at: r.created_at });
+        if (t?.repo === repo && t.pr === n) {
+          ctx.log?.(`earlier verdicts: run ${r.id} of this PR stopped before its conclusion and may have made a verdict; the history is not whole`);
+          cut = true;
+        }
       }
       if (second) {
         // A crowded second is paged until a page is not full; then the runs made before it.
@@ -1599,7 +1606,7 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
         cut = true;
         if (!Array.isArray(arts?.artifacts)) continue;
       }
-      const named = arts.artifacts.filter((x) => x?.name === VERDICT_ARTIFACT);
+      const named = arts.artifacts.filter((x) => x?.name === ownArtifact);
       // A run leaves one verdict artifact, and every artifact listed for it is its own: an artifact
       // that names another run or none (another run's listing, then, which says nothing of this
       // run's), a second verdict artifact, or an artifact another run's listing gave too may stand
@@ -1615,12 +1622,12 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
       // A run that left no verdict artifact gave no verdict. One that left an artifact nothing can
       // be read from (expired, malformed, for another PR or head) gave a verdict that is not known,
       // and so did one old enough that its artifact may have been deleted, listed or not, and one
-      // that failed: a request fails the run, and so does an upload of its verdict that failed. A
-      // run's conclusion vouches for the first lens alone: the second lens's review and its upload
-      // may fail with the run a success, so for the second lens a run with none of its own verdicts
-      // holds one that is not known, whatever the run concluded.
+      // that failed: a request fails the run, and so does an upload of its verdict that failed.
+      // A run's success vouches only for the first lens: the second lens's review and its upload
+      // may fail without failing the run, so on the second lens a run with no verdict artifact of
+      // its own gave a verdict that is not known, whatever its conclusion.
       if (!a) {
-        if (named.length || LENS || run.conclusion !== 'success' || !young(run.at)) cut = true;
+        if (named.length || lens === 'second' || run.conclusion !== 'success' || !young(run.at)) cut = true;
         continue;
       }
       const entry = zipEntry(await ghBytes(ctx, `/repos/${repo}/actions/artifacts/${a.id}/zip`), VERDICT_FILE, LIMITS.artifactBytes);
@@ -1631,19 +1638,6 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
         continue;
       }
       out.push(verdictAsReview(v, run));
-    }
-    // A stopped dispatch gave no verdict only when a whole listing of its own artifacts holds none.
-    if (stopped.length > LIMITS.earlierRuns) cut = true;
-    for (const { id, at } of stopped.slice(0, LIMITS.earlierRuns)) {
-      if (!young(at)) cut = true;
-      const arts = await gh(ctx, `/repos/${repo}/actions/runs/${id}/artifacts?per_page=100`);
-      checked.add(id);
-      const recurring = Array.isArray(arts?.artifacts) && arts.artifacts.some((x) => seenArtifacts.has(x?.id));
-      if (Array.isArray(arts?.artifacts)) for (const x of arts.artifacts) if (Number.isInteger(x?.id)) seenArtifacts.add(x.id);
-      if (!artifactsWhole(arts) || recurring || !arts.artifacts.every((x) => x.workflow_run?.id === id) || arts.artifacts.some((x) => x.name === VERDICT_ARTIFACT)) {
-        ctx.log?.(`earlier verdicts: run ${id} of this PR stopped before its conclusion and may have left a verdict; the history is not whole`);
-        cut = true;
-      }
     }
     history.whole = !cut;
     history.checked = checked;
@@ -2738,8 +2732,9 @@ const DEPENDENCY_FILE = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\
 const BOUNDED_FILE = /\.(md|mdx|markdown|rst|adoc|js|mjs|cjs|jsx|ts|mts|cts|tsx|py|go|rs|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|css|scss|html|vue|svelte)$/i;
 // Files of a bounded kind by extension that a tool runs as its configuration or build, not as the
 // project's code: a setup script, a config file of a build tool (Sphinx runs a conf.py), a test
-// runner or a linter, or a file Python runs at startup.
-const TOOL_FILE = /(^|\/)(Package\.swift|build\.rs|setup\.py|conftest\.py|conf\.py|sitecustomize\.py|usercustomize\.py|noxfile\.py|fabfile\.py|knexfile\.[cm]?[jt]s|ormconfig\.[cm]?[jt]s|[dD]angerfile\.[cm]?[jt]s|[^/]*\.conf\.[cm]?[jt]s|[^/]*\.config\.[cm]?[jt]s|gulpfile\.[cm]?[jt]s|gruntfile\.[cm]?[jt]s|Jakefile(\.[cm]?js)?)$/i;
+// runner, a migration or ORM tool (the Knex CLI loads knexfile.js as its default configuration)
+// or a linter, or a file Python runs at startup.
+const TOOL_FILE = /(^|\/)(Package(@swift-[^/]*)?\.swift|build\.rs|setup\.py|conftest\.py|conf\.py|sitecustomize\.py|usercustomize\.py|noxfile\.py|fabfile\.py|[^/]*\.config\.[cm]?[jt]s|gulpfile\.[cm]?[jt]s|gruntfile\.[cm]?[jt]s|knexfile\.[cm]?[jt]s|ormconfig\.[cm]?[jt]s|dangerfile\.[cm]?[jt]s|[^/]*\.conf\.[cm]?[jt]s|Jakefile(\.[cm]?js)?)$/i;
 /**
  * Whether a file may be part of a small change: a bounded kind (BOUNDED_FILE), no tool's own file
  * (TOOL_FILE), no dependency file, on no path the deep model reads, and under no directory or name
