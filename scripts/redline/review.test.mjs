@@ -2866,6 +2866,24 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
   const zipsOf = (ids, mk = vr) => Object.fromEntries(ids.map((id) => [100 + id, makeZip('verdict.json', JSON.stringify(mk(sha(id))))]));
   const artsOf = (ids) => Object.fromEntries(ids.map((id) => [id, art(id)]));
   {
+    // history.whole: whether every verdict the runs left was read. A caller that approves on the
+    // absence of a request (the approval of a small change) asks for it.
+    const prOf = { created_at: '2026-11-08T00:00:00Z', base: { repo: { default_branch: 'main' } } };
+    const read = async (opts) => { const history = {}; const got = await reviewModule.earlierVerdicts(world(opts).ctx, { pr: prOf, history }); return { whole: history.whole, got: got.length }; };
+    const both = await read({ runs: [run(2), run(1)], artifacts: artsOf([1, 2]), zips: zipsOf([1, 2]) });
+    check('earlierVerdicts: two runs whose verdicts are read leave the history whole', both.whole === true && both.got === 2);
+    const noArtifact = await read({ runs: [run(2), run(1)], artifacts: { 1: art(1), 2: [] }, zips: zipsOf([1]) });
+    check('a run that left no verdict artifact gave no verdict: the history is whole', noArtifact.whole === true && noArtifact.got === 1);
+    const corrupt = await read({ runs: [run(2), run(1)], artifacts: artsOf([1, 2]), zips: { ...zipsOf([1]), 102: Buffer.from('not a zip at all') } });
+    check('a verdict artifact whose download is no readable zip leaves the history not whole', corrupt.whole === false && corrupt.got === 1);
+    const notJson = await read({ runs: [run(1)], artifacts: artsOf([1]), zips: { 101: makeZip('verdict.json', '{"version": 1,') } });
+    const otherHead = await read({ runs: [run(1)], artifacts: artsOf([1]), zips: zipsOf([1], () => vr(sha(9))) });
+    const expired = await read({ runs: [run(1)], artifacts: { 1: [{ id: 101, name: VERDICT_ARTIFACT, expired: true }] } });
+    const otherName = await read({ runs: [run(1)], artifacts: { 1: [{ id: 101, name: 'coverage', expired: false }] } });
+    check('nor does one that is not JSON, one for another head, or one that expired; an artifact of another name is no verdict artifact',
+      notJson.whole === false && notJson.got === 0 && otherHead.whole === false && otherHead.got === 0 && expired.whole === false && expired.got === 0 && otherName.whole === true && otherName.got === 0);
+  }
+  {
     const { ctx, calls } = world({ runs: [run(2), run(1)], artifacts: artsOf([1, 2]), zips: zipsOf([1, 2]), turns: [submit(APPROVE)] });
     const r = await runReview(ctx);
     const brief = calls.model[0].messages[0].content;
@@ -3904,6 +3922,9 @@ console.log('\n  carried approval');
     const lost = world(opts({ runs: [asRun], artifacts: { 11: 500 } }));
     const rl = await runReview({ ...lost.ctx, smallLines: 30 });
     check('and when a run\'s artifacts cannot be read', rl.outcome === 'posted' && lost.calls.model.length === 1 && (lost.calls.headDiffs ?? 0) === 0);
+    const garbled = world(opts({ runs: [asRun], artifacts: { 11: [{ id: 111, name: reviewModule.VERDICT_ARTIFACT, expired: false }] }, zips: { 111: Buffer.from('not a zip at all') } }));
+    const rg = await runReview({ ...garbled.ctx, smallLines: 30 });
+    check('and when a run\'s verdict artifact downloads but cannot be read', rg.outcome === 'posted' && garbled.calls.model.length === 1 && (garbled.calls.headDiffs ?? 0) === 0);
     const none = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
     const rn = await runReview({ ...none.ctx, smallLines: 30 });
     check('a run that left no verdict is no failed read: the small change is approved', rn.outcome === 'small-approved' && none.calls.model.length === 0);

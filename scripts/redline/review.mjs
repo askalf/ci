@@ -1249,8 +1249,10 @@ export async function ghBytes(ctx, path, maxBytes = LIMITS.artifactBytes) {
  *
  * `history.whole` says whether the search read all it looks for: true only when the default
  * branch is known, no listing failed or lacked creation times, neither the listings nor the runs
- * kept were cut at their limits, and every artifact read succeeded. A caller that gives an
- * approval on the absence of an earlier request (the approval of a small change) asks for it.
+ * kept were cut at their limits, every artifact read succeeded, and every verdict artifact a run
+ * left gave its verdict: one that is expired, malformed, or for another PR or head holds a
+ * verdict that is not known. A caller that gives an approval on the absence of an earlier request
+ * (the approval of a small change) asks for it.
  */
 export async function earlierVerdicts(ctx, { pr, history = {} }) {
   const { repo, pr: n } = ctx;
@@ -1337,12 +1339,21 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
     if (!ended || runs.length > LIMITS.earlierRuns) cut = true;
     for (const run of runs.slice(0, LIMITS.earlierRuns)) {
       const arts = await gh(ctx, `/repos/${repo}/actions/runs/${run.id}/artifacts`);
-      const a = (arts?.artifacts ?? []).find((x) => x?.name === VERDICT_ARTIFACT && x.expired !== true && Number.isInteger(x.id));
-      if (!a) continue;
+      const named = (arts?.artifacts ?? []).filter((x) => x?.name === VERDICT_ARTIFACT);
+      const a = named.find((x) => x.expired !== true && Number.isInteger(x.id));
+      // A run that left no verdict artifact gave no verdict. One that left an artifact nothing can
+      // be read from (expired, malformed, for another PR or head) gave a verdict that is not known.
+      if (!a) {
+        if (named.length) cut = true;
+        continue;
+      }
       const entry = zipEntry(await ghBytes(ctx, `/repos/${repo}/actions/artifacts/${a.id}/zip`), VERDICT_FILE, LIMITS.artifactBytes);
       let v = null;
       try { v = entry && JSON.parse(entry.toString('utf8')); } catch { v = null; }
-      if (!v || verdictProblem(v) || v.repo !== repo || v.pr !== n || v.head_sha !== run.head) continue;
+      if (!v || verdictProblem(v) || v.repo !== repo || v.pr !== n || v.head_sha !== run.head) {
+        cut = true;
+        continue;
+      }
       out.push(verdictAsReview(v, run));
     }
     history.whole = !cut;
