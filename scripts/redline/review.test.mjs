@@ -501,6 +501,8 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     if (p.endsWith('/commits')) return json(u.searchParams.get('page') === '1' ? (commits ?? [{ sha: HEAD, commit: { message: 'feat: add token' } }]) : []);
     if (/\/issues\/7\/events$/.test(p)) { const page = Number(u.searchParams.get('page')); return typeof events === 'number' ? json({ message: 'down' }, events) : json(events.slice((page - 1) * 100, page * 100)); }
     if (p.endsWith('/actions/workflows/redline.yml/runs') && runs) {
+      // runs as { raw }: that answer as it is, for a listing that is no list.
+      if (!Array.isArray(runs)) return json(runs.raw);
       const s = u.searchParams;
       (calls.lists ??= []).push(s.toString());
       // created as GitHub reads it: >=from, <=to, or from..to, both ends included.
@@ -525,7 +527,8 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
       return typeof st === 'number' ? json({ message: 'down' }, st) : json({ status: st });
     }
     const arts = /\/actions\/runs\/(\d+)\/artifacts$/.exec(p);
-    if (arts && runs) { const rows = artifacts[arts[1]]; return typeof rows === 'number' ? json({ message: 'down' }, rows) : json({ artifacts: rows ?? [] }); }
+    // A run's artifacts: its rows, an HTTP status, or { raw } for that answer as it is.
+    if (arts && runs) { const rows = artifacts[arts[1]]; return typeof rows === 'number' ? json({ message: 'down' }, rows) : rows && !Array.isArray(rows) ? json(rows.raw) : json({ total_count: (rows ?? []).length, artifacts: rows ?? [] }); }
     const zipOf = /\/actions\/artifacts\/(\d+)\/zip$/.exec(p);
     if (zipOf && runs) { const z = zips[zipOf[1]]; return typeof z === 'number' ? json({ message: 'gone' }, z) : { ok: true, status: 200, headers: new Headers(), arrayBuffer: async () => z, json: async () => ({}), text: async () => '' }; }
     return json({ message: `unexpected ${p}` }, 404);
@@ -2880,6 +2883,14 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const otherHead = await read({ runs: [run(1)], artifacts: artsOf([1]), zips: zipsOf([1], () => vr(sha(9))) });
     const expired = await read({ runs: [run(1)], artifacts: { 1: [{ id: 101, name: VERDICT_ARTIFACT, expired: true }] } });
     const otherName = await read({ runs: [run(1)], artifacts: { 1: [{ id: 101, name: 'coverage', expired: false }] } });
+    const noList = await read({ runs: [run(1)], artifacts: { 1: { raw: {} } } });
+    const notAll = await read({ runs: [run(1)], artifacts: { 1: { raw: { total_count: 40, artifacts: art(1) } } }, zips: zipsOf([1]) });
+    const noCount = await read({ runs: [run(1)], artifacts: { 1: { raw: { artifacts: [] } } } });
+    check('a run whose artifacts come back as no list, as fewer than the count given, or with no count leaves the history not whole',
+      noList.whole === false && noList.got === 0 && notAll.whole === false && notAll.got === 1 && noCount.whole === false && noCount.got === 0);
+    const noRuns = await read({ runs: { raw: {} } });
+    const noId = await read({ runs: { raw: { total_count: 1, workflow_runs: [{ ...run(1), id: undefined }] } } });
+    check('a listing of runs that comes back as no list, or with a row that has no id, leaves the history not whole', noRuns.whole === false && noId.whole === false);
     check('nor does one that is not JSON, one for another head, or one that expired; an artifact of another name is no verdict artifact',
       notJson.whole === false && notJson.got === 0 && otherHead.whole === false && otherHead.got === 0 && expired.whole === false && expired.got === 0 && otherName.whole === true && otherName.got === 0);
   }
@@ -3925,6 +3936,9 @@ console.log('\n  carried approval');
     const garbled = world(opts({ runs: [asRun], artifacts: { 11: [{ id: 111, name: reviewModule.VERDICT_ARTIFACT, expired: false }] }, zips: { 111: Buffer.from('not a zip at all') } }));
     const rg = await runReview({ ...garbled.ctx, smallLines: 30 });
     check('and when a run\'s verdict artifact downloads but cannot be read', rg.outcome === 'posted' && garbled.calls.model.length === 1 && (garbled.calls.headDiffs ?? 0) === 0);
+    const unlisted = world(opts({ runs: [asRun], artifacts: { 11: { raw: {} } } }));
+    const ru = await runReview({ ...unlisted.ctx, smallLines: 30 });
+    check('and when a run\'s artifacts come back as no list at all', ru.outcome === 'posted' && unlisted.calls.model.length === 1 && (unlisted.calls.headDiffs ?? 0) === 0);
     const none = world(opts({ runs: [asRun], artifacts: { 11: [] } }));
     const rn = await runReview({ ...none.ctx, smallLines: 30 });
     check('a run that left no verdict is no failed read: the small change is approved', rn.outcome === 'small-approved' && none.calls.model.length === 0);

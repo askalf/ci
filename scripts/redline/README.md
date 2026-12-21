@@ -312,8 +312,9 @@ when all of these hold:
   `Cargo.toml`, `Gemfile`, `composer.json`);
 - Redline has asked for no change on the pull request since its last approval, and the run is
   not a re-read. The earlier verdicts must all have been read for that: when a listing of the
-  runs or a run's artifacts could not be read, or a run left a verdict artifact that is expired,
-  malformed or for another head, a request may be among them, and the head is read.
+  runs or of a run's artifacts failed, came back as no list or was cut short, or a run left a
+  verdict artifact that is expired, malformed or for another head, a request may be among them,
+  and the head is read.
 
 Anything else is read as before. The approval opens with "Small change approval" and says no
 model read the head. It is not a deterministic approval: it stands as Redline's verdict at the

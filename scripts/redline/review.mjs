@@ -1247,12 +1247,15 @@ export async function ghBytes(ctx, path, maxBytes = LIMITS.artifactBytes) {
  * An artifact that is missing, expired, malformed, or for another PR or head is passed over; an
  * artifact read that fails leaves the rest unread and is logged, never a failed review.
  *
- * `history.whole` says whether the search read all it looks for: true only when the default
- * branch is known, no listing failed or lacked creation times, neither the listings nor the runs
- * kept were cut at their limits, every artifact read succeeded, and every verdict artifact a run
- * left gave its verdict: one that is expired, malformed, or for another PR or head holds a
- * verdict that is not known. A caller that gives an approval on the absence of an earlier request
- * (the approval of a small change) asks for it.
+ * `history.whole` says whether the search read all it looks for. It is false until the search
+ * ends with nothing left unknown, so whatever stops it early leaves it false. It is true only
+ * when the default branch is known; every listing of runs came back as a list, each row with an
+ * id, and none failed or lacked creation times; neither the listings nor the runs kept were cut
+ * at their limits; every run's artifacts came back as a list of all of them; every artifact read
+ * succeeded; and every verdict artifact a run left gave its verdict: one that is expired,
+ * malformed, or for another PR or head holds a verdict that is not known. An answer that is not
+ * a list is never taken for an empty one. A caller that gives an approval on the absence of an
+ * earlier request (the approval of a small change) asks for it.
  */
 export async function earlierVerdicts(ctx, { pr, history = {} }) {
   const { repo, pr: n } = ctx;
@@ -1291,10 +1294,19 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
         cut = true;
         break;
       }
-      const rows = Array.isArray(listed?.workflow_runs) ? listed.workflow_runs : [];
+      // An answer with no list of runs is not an empty page: it says nothing of the runs there.
+      if (!Array.isArray(listed?.workflow_runs)) {
+        ctx.log?.(`earlier verdicts: listing ${listing} of runs gave no list of runs; the ${runs.length} run(s) of this PR found before it are read`);
+        ended = true;
+        cut = true;
+        break;
+      }
+      const rows = listed.workflow_runs;
       const fresh = [];
       for (const r of rows) {
-        if (!Number.isInteger(r?.id) || listedIds.has(r.id)) continue;
+        // A row with no id cannot be read, and may be a run of this PR.
+        if (!Number.isInteger(r?.id)) { cut = true; continue; }
+        if (listedIds.has(r.id)) continue;
         listedIds.add(r.id);
         fresh.push(r);
       }
@@ -1338,8 +1350,15 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
     if (!ended && runs.length < LIMITS.earlierRuns) ctx.log?.(`earlier verdicts: listed runs ${LIMITS.runPages} times, as many as are made; this PR's runs older than those, if any, are not read`);
     if (!ended || runs.length > LIMITS.earlierRuns) cut = true;
     for (const run of runs.slice(0, LIMITS.earlierRuns)) {
-      const arts = await gh(ctx, `/repos/${repo}/actions/runs/${run.id}/artifacts`);
-      const named = (arts?.artifacts ?? []).filter((x) => x?.name === VERDICT_ARTIFACT);
+      const arts = await gh(ctx, `/repos/${repo}/actions/runs/${run.id}/artifacts?per_page=100`);
+      // Only a list of all the run's artifacts shows that it left no verdict: an answer with no
+      // list, or with fewer artifacts than the count it gives, says nothing of the rest.
+      if (!Array.isArray(arts?.artifacts) || !Number.isInteger(arts.total_count) || arts.total_count > arts.artifacts.length) {
+        ctx.log?.(`earlier verdicts: the artifacts of run ${run.id} were not all listed; its verdict, if any, is not read`);
+        cut = true;
+        if (!Array.isArray(arts?.artifacts)) continue;
+      }
+      const named = arts.artifacts.filter((x) => x?.name === VERDICT_ARTIFACT);
       const a = named.find((x) => x.expired !== true && Number.isInteger(x.id));
       // A run that left no verdict artifact gave no verdict. One that left an artifact nothing can
       // be read from (expired, malformed, for another PR or head) gave a verdict that is not known.
