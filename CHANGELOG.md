@@ -22,7 +22,8 @@ names the commit's date and the pull request it came from.
   earlier verdicts must all have been read, each listing as long as GitHub's count for it; a
   short or malformed answer sends the head to the model, and so does a run of the pull request at
   another head that has not finished. The approval opens with "Small change
-  approval", says no model read the head,
+  approval", says no model read the head, names the base it was measured on (the post job posts it
+  only on that base),
   and stands as Redline's verdict there, so a merge that waits on Redline's approval takes it. A
   re-read is read by the model, and no later round reads its delta from a head approved this way.
 - `actions/tree-tested` takes `evidence`. `run`, the default, is the rule as it was: every job of

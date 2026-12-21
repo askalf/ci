@@ -11,7 +11,7 @@ import {
   parseDispatchTitle, pinOnlyPatchSha, callerPin, referencedPin, runFromApi, zipEntry, exitCode, postRun,
   ruleNotYetReviewed, rulePrRun, ruleDispatchRun, ruleNoCiChanges, ruleDispatchOnDefault, rulePinnedOnMain, ruleVerdictMatches,
   baseCallerChoice, CALLER_PATH, BASE_CALLER_COMMITS, plainLine, refusalReasons, commandData, logLine, literal, resultLines,
-  readsSinceRun,
+  readsSinceRun, ruleSmallBase,
 } from './post.mjs';
 import { renderCapBody, renderCarriedBody, renderPinApprovalBody, renderSmallApprovalBody } from './review.mjs';
 
@@ -232,7 +232,7 @@ console.log('\n  the rules');
     check('readsSinceRun: nor is a deterministic approval of a pin move, posted after the dispatch',
       readsSinceRun([at('2026-11-01T10:00:02Z', { state: 'APPROVED', body: renderPinApprovalBody([Y], HEAD) })], C) === 0);
     check('readsSinceRun: nor is the approval of a small change, posted after the dispatch',
-      readsSinceRun([at('2026-11-01T10:00:02Z', { state: 'APPROVED', body: renderSmallApprovalBody({ lines: 3, files: 1, limit: 30 }, HEAD) })], C) === 0);
+      readsSinceRun([at('2026-11-01T10:00:02Z', { state: 'APPROVED', body: renderSmallApprovalBody({ lines: 3, files: 1, limit: 30, base: { ref: 'main', sha: BASE_AT_RUN } }, HEAD) })], C) === 0);
     check('readsSinceRun: an approval after the dispatch is a read',
       readsSinceRun([at('2026-11-01T10:30:00Z', { state: 'APPROVED', body: '**Verdict: approve.** Fine.' })], C) === 1);
     check('readsSinceRun: reviews from before the dispatch are not counted', readsSinceRun([at('2026-11-01T09:59:59Z'), cap('2026-11-01T09:00:00Z')], C) === 0);
@@ -437,6 +437,28 @@ console.log('\n  postRun, pull_request');
   const w2 = world({ prs: [pr, { ...pr, base: { ref: 'release' } }] });
   const out2 = await postRun(w2.ctx);
   check('a base changed while this one read stops the post', out2[0].outcome === 'skipped' && /base changed/.test(out2[0].reason) && w2.posts().length === 0);
+  // A small change approval names the base it was measured on; the post holds both its reads to it.
+  const measured = { ref: 'main', sha: BASE_AT_RUN };
+  const small = verdict({ body: renderSmallApprovalBody({ lines: 3, files: 1, limit: 30, base: measured }, HEAD) });
+  const onBase = { ...pr, base: { ...measured } };
+  const ws = world({ verdict: small, prs: [onBase, onBase] });
+  const outS = await postRun(ws.ctx);
+  check('a small change approval is posted while the base is the one it was measured on', outS[0].outcome === 'posted' && ws.posts().length === 1);
+  const retargeted = { ...pr, base: { ref: 'feature', sha: BASE_LATER } };
+  const wr = world({ verdict: small, pr: retargeted, prs: [retargeted] });
+  const outR = await postRun(wr.ctx);
+  check('one whose pull request was retargeted after the record was written, before the post read it, is not posted',
+    outR[0].outcome === 'skipped' && /not the one the small change was measured on/.test(outR[0].reason) && wr.posts().length === 0);
+  const wc = world({ verdict: small, prs: [{ ...pr, base: { ref: 'main', sha: BASE_LATER } }] });
+  check('nor one whose base moved to another commit', (await postRun(wc.ctx))[0].outcome === 'skipped' && wc.posts().length === 0);
+  const unnamed = verdict({ body: renderSmallApprovalBody({ lines: 3, files: 1, limit: 30, base: measured }, HEAD).replace(/<!-- redline:base=[^>]*-->\n/, '') });
+  const wu = world({ verdict: unnamed, prs: [onBase, onBase] });
+  const outU = await postRun(wu.ctx);
+  check('nor one that names no base: it is refused', outU[0].outcome === 'refused' && /names no base/.test(outU[0].reason) && wu.posts().length === 0);
+  check('ruleSmallBase: any other review passes as it is, a small change approval only on its base in every read',
+    ruleSmallBase({ review: { event: 'APPROVE', body: '**Verdict: approve.** Fine.' }, bases: [{ ref: 'x' }] }).action === 'post'
+    && ruleSmallBase({ review: { event: 'APPROVE', body: small.body }, bases: [measured, measured] }).action === 'post'
+    && ruleSmallBase({ review: { event: 'APPROVE', body: small.body }, bases: [measured, { ref: 'main', sha: BASE_LATER }] }).action === 'skip');
   const w3 = world({ prs: [pr, { ...pr, state: 'closed' }] });
   const out3 = await postRun(w3.ctx);
   check('a PR closed while this one read stops the post', out3[0].outcome === 'skipped' && /state changed/.test(out3[0].reason) && w3.posts().length === 0);

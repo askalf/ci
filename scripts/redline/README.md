@@ -325,16 +325,20 @@ when all of these hold:
   a completed run; an artifact's name and whether it expired), and a verdict
   artifact that is expired, malformed or for another head, may each hide a request, and the head
   is read;
-- a page of a listing that comes back as no list fails the run, and the page after the last page
-  of posted reviews must come back empty, since GitHub gives no count for them;
+- a page of a listing that comes back as no list fails the run, and the posted reviews must hold
+  no row after the ones read (the next position, read one row to a page, comes back empty), since
+  GitHub gives no count for them;
 - the pull request's base is the same ref and commit when the approval is given as when the diff
-  was measured; a retarget or a new base commit in between has the head read;
+  was measured; a retarget or a new base commit in between stops the run;
 - no dispatched Redline run of the pull request at another head is still unfinished, since it
   may yet ask for a change. The unfinished runs are listed before the finished ones, and a
   listing that does not show it is whole has the head read.
 
 Anything else is read as before. The approval opens with "Small change approval" and says no
-model read the head. It is not a deterministic approval: it stands as Redline's verdict at the
+model read the head. It names the base it was measured on, ref and commit, in a marker; the post
+job posts it only while every read it makes of the pull request shows that base, and a later run
+at the same head takes it as the standing verdict only on that base, measuring the head again on
+any other. It is not a deterministic approval: it stands as Redline's verdict at the
 head, so whatever merges on Redline's approval merges on it, with no model having read those
 lines. No later round reads its delta from that head, no approval is carried from it, and a
 re-read is not answered by it. Each lens reads the setting from its own env file and models file, so a

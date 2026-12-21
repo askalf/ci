@@ -68,7 +68,7 @@
 
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { gh, verdictProblem, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT, isWrittenCapNotice, isCarriedApproval, isDeterministicApproval, isSmallApproval } from './review.mjs';
+import { gh, verdictProblem, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT, isWrittenCapNotice, isCarriedApproval, isDeterministicApproval, isSmallApproval, smallApprovalBase, sameSmallBase, SMALL_APPROVAL } from './review.mjs';
 export { DISPATCH_ACTOR, VERDICT_ARTIFACT };
 import { CI_REPO } from './pin.mjs';
 import { zipEntry, MAX_ARTIFACT_BYTES } from './zip.mjs';
@@ -356,6 +356,20 @@ export function ruleVerdictMatches({ repo, pr, prHead, run, artifact, verdictTex
   };
 }
 
+/**
+ * Rule 5. A small change approval was measured on one base, which its body names (review.mjs,
+ * smallApprovalBase): it is posted only while the pull request's base is that ref at that commit
+ * in every read this run made, since a retarget or a new base commit may have brought in files no
+ * one measured. One that names no base is refused. Any other review passes as it is.
+ */
+export function ruleSmallBase({ review, bases }) {
+  if (review?.event !== 'APPROVE' || !String(review.body ?? '').trimStart().startsWith(SMALL_APPROVAL)) return { action: 'post', review };
+  const measured = smallApprovalBase(review.body);
+  if (!measured) return refuse('the small change approval names no base it was measured on');
+  if (!bases.every((b) => sameSmallBase(measured, b))) return skip('the base of the pull request is not the one the small change was measured on');
+  return { action: 'post', review };
+}
+
 // ---------- the artifact: zipEntry, in zip.mjs, shared with the review ----------
 
 // ---------- I/O ----------
@@ -623,6 +637,7 @@ async function decideAndPost(ctx, run, number, mode, defaultBranch, reread) {
     ['state', pr.state, now.state], ['head', pr.head?.sha, now.head?.sha], ['base', pr.base?.ref, now.base?.ref],
   ].find(([, was, is]) => String(was ?? '') !== String(is ?? ''));
   if (moved) return at('skipped', `#${number}'s ${moved[0]} changed while this run read (${String(moved[1] ?? '')} to ${String(moved[2] ?? '')})`);
+  if ((d = ruleSmallBase({ review: d.review, bases: [pr.base, now.base] })).action !== 'post') return end(d);
   const res = await postReview(ctx, number, d.review);
   if (!res.ok) return at('failed', `the post failed: ${res.why}`);
   return at('posted', `posted ${d.review.event} at ${short(facts.prHead)}`, { url: res.url });

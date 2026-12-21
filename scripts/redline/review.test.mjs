@@ -488,6 +488,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     if (init.method === 'POST' && p.endsWith('/reviews')) { const b = JSON.parse(init.body); calls.posted.push({ ...b, auth: init.headers.authorization }); return json({ html_url: 'https://x/review/1' }); }
     if (/\/pulls\/7$/.test(p)) { const read = headReads++; const sha = heads[Math.min(read, heads.length - 1)]; const b = bases[Math.min(read, bases.length - 1)]; return json({ number: 7, state: 'open', draft, title: 'feat: add token', body, created_at: '2026-11-08T00:00:00Z', user: { login: 'askalf' }, ...prCounts, ...(association === null ? {} : { author_association: association }), head: { sha, ref: 'feat/x', repo: { full_name: headRepo } }, base: { ref: b.ref, sha: b.sha, repo: { full_name: 'askalf/r', default_branch: 'main' } } }); }
     // reviews as { raw }: that answer as it is, for a page that is no list.
+    if (p.endsWith('/reviews')) (calls.reviewLists ??= []).push(u.searchParams.toString());
     if (p.endsWith('/reviews')) return json(u.searchParams.get('page') === '1' ? (Array.isArray(reviews) ? reviews : reviews.raw) : laterReviews);
     // trust: null for no entry at the path, a text for a regular file holding it, a number for that
     // status, { file } for that entry as GraphQL gives one, anything else as the whole answer.
@@ -3954,11 +3955,20 @@ console.log('\n  carried approval');
   check('a limit there that is no whole number from 0 to 999 ends the run, and the error does not repeat the value',
     badLimit.error === 'REDLINE_SMALL_LINES in /m.env must be a whole number from 0 to 999 (0 reads every change)' && from('REDLINE_SMALL_LINES=\n').error !== undefined && from('REDLINE_SMALL_LINES=1000\n').error !== undefined && from('REDLINE_SMALL_LINES=0\n').secrets.REDLINE_SMALL_LINES === '0');
 
-  const body = renderSmallApprovalBody({ lines: 4, files: 1, limit: 30 }, HEAD);
+  const MEASURED = { ref: 'main', sha: BASE };
+  const body = renderSmallApprovalBody({ lines: 4, files: 1, limit: 30, base: MEASURED }, HEAD);
+  const { smallApprovalBase, sameSmallBase } = reviewModule;
+  check('the approval names the base it was measured on, and smallApprovalBase reads it back',
+    body.includes(`<!-- redline:base=main@${BASE} -->`) && smallApprovalBase(body)?.ref === 'main' && smallApprovalBase(body)?.sha === BASE
+    && smallApprovalBase(renderSmallApprovalBody({ lines: 1, files: 1, limit: 9, base: { ref: 'feat/a b', sha: BASE } }, HEAD))?.ref === 'feat/a b');
+  check('smallApprovalBase: a body that is no small change approval, or one that names no base, gives none',
+    smallApprovalBase('**Verdict: approve.** Fine.\n\n<!-- redline:base=main@' + BASE + ' -->') === null && smallApprovalBase(`${SMALL_APPROVAL}.** Fine.`) === null && smallApprovalBase(null) === null);
+  check('sameSmallBase: the same ref at the same commit only',
+    sameSmallBase(MEASURED, { ref: 'main', sha: BASE }) && !sameSmallBase(MEASURED, { ref: 'feature', sha: BASE }) && !sameSmallBase(MEASURED, { ref: 'main', sha: '7'.repeat(40) }) && !sameSmallBase(null, { ref: 'main', sha: BASE }) && !sameSmallBase(MEASURED, undefined));
   const asReview = (more = {}) => ({ user: { login: reviewModule.REVIEWER_LOGIN }, state: 'APPROVED', commit_id: HEAD, body, submitted_at: '2026-11-08T02:00:00Z', ...more });
   check('the approval opens as a small change approval, gives the counts, says no model read the head and carries the head marker',
     body.startsWith(`${SMALL_APPROVAL}.** This pull request changes 4 lines in 1 file, fewer than the 30 this host sets,`) && body.includes('No model read this head.') && body.endsWith(`<!-- redline:head=${HEAD} -->`));
-  check('one line in two files reads as one line and two files', renderSmallApprovalBody({ lines: 1, files: 2, limit: 9 }, HEAD).includes('changes 1 line in 2 files, fewer than the 9 this host sets'));
+  check('one line in two files reads as one line and two files', renderSmallApprovalBody({ lines: 1, files: 2, limit: 9, base: MEASURED }, HEAD).includes('changes 1 line in 2 files, fewer than the 9 this host sets'));
   check('isSmallApproval: the reviewer\'s approval that opens so, and nothing else',
     isSmallApproval(asReview()) && !isSmallApproval(asReview({ state: 'CHANGES_REQUESTED' })) && !isSmallApproval(asReview({ user: { login: 'someone' } }))
     && !isSmallApproval(asReview({ body: '**Verdict: approve.** Fine.' })) && !isSmallApproval(null) && !isDeterministicApproval(asReview()));
@@ -4148,13 +4158,25 @@ console.log('\n  carried approval');
     const retarget = world(opts({ bases: [{ ref: 'main', sha: BASE }, { ref: 'feature', sha: BASE }] }));
     const retargetLines = [];
     const rr = await runReview({ ...retarget.ctx, smallLines: 30, log: (l) => retargetLines.push(l) });
-    check('a pull request retargeted while the change was measured, its head unchanged, is read by the model and gets no unread approval',
-      rr.outcome === 'posted' && retarget.calls.model.length === 1 && retarget.calls.posted.length === 1 && retarget.calls.posted[0].body !== body
-      && retargetLines.includes('not approved as a small change: the base of the pull request changed while the change was measured')
+    check('a pull request retargeted while the change was measured, its head unchanged, stops the run: no approval, no read of the stale files, nothing posted',
+      rr.outcome === 'skipped' && rr.reason === 'the base of the pull request changed while the change was measured' && retarget.calls.model.length === 0 && retarget.calls.posted.length === 0
       && !retargetLines.some((l) => l.includes('approved without a model call')));
     const newBase = world(opts({ bases: [{ ref: 'main', sha: BASE }, { ref: 'main', sha: '7'.repeat(40) }] }));
     const rb = await runReview({ ...newBase.ctx, smallLines: 30 });
-    check('and so is one whose base moved to another commit', rb.outcome === 'posted' && newBase.calls.model.length === 1);
+    check('and so does one whose base moved to another commit', rb.outcome === 'skipped' && newBase.calls.model.length === 0 && newBase.calls.posted.length === 0);
+    const lostBase = world(opts({ bases: [{ ref: 'main', sha: BASE }, {}] }));
+    const rlb = await runReview({ ...lostBase.ctx, smallLines: 30 });
+    check('and so does a final read that gives no base', rlb.outcome === 'skipped' && lostBase.calls.posted.length === 0);
+    const elsewhere = renderSmallApprovalBody({ lines: 4, files: 1, limit: 30, base: { ref: 'feature', sha: BASE } }, HEAD);
+    const stale = world(opts({ reviews: [{ ...asReview({ body: elsewhere }), id: 6 }] }));
+    const staleLines = [];
+    const rst = await runReview({ ...stale.ctx, smallLines: 30, log: (l) => staleLines.push(l) });
+    check('a small change approval at this head measured on another base does not stand: the head is measured again and approved on this base',
+      rst.outcome === 'small-approved' && stale.calls.headDiffs === 1 && stale.calls.posted.length === 1 && stale.calls.posted[0].body === body
+      && staleLines.includes('the small change approval at this head was measured on another base; it does not stand'));
+    const fresh = world(opts({ reviews: [{ ...asReview(), id: 6 }] }));
+    const rfr = await runReview({ ...fresh.ctx, smallLines: 30 });
+    check('one measured on this base stands', rfr.outcome === 'existing' && fresh.calls.posted.length === 0);
     const comment = { id: 4, state: 'COMMENTED', user: { login: 'someone' }, commit_id: OLD, submitted_at: '2026-11-08T01:00:00Z', body: 'Looks fine to me.' };
     const request = { id: 5, user: { login: reviewModule.REVIEWER_LOGIN }, state: 'CHANGES_REQUESTED', commit_id: OLD, body: '**Verdict: request changes.** The loop skips the last item.', submitted_at: '2026-11-08T01:30:00Z' };
     const cut = world(opts({ reviews: [comment], laterReviews: [request] }));
@@ -4163,6 +4185,9 @@ console.log('\n  carried approval');
     check('a first page of posted reviews cut short, with a request left on the next, is not read as the whole list: the head is read',
       rcut.outcome === 'posted' && cut.calls.model.length === 1 && (cut.calls.headDiffs ?? 0) === 0
       && cutLines.includes('not approved as a small change: the earlier verdicts of this pull request could not all be read'));
+    const probe = new URLSearchParams(cut.calls.reviewLists.at(-1));
+    check('the probe reads the first position not read, one row to a page, so a first page cut to one of two rows shows the second',
+      probe.get('per_page') === '1' && probe.get('page') === '2');
     const blank = world(opts({ reviews: { raw: '' } }));
     const err = await runReview({ ...blank.ctx, smallLines: 30 }).then(() => '', (e) => e.message);
     check('a page of posted reviews that comes back as the empty string is no empty page: the run fails, and nothing is approved or posted',
