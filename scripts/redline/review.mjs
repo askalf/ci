@@ -1309,12 +1309,15 @@ export function smallBasis(pr) {
  * One snapshot of the dispatches of redline.yml since the pull request opened, of every status,
  * for the approval of a small change: { whole, pending, finished }. It is whole only as one page:
  * a list as long as its count, under 100, no row twice, each row whole and in agreement with the
- * query (dispatchRowWhole). pending says a run of this pull request at a head other than headSha
- * is not finished (it may yet ask for changes). finished holds the ids of this pull request's
- * finished runs, which the search of finished runs must have listed too: a run re-run between the
- * two (finished here, queued there, or the other way) is then in one and not the other.
+ * query (dispatchRowWhole). pending says a run of this pull request other than this one (ctx.runId,
+ * the run's GitHub id) is not finished, at any head: it may yet ask for changes, and a re-run of a
+ * re-read at this head is queued in another concurrency group than an ordinary dispatch. With no
+ * id for this run, every unfinished run of the pull request is pending. finished holds the ids of
+ * this pull request's finished runs, whose artifacts the search of finished runs must have checked
+ * too: a run re-run between the two (finished here, queued there, or the other way), or one it
+ * does not trust (re-run by another actor), is then not among those it checked.
  */
-export async function dispatchSnapshot(ctx, { pr, headSha }) {
+export async function dispatchSnapshot(ctx, { pr }) {
   const { repo, pr: n } = ctx;
   const no = { whole: false, pending: false, finished: [] };
   const defaultBranch = pr?.base?.repo?.default_branch;
@@ -1338,7 +1341,7 @@ export async function dispatchSnapshot(ctx, { pr, headSha }) {
     const t = dispatchTitleOf(r.display_title);
     if (t.pr !== n) continue;
     if (r.status === 'completed') finished.push(r.id);
-    else if (t.head !== headSha) pending = true;
+    else if (!(Number.isInteger(ctx.runId) && r.id === ctx.runId)) pending = true;
   }
   return { whole: true, pending, finished };
 }
@@ -1456,6 +1459,8 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
     const runs = [];
     const stopped = [];
     const listedIds = new Set();
+    // The runs whose artifacts were checked for a verdict.
+    const checked = new Set();
     // A creation time to the second, as GitHub writes one.
     const isoSecond = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
     let before = '';
@@ -1568,6 +1573,7 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
     const seenArtifacts = new Set();
     for (const run of runs.slice(0, LIMITS.earlierRuns)) {
       const arts = await gh(ctx, `/repos/${repo}/actions/runs/${run.id}/artifacts?per_page=100`);
+      checked.add(run.id);
       // Only a list of all the run's artifacts, each with its name, shows that it left no
       // verdict: an answer with no list, with a count that is not the number of artifacts it
       // lists, or with an artifact that has no name says nothing of the rest.
@@ -1608,6 +1614,7 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
     if (stopped.length > LIMITS.earlierRuns) cut = true;
     for (const id of stopped.slice(0, LIMITS.earlierRuns)) {
       const arts = await gh(ctx, `/repos/${repo}/actions/runs/${id}/artifacts?per_page=100`);
+      checked.add(id);
       const recurring = Array.isArray(arts?.artifacts) && arts.artifacts.some((x) => seenArtifacts.has(x?.id));
       if (Array.isArray(arts?.artifacts)) for (const x of arts.artifacts) if (Number.isInteger(x?.id)) seenArtifacts.add(x.id);
       if (!artifactsWhole(arts) || recurring || !arts.artifacts.every((x) => x.workflow_run?.id === id) || arts.artifacts.some((x) => x.name === VERDICT_ARTIFACT)) {
@@ -1616,7 +1623,7 @@ export async function earlierVerdicts(ctx, { pr, history = {} }) {
       }
     }
     history.whole = !cut;
-    history.listed = listedIds;
+    history.checked = checked;
   } catch (e) {
     ctx.log?.(`earlier verdicts from the runs not all read: ${e.message}`);
   }
@@ -3099,13 +3106,13 @@ export async function runReview(ctx) {
   const files = await ghAll(ctx, `/repos/${repo}/pulls/${n}/files`);
   const commits = await ghAll(ctx, `/repos/${repo}/pulls/${n}/commits`, 3);
   const postedReviews = await ghAll(ctx, `/repos/${repo}/pulls/${n}/reviews`);
-  // Whether a run of this PR at another head is still running, for the approval of a small
+  // Whether another run of this PR is still running, for the approval of a small
   // change. It is asked before the finished runs are listed, so a run that finishes in between
   // is one or the other.
   const smallAsked = ctx.smallLines > 0 && !ctx.reread;
   const smallReadable = smallAsked && ctx.dispatchOnly === true;
   const identity = smallReadable ? await pullIdentity(ctx, pr) : null;
-  const snapshot = smallReadable ? await dispatchSnapshot(ctx, { pr, headSha }) : null;
+  const snapshot = smallReadable ? await dispatchSnapshot(ctx, { pr }) : null;
   const reviewsEnded = smallReadable && await nextPageEmpty(ctx, `/repos/${repo}/pulls/${n}/reviews`, postedReviews.length);
   const history = {};
   const fromRuns = await earlierVerdicts(ctx, { pr, history });
@@ -3122,8 +3129,8 @@ export async function runReview(ctx) {
         : !(history.whole && reviewsWhole(postedReviews, { repo, pr: n }) && reviewsEnded) ? 'the earlier verdicts of this pull request could not all be read'
           : hiddenRequest(postedReviews, fromRuns) ? 'Redline asked for changes at a head it also approved'
             : !snapshot.whole ? 'the runs of this pull request could not all be listed at once'
-              : snapshot.pending ? 'a run of this pull request at another head is not finished'
-                : !snapshot.finished.every((id) => history.listed?.has(id)) ? 'a run of this pull request changed between the two listings of its runs' : '';
+              : snapshot.pending ? 'another run of this pull request is not finished'
+                : !snapshot.finished.every((id) => history.checked?.has(id)) ? 'a finished run of this pull request is not one whose artifacts were checked for a verdict' : '';
   // A re-read reviews the head again: the verdict standing there is the one being reconsidered. A
   // standing verdict is written to verdict.json too, so this run carries it like the run that made
   // it; a dry run writes nothing. The copy says when the verdict was first given (standing_since),
@@ -3222,7 +3229,7 @@ export async function runReview(ctx) {
   // (smallChange). A pull request Redline has asked to change is read, since what it asked for
   // may sit in the lines that are left, and so is a re-read: a person asked for a model's read.
   // That no change was asked is only known when the earlier verdicts were all read: the posted
-  // reviews (reviewsWhole, and an empty page after them: nextPageEmpty) and the runs' verdicts (history.whole), with no run of another head
+  // reviews (reviewsWhole, and an empty page after them: nextPageEmpty) and the runs' verdicts (history.whole), with no other run of the pull request
   // still running (dispatchSnapshot). A listing or an artifact that failed or came back short may
   // hold a request, so the head is read.
   // The change is measured on the diff of the head the approval names, not on the PR's file list,
@@ -3525,6 +3532,7 @@ async function main() {
     // run's verdict is in no listing the history reads, so only such a caller has a small change
     // approved unread.
     dispatchOnly: env.REDLINE_DISPATCH_ONLY === '1',
+    runId: /^[1-9]\d*$/.test(env.GITHUB_RUN_ID ?? '') ? Number(env.GITHUB_RUN_ID) : null,
     roundCap: roundCapOf(secrets.REDLINE_ROUND_CAP ?? env.REDLINE_ROUND_CAP),
     localReads,
     grounds: grounds.grounds,

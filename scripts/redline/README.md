@@ -364,10 +364,12 @@ when all of these hold:
   out at a head with a posted one, and a re-read dispatched before an approval posted is dated
   before it, though it answered after);
 - one listing of the dispatches since the pull request opened, of every status, made before the
-  search of finished runs, shows it is whole on one page; no run of the pull request at another
-  head is unfinished in it (it may yet ask for a change), and every finished run of the pull
-  request in it was listed by that search too (a run re-run between the two is in one and not
-  the other).
+  search of finished runs, shows it is whole on one page; no run of the pull request other than
+  this one (told by its GitHub run id) is unfinished in it, at any head (it may yet ask for a
+  change: a re-run of a re-read at this head is queued in another concurrency group than an
+  ordinary dispatch), and that search checked the artifacts of every finished run of the pull
+  request in it (a run re-run between the two is in one and not the other, and a run that search
+  does not trust, such as one re-run by another actor, is never checked).
 
 Anything else is read as before. The approval opens with "Small change approval" and says no
 model read the head. It names the base it was measured on, ref and commit, in a marker; the post

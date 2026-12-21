@@ -4302,14 +4302,33 @@ console.log('\n  carried approval');
     const queuedLists = (queued.calls.lists ?? []).map((l) => new URLSearchParams(l));
     check('a run of the pull request at another head that is not finished sends the head to the model, and the log says why',
       rq.outcome === 'posted' && queued.calls.model.length === 1 && (queued.calls.headDiffs ?? 0) === 0
-      && queuedLines.includes('not approved as a small change: a run of this pull request at another head is not finished')
+      && queuedLines.includes('not approved as a small change: another run of this pull request is not finished')
       && queuedLists.some((q) => !q.has('status') && q.get('created') === '>=2026-11-08T00:00:00Z' && q.get('event') === 'workflow_dispatch' && q.get('branch') === 'main'));
     const inProgress = world(opts({ runs: [running(OLD, { status: 'in_progress' })] }));
     const rip = await runReview({ ...inProgress.ctx, smallLines: 30 });
     check('and so does one in progress', rip.outcome === 'posted' && inProgress.calls.model.length === 1);
     const self = world(opts({ runs: [running(HEAD, { status: 'in_progress' })] }));
-    const rself = await runReview({ ...self.ctx, smallLines: 30 });
-    check('a run at this head, this run, is no other head\'s: the small change is approved', rself.outcome === 'small-approved' && self.calls.model.length === 0);
+    const rself = await runReview({ ...self.ctx, smallLines: 30, runId: 12 });
+    check('this run, told by its run id, is no other run: the small change is approved', rself.outcome === 'small-approved' && self.calls.model.length === 0);
+    // A re-run of a re-read at this head, queued in its own concurrency group beside an older small
+    // approval: it may yet ask for changes, though it reads the same head.
+    const sameHeadLines = [];
+    const sameHead = world(opts({ runs: [running(HEAD, { id: 13, display_title: `Redline review askalf/r#7 @ ${HEAD} (re-read)` }), running(HEAD, { status: 'in_progress' })] }));
+    const rsh = await runReview({ ...sameHead.ctx, smallLines: 30, runId: 12, log: (l) => sameHeadLines.push(l) });
+    check('a queued re-run of a re-read at this head, beside this run, sends the head to the model',
+      rsh.outcome === 'posted' && sameHead.calls.model.length === 1 && (sameHead.calls.headDiffs ?? 0) === 0
+      && sameHeadLines.includes('not approved as a small change: another run of this pull request is not finished'));
+    const noId = world(opts({ runs: [running(HEAD, { status: 'in_progress' })] }));
+    const rni = await runReview({ ...noId.ctx, smallLines: 30 });
+    check('with no id for this run, an unfinished run at this head may be another: the head is read', rni.outcome === 'posted' && noId.calls.model.length === 1);
+    // A finished run of this pull request a maintainer re-ran: the search of finished runs does not
+    // trust its triggering actor, so its artifacts are never checked.
+    const otherActorLines = [];
+    const otherActor = world(opts({ runs: [{ ...asRun, triggering_actor: { login: 'maintainer' } }], artifacts: { 11: [] } }));
+    const roa = await runReview({ ...otherActor.ctx, smallLines: 30, log: (l) => otherActorLines.push(l) });
+    check('a finished run of the pull request re-run by another actor, whose artifacts are never checked, sends the head to the model',
+      roa.outcome === 'posted' && otherActor.calls.model.length === 1 && (otherActor.calls.headDiffs ?? 0) === 0
+      && otherActorLines.includes('not approved as a small change: a finished run of this pull request is not one whose artifacts were checked for a verdict'));
     const otherPr = world(opts({ runs: [running(OLD, { display_title: `Redline review askalf/r#8 @ ${OLD}` })] }));
     const rop = await runReview({ ...otherPr.ctx, smallLines: 30 });
     check('and so is a change while a run of another pull request is not finished', rop.outcome === 'small-approved' && otherPr.calls.model.length === 0);
@@ -4340,13 +4359,13 @@ console.log('\n  carried approval');
     const rerunLines = [];
     const rrr = await runReview({ ...rerunCtx, smallLines: 30, log: (l) => rerunLines.push(l) });
     check('a finished run of the pull request re-run between the two listings, so missing from the search of finished runs, sends the head to the model',
-      rrr.outcome === 'posted' && rerun.calls.model.length === 1 && rerunLines.includes('not approved as a small change: a run of this pull request changed between the two listings of its runs'));
+      rrr.outcome === 'posted' && rerun.calls.model.length === 1 && rerunLines.includes('not approved as a small change: a finished run of this pull request is not one whose artifacts were checked for a verdict'));
     const pathCut = world(opts({ runs: [running(OLD, { path: '.github/workflows/redline.ym' })] }));
     const rpc = await runReview({ ...pathCut.ctx, smallLines: 30 });
     check('an unfinished dispatch whose path is cut short is no evidence of another workflow\'s run: the head is read', rpc.outcome === 'posted' && pathCut.calls.model.length === 1);
     const { dispatchSnapshot } = reviewModule;
     const prOf = { created_at: '2026-11-08T00:00:00Z', base: { repo: { default_branch: 'main' } } };
-    const snapOf = (w, pr = prOf) => dispatchSnapshot(w.ctx, { pr, headSha: HEAD });
+    const snapOf = (w, pr = prOf) => dispatchSnapshot(w.ctx, { pr });
     const shortList = await snapOf(world({ runs: { raw: { total_count: 1, workflow_runs: [] } } }));
     const noList = await snapOf(world({ runs: { raw: {} } }));
     const noBranch = await snapOf(world({}), { created_at: prOf.created_at, base: { repo: {} } });
