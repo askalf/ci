@@ -1,5 +1,5 @@
 # Runs Redline's tests on every pull request. The tests read the review, fix and build scripts, their
-# reusable workflows, this repo's callers and the pin bump workflow; they take seconds. `test` is a
+# reusable workflows, this repo's callers and the pin bump workflow. `test` is a
 # required check on main, and a required check from a path-filtered workflow never reports on a PR
 # outside its paths, which then cannot merge.
 # The model and GitHub are stubbed; no credentials are used. The prompts the tests hand the scripts
@@ -19,7 +19,8 @@ jobs:
     # and a Dependabot PR run code nobody here wrote, and a fork repository has no ci-exec
     # runners, so those stay on GitHub's runners.
     runs-on: ${{ (github.repository != 'askalf/ci' || github.event.pull_request && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')) && 'ubuntu-latest' || fromJSON('["self-hosted","ci-exec"]') }}
-    timeout-minutes: 5
+    # Two to four minutes on a quiet host. A busy one took it past five twice (#326).
+    timeout-minutes: 10
     steps:
       - uses: askalf/ci/actions/checkout-with-retry@3a67cd68a229a72aafad50c78cdb6b44259b7605 # main 2026-12-21, askalf/ci#322
         with:
