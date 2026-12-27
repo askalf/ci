@@ -23,6 +23,8 @@
 // Hardening, each with a reason:
 //   - The review must be a CHANGES_REQUESTED review of this PR at this head: an old review, a
 //     review on another PR, a moved head or a fork PR is refused before the model is called.
+//     The head is read again before every model turn and before the review ahead of the push, and
+//     the run stops once it has moved or the pull request is closed: nothing could be pushed.
 //   - A Dependabot PR is refused there too. Its branch is in this repository, but its head brings
 //     a package version nobody here wrote, and the tests this run executes would load it beside
 //     the run's credentials (install skips package scripts; the tests still import the code).
@@ -188,6 +190,7 @@ export const LIMITS = {
   // The review before the push (FIX_REVIEW_VIA): at most this long for one, none started with less
   // than reviewMinMs of the run's budget left, and at most this many bytes of its output read.
   reviewMs: 15 * 60_000, reviewMinMs: 4 * 60_000, reviewOutBytes: 4_000_000, packBytes: 512 * 1024 * 1024,
+  headReadMs: 10_000,
 };
 
 // ---------- the review ----------
@@ -1295,7 +1298,8 @@ const FIX_WORDS = {
  * ctx.log, ctx.canForce. Returns { sub, turns } or { refused, turns }; throws only on a broken
  * response. Text-only and empty replies are handled as in review.mjs: three in a row end the run,
  * an empty reply is not kept in the history. ctx.ask is the line under the brief and ctx.work the
- * name of what the run produces; a lane that leaves them out is the fix lane.
+ * name of what the run produces; a lane that leaves them out is the fix lane. ctx.moved, when given,
+ * is asked before every model call: a reason ends the run there, null lets it go on.
  */
 export async function runLoop(ctx, brief) {
   const messages = [{ role: 'user', content: `${brief}\n\n${ctx.ask ?? FIX_WORDS.ask}` }];
@@ -1305,6 +1309,8 @@ export async function runLoop(ctx, brief) {
   let textOnly = 0;
   let turns = 0;
   for (let turn = 1; turn <= LIMITS.turns; turn++) {
+    const moved = await ctx.moved?.();
+    if (moved) return { refused: moved, turns };
     turns = turn;
     const force = turn >= LIMITS.forceFinishAt || ctx.now() - started > LIMITS.timeMs;
     if (force && !canForce) askForFinish(messages);
@@ -1732,6 +1738,27 @@ export function sealResult(ctx, result, bundle, record) {
 }
 
 /**
+ * Why a fix of `headSha` can no longer be pushed: the pull request is closed, or its head is another
+ * commit. Null while it can, and null when GitHub gave no answer: one read of at most headReadMs,
+ * never retried, so an outage neither ends a run nor uses up its budget. What pushes a fix reads the
+ * head for itself; this only ends work that no push could follow.
+ */
+export async function movedOn(ctx, repo, n, headSha) {
+  let pr;
+  try {
+    const res = await ctx.fetch(`https://api.github.com/repos/${repo}/pulls/${n}`, {
+      headers: { authorization: `Bearer ${ctx.readToken}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
+      signal: AbortSignal.timeout(LIMITS.headReadMs),
+    });
+    if (!res.ok) return null;
+    pr = await res.json();
+  } catch { return null; }
+  if (pr?.state === 'closed') return 'the pull request is closed';
+  const now = pr?.head?.sha;
+  return typeof now === 'string' && now !== '' && now !== headSha ? `the head moved to ${now}` : null;
+}
+
+/**
  * The fix lane's own half: read the pull request and its review, and decide what is to be
  * answered. Everything it refuses is refused before the checkout is touched; the rest is
  * workCheckout's, with the job this hands it.
@@ -1818,6 +1845,7 @@ async function answerReview(ctx) {
 
   return workCheckout(ctx, {
     start: headSha, started, record, words: FIX_WORDS, effort, review: beforePush,
+    moved: () => movedOn(ctx, repo, n, headSha),
     // Under .github/ only the pull request's own files, as the compare with the reviewed head has them.
     githubChanges: compared,
     tools: TOOLS, subject: commitSubject, refusedMessage: hasAttributionTrailer, bundle: 'fix.bundle',
@@ -1858,6 +1886,8 @@ async function answerReview(ctx) {
  *                    stands in when it still does not come
  *   review           the review before the push (FIX_REVIEW_VIA), or null for none: { command, rounds,
  *                    mergeBase, trust, repo, pr, reviews, answered }, what answerReview read for it
+ *   moved()          why the work can no longer be used, or null (movedOn); left out, the run is
+ *                    never stopped for it
  *   brief(facts)     the first user turn, from { plan, installNote, githubFiles, attrs, git }: the
  *                    toolchain, the writable .github files, the start commit's .gitattributes
  *                    (headAttributes) and this process's git on the checkout
@@ -2515,6 +2545,9 @@ export async function workCheckout(ctx, job) {
       // failing test, up to job.review.rounds times; past that, or with no review at all, nothing
       // is pushed. A verify run (job.replay) and a dry run push nothing and are not reviewed.
       if (job.review && !job.replay && !ctx.dryRun && staged().keep.length && (!tests || tests.exit === 0)) {
+        // Asked again here: the test gate has run since the last model call, and a review costs one of its own.
+        const moved = await job.moved?.();
+        if (moved) return { sub: { ...checked.sub, outcome: 'refused', reason: `${moved}, so nothing is reviewed or pushed.` } };
         const { tree } = candidate();
         const commit = reviewCommit(tree, checked.sub.subject);
         let answer;
@@ -2563,7 +2596,7 @@ export async function workCheckout(ctx, job) {
         loop = await runLoop({
           call: (messages, toolChoice) => (calls++, callModelWith(ctx, { system: ctx.system, messages, tools: job.tools, toolChoice, maxTokens: LIMITS.maxTokens, timeoutMs: LIMITS.modelTimeoutMs, deadline, effort: job.effort })),
           tool: async (name, input) => tool(name, input), finalize, now: ctx.now, started, log: ctx.log, canForce: !rejectsForcedToolChoice(ctx.model),
-          ask: words.ask, work: words.work,
+          ask: words.ask, work: words.work, moved: job.moved,
         }, brief);
       } catch (e) {
         // Past hardMs no model call starts: nothing is reported as fixed without the model finishing.
