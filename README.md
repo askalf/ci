@@ -52,7 +52,7 @@ One CI setup in three layers, and this repository is the gate.
 
 | Layer | What it does | Where it lives |
 |---|---|---|
-| **pitlane runs it** | Self-hosted, ephemeral, non-root runners we run ourselves, one job each. Every job's queue wait, from GitHub creating it to a runner starting it, is measured, and the last 24 hours are published live against two targets: a median under 5 s and a p90 under 30 s. The badge above is that median. | [the proof page](https://pitlane.askalf.org/), its [JSON](https://pitlane.askalf.org/stats.json) and the runner code, [askalf/pitlane](https://github.com/askalf/pitlane) |
+| **pitlane runs it** | Self-hosted, ephemeral, non-root runners we run ourselves, one job each. Every job's queue wait, from GitHub creating it to a runner starting it, is measured, and the last 24 hours are published live against two targets: a median under 5 s and a p90 under 30 s. The badge above is that median. | [the proof page](https://pitlane.askalf.org/) and its [JSON](https://pitlane.askalf.org/stats.json); the runner code is private |
 | **This repository gates it** | Redline, the AI code review every pull request has to pass. The caller runs it as a reusable workflow at one pinned commit, and the finished review is posted on the pull request as an approval or a request for changes. That posted review is what a merge waits on: a ruleset that requires an approving review lets the pull request merge only once its latest push is approved ([what this repository's ruleset requires](#what-holds-a-merge)). Beside it: the public-text check, the fleet statuses a merge waits on, and shared steps such as a checkout that retries. | here |
 | **truecopy-action is the integrity gate inside it** | The gate that fails the build on a tampered skill. [@askalf/truecopy](https://www.npmjs.com/package/@askalf/truecopy) pins the exact bytes of each vetted tool definition in `truecopy.lock`, and the action fails the job when those bytes change or newer detection flags them. Here it pins the tools the reviewer, the fixer and the builder read. | [askalf/truecopy-action](https://github.com/askalf/truecopy-action); [`truecopy-gate.yml`](#the-truecopy-gate) here |
 
@@ -66,7 +66,7 @@ secrets ([Without a runner host](#without-a-runner-host)); the last three stay.
 
 | What it needs | Why | Here |
 |---|---|---|
-| A self-hosted runner with the label the caller passes (`redline` above) | The review runs there and reads the prompt and credential files on that host | [pitlane](https://github.com/askalf/pitlane) rows |
+| A self-hosted runner with the label the caller passes (`redline` above) | The review runs there and reads the prompt and credential files on that host | [pitlane](https://pitlane.askalf.org/) rows |
 | A model endpoint | `review.mjs` sends its turns as Anthropic Messages API requests (`/v1/messages`) to `DARIO_URL` (default `http://127.0.0.1:3456`), with `DARIO_API_KEY` or a key socket | [dario](https://github.com/askalf/dario) |
 | The prompt file | The reviewer's rubric is never committed: `REDLINE_PROMPT_FILE` names it on the host | [The prompts live on the host](#the-prompts-live-on-the-host) |
 | The credential file | `REDLINE_ENV_FILE` holds the endpoint's address and key and the model settings | the same section |
