@@ -13,7 +13,7 @@ import {
   protectedFromCheckAttr, protectedPaths, PROTECTED_ATTR, descriptionProblem,
   commitSubject, hasAttributionTrailer, neutraliseRefs, cleanNotes, summariseTests, renderNotes, fixRecord, fixProblem, saveFix, exitCode,
   failingTests, FAILING_NAMES_MAX, runSecrets, leaksSecret, maskSecrets, berryInstall, runAccount, runVia, runPrefix, asRunAccount, proxyEnv,
-  runAccountUidProblem, TOOLS, FINISH_REQUIRED, askForFinish, checkFinish, runLoop, buildBrief, childEnv, onlyOrigins, runFix,
+  movedOn, runAccountUidProblem, TOOLS, FINISH_REQUIRED, askForFinish, checkFinish, runLoop, buildBrief, childEnv, onlyOrigins, runFix,
   LIMITS, OUTCOMES, AUTHOR, FIX_VERSION, DEFAULT_MODEL, SUBJECT_BANNED, EFFORT_LEVELS, HIGH_AFTER_ROUNDS, fixEffort, priorRounds, REVIEW_PAGES_MAX,
   HISTORY, FIX_POSTER, appliedFixComments, fixVerdicts, historyFinding, allReviews, repoFixHistory, formatHistory,
   LESSONS, lessonsAccess, lessonQuery, fetchLessons,
@@ -641,6 +641,22 @@ function loopWorld(turns, { canForce = true } = {}) {
   check('a bounced finish_fix is returned as an error and retried', r.sub && JSON.stringify(w.calls[1].messages.at(-1)).includes('is_error'));
 }
 {
+  const w = loopWorld([use('fix_list', {})]);
+  const r = await runLoop({ ...w.ctx, moved: async () => (w.calls.length === 2 ? 'the head moved to abc' : null) }, 'brief');
+  check('a head that moved ends the loop before the next model call, with the turns made', r.refused === 'the head moved to abc' && r.turns === 2 && w.calls.length === 2);
+}
+{
+  const A = 'a'.repeat(40);
+  const ask = (answer) => movedOn({ readToken: 't', fetch: async () => answer() }, 'askalf/r', 7, A);
+  const pr = (b, ok = true) => () => ({ ok, status: ok ? 200 : 502, json: async () => b });
+  check('movedOn: null at the reviewed head, else the new head or the closed pull request',
+    await ask(pr({ state: 'open', head: { sha: A } })) === null && await ask(pr({ state: 'open', head: { sha: 'b'.repeat(40) } })) === `the head moved to ${'b'.repeat(40)}`
+      && await ask(pr({ state: 'closed', head: { sha: A } })) === 'the pull request is closed');
+  check('movedOn: no answer from GitHub, or one that names no head, stops nothing',
+    await ask(pr({ state: 'closed' }, false)) === null && await ask(() => { throw new Error('down'); }) === null && await ask(pr({ message: 'x' })) === null
+      && await ask(() => ({ ok: true, json: async () => { throw new Error('no JSON'); } })) === null);
+}
+{
   const env = childEnv({ PATH: '/bin', GH_READ_TOKEN: 't', DARIO_API_KEY: 'k', HOME: '/root', SYSTEMROOT: 'C:\\Windows' }, '/scratch');
   check('children get PATH, a scratch HOME and CI, and no token or key', env.PATH === '/bin' && env.HOME === '/scratch' && env.CI === '1' && !('GH_READ_TOKEN' in env) && !('DARIO_API_KEY' in env));
   const f = onlyOrigins(async (u) => `ok ${u}`, ['https://api.github.com', 'http://127.0.0.1:3456/']);
@@ -836,7 +852,8 @@ const PR_FILES = [{ filename: 'src/b.js', status: 'modified', additions: 1, dele
 const blobAt = (repo, p) => { const r = spawnSync('git', ['rev-parse', '-q', '--verify', `${repo.head}:${p}`], { cwd: repo.dir, encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : undefined; };
 function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewCommit, body = BODY, comments = [{ path: 'src/b.js', line: 1, body: 'Read it from the config instead.' }], dryRun = false, model = 'm', reviewUrl = REVIEW_URL, files = PR_FILES, compared = null, author = 'askalf', effort = '', priorReviews = [], reviewPages = null, mergeBase = null, aheadBy = null } = {}) {
   const calls = { model: [], gh: [] };
-  const head = prHead ?? repo.head;
+  // prHead: the head every read gives, or a function of the model calls made so far.
+  const headNow = () => (typeof prHead === 'function' ? prHead(calls.model.length) : prHead) ?? repo.head;
   const compare = compared ?? files.map((f) => ({ ...f, sha: blobAt(repo, f.filename) }));
   const json = (b, status = 200) => ({ ok: status < 300, status, json: async () => b, text: async () => JSON.stringify(b) });
   const fetch = async (url, init = {}) => {
@@ -850,7 +867,7 @@ function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewC
     }
     calls.gh.push(u.pathname);
     const p = u.pathname;
-    if (/\/pulls\/7$/.test(p)) return json({ number: 7, state: 'open', title: 'feat: add token', body: 'Adds it.', user: { login: author }, head: { sha: head, ref: 'feat/x', repo: { full_name: 'askalf/r' } }, base: { sha: 'base0', ref: 'main', repo: { full_name: 'askalf/r' } } });
+    if (/\/pulls\/7$/.test(p)) return json({ number: 7, state: 'open', title: 'feat: add token', body: 'Adds it.', user: { login: author }, head: { sha: headNow(), ref: 'feat/x', repo: { full_name: 'askalf/r' } }, base: { sha: 'base0', ref: 'main', repo: { full_name: 'askalf/r' } } });
     if (/\/reviews\/99$/.test(p)) return json({ id: 99, state: reviewState, commit_id: reviewCommit ?? repo.head, body, html_url: REVIEW_URL, user: { login: 'sprayberry-redline' } });
     if (/\/reviews\/99\/comments$/.test(p)) return json(u.searchParams.get('page') === '1' ? comments : []);
     // The review list, oldest first: one page holding the earlier reviews and this one, or the
@@ -929,6 +946,17 @@ if (!gitOk) {
     check('another repository at the base can fetch the bundle', fetched.status === 0 && sh(clone, ['rev-parse', 'FETCH_HEAD']) === r.new_head);
     check('the fetched tree has the fix', spawnSync('git', ['show', `${r.new_head}:src/b.js`], { cwd: clone, encoding: 'utf8' }).stdout === FIXED_B);
     rmSync(clone, { recursive: true, force: true });
+    rmSync(w.out, { recursive: true, force: true });
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+
+  console.log('\n  runFix: the head moves during the run');
+  {
+    const repo = makeRepo();
+    const w = world(repo, { prHead: (n) => (n >= 2 ? 'c'.repeat(40) : null), turns: [tool('fix_read', { path: 'src/b.js' }), tool('fix_write', { path: 'src/b.js', content: FIXED_B }), finish()] });
+    const { record: r } = await runFix(w.ctx);
+    check('no model call is made after it, and nothing is bundled', r.outcome === 'refused' && w.calls.model.length === 2 && r.turns === 2 && fixProblem(r) === null
+      && r.notes.includes(`the head moved to ${'c'.repeat(40)}`) && !existsSync(join(w.out, 'fix.bundle')), r.notes);
     rmSync(w.out, { recursive: true, force: true });
     rmSync(repo.dir, { recursive: true, force: true });
   }
@@ -2678,6 +2706,22 @@ process.exit(v === 'APPROVE' ? 0 : 1);
     const r = spawnSync('git', ['bundle', 'list-heads', b], { cwd: repo.dir, encoding: 'utf8' });
     return r.status === 0 ? r.stdout.trim().split(/\s+/)[0] : null;
   };
+  {
+    // The head moves while the model's last call is out: the change is made, and no review is asked for.
+    const { w, seen } = setUp(['approve']);
+    const read = w.ctx.fetch;
+    let finished = false;
+    w.ctx.fetch = async (url, init) => {
+      const res = await read(url, init);
+      const body = await res.json();
+      if ((body.content ?? []).some((b) => b.name === 'finish_fix')) finished = true;
+      if (finished && /\/pulls\/7$/.test(String(url))) body.head = { ...body.head, sha: 'c'.repeat(40) };
+      return { ...res, json: async () => body };
+    };
+    const { record: r } = await runFix(w.ctx);
+    check('a head that moved before the review: nothing is reviewed or pushed', finished && r.outcome === 'refused' && seen().length === 0
+      && !existsSync(join(w.out, 'fix.bundle')) && r.notes.includes(`the head moved to ${'c'.repeat(40)}, so nothing is reviewed or pushed`), r.notes);
+  }
   {
     const { repo, w, seen } = setUp(['approve']);
     const { record: r } = await runFix(w.ctx);

@@ -13,6 +13,13 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- redline: a fix run stops when its pull request has moved on. The fixer read the head once, before
+  its first model call, and worked on when a new commit arrived, though a fix of an old head is never
+  pushed. It now asks GitHub again before every model call and before the review ahead of the push,
+  and stops once the head is another commit or the pull request is closed. A read GitHub does not
+  answer stops nothing. From 2026-11-26 to 2026-12-27, 60 of 126 fix runs had another commit on the
+  pull request before their last model call, and made 1,139 of the lane's 1,893 calls.
+
 - askalf/browser-bridge leaves the pin bump's callers. The repository is being archived and moved to
   sprayberry-archive (2026-12-27), and a bump pull request cannot be opened in an archived repository.
 
