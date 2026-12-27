@@ -13,6 +13,9 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- askalf/ci-wizard leaves the pin bump's callers and the README's table of layers. The repository is
+  being retired and archived (2026-12-27), and a bump pull request cannot be opened in an archived repository.
+
 - redline: a fix run stops when its pull request has moved on. The fixer read the head once, before
   its first model call, and worked on when a new commit arrived, though a fix of an old head is never
   pushed. It now asks GitHub again before every model call and before the review ahead of the push,

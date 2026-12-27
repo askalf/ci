@@ -80,13 +80,13 @@ jobs:
       # this repository included: its own caller moves through a bump PR like every other one.
       # askalf/plumbline left 2026-12-12: it is archived and moved to sprayberry-archive.
       # askalf/browser-bridge left 2026-12-27: it is being archived and moved there too.
+      # askalf/ci-wizard left 2026-12-27: it is being retired and archived.
       CALLERS: >-
         askalf/ci askalf/askalf askalf/dario askalf/amnesia askalf/redstamp
         askalf/truecopy askalf/truecopy-action askalf/cordon
         askalf/platform askalf/homebrew-tap askalf/pitlane-box askalf/restore-desk
         askalf/sprayberrylabs-site askalf/unscathed-site askalf/airprint-bridge
         askalf/pitlane
-        askalf/ci-wizard
         askalf/redline-rubric
       # A fork's own list (repository variable REDLINE_CALLERS) replaces CALLERS when it is set.
       CALLERS_OVERRIDE: ${{ vars.REDLINE_CALLERS }}
