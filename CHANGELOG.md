@@ -13,6 +13,9 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- askalf/ci-wizard leaves the pin bump's callers and the README's table of layers. The repository is
+  being retired and archived (2026-12-27), and a bump pull request cannot be opened in an archived repository.
+
 - askalf/browser-bridge leaves the pin bump's callers. The repository is being archived and moved to
   sprayberry-archive (2026-12-27), and a bump pull request cannot be opened in an archived repository.
 
