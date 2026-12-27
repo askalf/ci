@@ -13,6 +13,9 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- askalf/browser-bridge leaves the pin bump's callers. The repository is being archived and moved to
+  sprayberry-archive (2026-12-27), and a bump pull request cannot be opened in an archived repository.
+
 - redline: a host can have a small documentation change approved with no model call. `REDLINE_SMALL_LINES`, in
   the env file or the models file, is the number of changed lines a pull request must stay under;
   unset or 0, every change is read, as before. The author must be the owner, a member or a
