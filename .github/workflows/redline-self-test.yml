@@ -22,7 +22,7 @@ jobs:
     # Two to four minutes on a quiet host. A busy one took it past five twice (#326).
     timeout-minutes: 10
     steps:
-      - uses: askalf/ci/actions/checkout-with-retry@8a73c58f85caf19b6fa5b1fc4a5a02c012751297 # main 2026-12-27, askalf/ci#333
+      - uses: askalf/ci/actions/checkout-with-retry@42df907d957c55a315e3ae8c92f0dd005ffafc26 # main 2026-12-28, askalf/ci#335
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -83,7 +83,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: askalf/ci/actions/checkout-with-retry@8a73c58f85caf19b6fa5b1fc4a5a02c012751297 # main 2026-12-27, askalf/ci#333
+      - uses: askalf/ci/actions/checkout-with-retry@42df907d957c55a315e3ae8c92f0dd005ffafc26 # main 2026-12-28, askalf/ci#335
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
