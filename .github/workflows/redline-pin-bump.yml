@@ -39,6 +39,8 @@
 # with its .github/workflows tree, in a cache entry kept per commit (CONVERGED): the next run reads
 # that one tree id there and skips the caller while it is the same. A change to any workflow in the
 # caller moves the tree, so the caller is read in full again; a new commit starts an empty list.
+# The list names a caller by a keyed hash, never by its name: a cache entry can be restored by
+# another workflow run in this repository.
 name: Redline pin bump
 
 on:
@@ -320,12 +322,19 @@ jobs:
           treeq='.[] | select(.type == "dir" and .name == "workflows") | .sha'
           # The list names its commit on its first line. One left in the workspace by an earlier job,
           # or saved for another commit, is not this commit's: the run starts from an empty list.
-          # Unset, there is no list and every caller is read.
+          # So does one whose first line lacks "keyed": it was written when the list held callers
+          # by name. Unset, there is no list and every caller is read.
           if [ -n "${CONVERGED:-}" ]; then
             mkdir -p "$(dirname "$CONVERGED")"
-            if [ "$(head -n 1 "$CONVERGED" 2>/dev/null)" != "commit ${SHA}" ]; then printf 'commit %s\n' "$SHA" > "$CONVERGED"; fi
+            if [ "$(head -n 1 "$CONVERGED" 2>/dev/null)" != "keyed commit ${SHA}" ]; then printf 'keyed commit %s\n' "$SHA" > "$CONVERGED"; fi
             cp "$CONVERGED" "$CONVERGED.restored"
           fi
+
+          # A caller as the list holds it: an HMAC of its name, keyed with the whole CALLERS list.
+          # The list is saved in the Actions cache and left in the runner's workspace, where another
+          # workflow run in this repository can read it, so it holds no caller's name. A change to
+          # CALLERS changes every key, and every caller is then read in full once.
+          key_of() { node -e 'process.stdout.write(require("crypto").createHmac("sha256", process.env.CALLERS).update(process.argv[1]).digest("hex"))' "$1"; }
 
           # One caller repository. Any command that fails ends this repository's bump (set -e
           # holds inside the subshell it runs in), never the loop: the next repository is still bumped.
@@ -335,13 +344,13 @@ jobs:
           # that failure, so a file with a stale pin read as already at the commit (askalf/dario,
           # 2026-10-23: deployed-version-watch.yml was left out of the bump PR).
           bump() {
-            local repo="$1" base tip path at current updated blob bad=0 unread=0 bumped=0 noreview=0 pinned=0 open name listing pins caller out called missing tree
+            local repo="$1" base tip path at current updated blob bad=0 unread=0 bumped=0 noreview=0 pinned=0 open name listing pins caller out called missing tree id
             local -a todo=() atodo=() names=() absent=() own=()
             # A caller whose workflows tree is the one an earlier run found with every pin at this
             # commit has nothing to bump: no workflow there has changed since. A read that fails is
             # no match, so the caller is read in full.
             if [ -n "${CONVERGED:-}" ] && tree="$(gh api "repos/${repo}/contents/.github" --jq "$treeq" 2>/dev/null)" && [ -n "$tree" ] \
-              && grep -qxF "${repo}"$'\t'"${tree}" "$CONVERGED"; then
+              && id="$(key_of "$repo")" && grep -qxF "${id}"$'\t'"${tree}" "$CONVERGED"; then
               echo "workflows unchanged since every pin here was found at ${short}"; return 0
             fi
             # Callers are bumped side by side, so each keeps its own file for the rewritten workflow.
@@ -431,9 +440,9 @@ jobs:
             if [ "${#todo[@]}" -eq 0 ] && [ "${#atodo[@]}" -eq 0 ]; then
               # Every pin here is at the commit: note the tree at the tip just read, not the default
               # branch now, which may have moved since. A caller that failed a check is not noted.
-              if [ "$bad" -eq 0 ] && [ -n "${CONVERGED:-}" ] && tree="$(gh api "repos/${repo}/contents/.github?ref=${tip}" --jq "$treeq")" && [ -n "$tree" ]; then
-                awk -F '\t' -v r="$repo" '$1 != r' "$CONVERGED" > "$CONVERGED.next"
-                printf '%s\t%s\n' "$repo" "$tree" >> "$CONVERGED.next"
+              if [ "$bad" -eq 0 ] && [ -n "${CONVERGED:-}" ] && tree="$(gh api "repos/${repo}/contents/.github?ref=${tip}" --jq "$treeq")" && [ -n "$tree" ] && id="$(key_of "$repo")"; then
+                awk -F '\t' -v r="$id" '$1 != r' "$CONVERGED" > "$CONVERGED.next"
+                printf '%s\t%s\n' "$id" "$tree" >> "$CONVERGED.next"
                 mv "$CONVERGED.next" "$CONVERGED"
               fi
               return "$bad"

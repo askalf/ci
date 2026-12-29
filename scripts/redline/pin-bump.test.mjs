@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHmac } from 'node:crypto';
 import { actionPins, bumpActionPins, bumpCaller, CHECKOUT_RETRY_ACTION, countActionPins, DRIFT_REPORT_ACTION, FLEET_STATUS_ACTION, FLEET_STATUS_CHECK_ACTION, maskPins, missingGrants, permissionsOf, REVIEW_WORKFLOW } from './pin.mjs';
 
 let pass = 0;
@@ -341,23 +342,29 @@ esac
     const reads = (repo) => calls.split('\n').filter((l) => l.includes(`repos/${repo}/`) || l.includes(`repos/${repo} `)).length;
     return { r, calls, reads, out: r.stdout + r.stderr, list: readFileSync(state, 'utf8'), output: readFileSync(join(d, 'output'), 'utf8') };
   };
-  const first = run(`commit ${NEWSHA}\naskalf/s\ttree1\naskalf/m\ttree1\n`);
+  // The list holds a caller as an HMAC of its name keyed with the whole CALLERS list, never by name.
+  const key = (repo) => createHmac('sha256', 'askalf/s askalf/m askalf/o').update(repo).digest('hex');
+  const first = run(`keyed commit ${NEWSHA}\n${key('askalf/s')}\ttree1\n${key('askalf/m')}\ttree1\n`);
   check('the caller whose tree is on file is read once, for that tree, and skipped',
     first.r.status === 0 && first.reads('askalf/s') === 1 && first.out.includes('workflows unchanged since every pin here was found at bbbbbbb'), first.out + first.calls);
   check('a caller whose tree moved is read in full, opens nothing, and its new tree replaces the old line',
     first.calls.includes('repos/askalf/m/contents/.github/workflows/redline.yml?ref=tip0000') && !first.calls.includes('pr create --repo askalf/m')
-      && first.list === `commit ${NEWSHA}\naskalf/s\ttree1\naskalf/m\ttree2\n`, first.list + first.calls);
+      && first.list === `keyed commit ${NEWSHA}\n${key('askalf/s')}\ttree1\n${key('askalf/m')}\ttree2\n`, first.list + first.calls);
   check('a caller that needed a bump opens its PR and is not noted',
-    first.calls.includes('pr create --repo askalf/o') && !first.list.includes('askalf/o'), first.list + first.calls);
+    first.calls.includes('pr create --repo askalf/o') && !first.list.includes(key('askalf/o')) && first.list.split('\n').length === 4, first.list + first.calls);
   check('a list that changed is saved', first.output.includes('save=true'), first.output);
   const second = run(null);
   check('on the next run both noted callers take one read each, and the one still behind is read in full',
     second.r.status === 0 && second.reads('askalf/s') === 1 && second.reads('askalf/m') === 1 && second.calls.includes('pr create --repo askalf/o'), second.out + second.calls);
   check('a list that did not change is not saved again', !second.output.includes('save=true'), second.output);
-  const stale = run(`commit ${OLDSHA}\naskalf/s\ttree1\n`);
+  const stale = run(`keyed commit ${OLDSHA}\n${key('askalf/s')}\ttree1\n`);
   check('a list for another commit is not trusted: every caller is read and the list starts over for this one',
     stale.calls.includes('repos/askalf/s/contents/.github/workflows/redline.yml?ref=tip0000')
-      && stale.list === `commit ${NEWSHA}\naskalf/s\ttree1\naskalf/m\ttree2\n` && stale.output.includes('save=true'), stale.list + stale.calls);
+      && stale.list === `keyed commit ${NEWSHA}\n${key('askalf/s')}\ttree1\n${key('askalf/m')}\ttree2\n` && stale.output.includes('save=true'), stale.list + stale.calls);
+  const named = run(`commit ${NEWSHA}\naskalf/s\ttree1\naskalf/m\ttree2\n`);
+  check('a list written when it held callers by name is dropped: every caller is read, and the list saved names none',
+    named.calls.includes('repos/askalf/s/contents/.github/workflows/redline.yml?ref=tip0000')
+      && named.list === `keyed commit ${NEWSHA}\n${key('askalf/s')}\ttree1\n${key('askalf/m')}\ttree2\n` && !named.list.includes('askalf/') && named.output.includes('save=true'), named.list + named.calls);
   rmSync(d, { recursive: true, force: true });
 }
 
