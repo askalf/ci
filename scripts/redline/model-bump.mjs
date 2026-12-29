@@ -141,10 +141,10 @@ export async function proposeBump(ctx, { repo, branch, base, baseSha, moves, exi
   const body = bumpBody(moves);
   if (existing) {
     await gh(ctx, `/repos/${repo}/pulls/${existing.number}`, { ...write, method: 'PATCH', body: { title, body } });
-    return { outcome: 'updated', number: existing.number, url: existing.html_url, commit: commit.sha };
+    return { outcome: 'updated', number: existing.number, commit: commit.sha };
   }
   const pr = await gh(ctx, `/repos/${repo}/pulls`, { ...write, method: 'POST', body: { title, head: branch, base, body } });
-  return { outcome: 'opened', number: pr.number, url: pr.html_url, commit: commit.sha };
+  return { outcome: 'opened', number: pr.number, commit: commit.sha };
 }
 
 /** A file's text at a ref of `repo`, with its blob sha; null when the file is absent. */
@@ -187,7 +187,7 @@ export async function runBump(ctx, { pinsRepo, branch, records, dryRun }) {
   const existing = Array.isArray(open) && open.length ? open[0] : null;
   if (existing) {
     const same = await Promise.all(moves.map(async (m) => (await fileAt(ctx, pinsRepo, m.path, branch))?.text === m.text));
-    if (same.every(Boolean)) return { outcome: 'proposed', number: existing.number, url: existing.html_url };
+    if (same.every(Boolean)) return { outcome: 'proposed', number: existing.number };
   }
   if (dryRun) return { outcome: 'dry-run', moves: moves.map((m) => ({ path: m.path, changes: m.changes })) };
   return proposeBump(ctx, { repo: pinsRepo, branch, base, baseSha, moves, existing });
@@ -207,9 +207,9 @@ async function main() {
     dryRun: env.DRY_RUN === '1',
   });
   const line = result.outcome === 'current' ? 'Every model pin is the newest of its family; nothing to propose.'
-    : result.outcome === 'proposed' ? `The open pull request already proposes these pins: ${result.url}`
+    : result.outcome === 'proposed' ? `The open pull request in the pins repository already proposes these pins: #${result.number}`
       : result.outcome === 'dry-run' ? `Dry run, nothing written: ${JSON.stringify(result.moves)}`
-        : `Model pins ${result.outcome}: ${result.url}`;
+        : `Model pins ${result.outcome}: pull request #${result.number} in the pins repository`;
   console.log(line);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);
 }

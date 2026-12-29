@@ -423,7 +423,9 @@ An open pull request that already proposes the same files is left alone. One tha
 updated: the branch is moved to a new commit on the default branch's head, never to the head itself,
 which would close the pull request. A person merges it; until the dario keys allow the new models,
 reviews on them are refused. It writes with the pin bump App's token, minted for the pins repository
-with Contents and Pull requests only. It reads the records with the job's own token, which reads
+with Contents and Pull requests only. The pins repository is named in the repository secret
+`REDLINE_PINS_REPO` (owner/name), so the log shows it masked, and the bump reports its pull
+request by number, not by address. With no such secret the job says so and stops, green. It reads the records with the job's own token, which reads
 this repository's runs and a public repository's artifacts (askalf/redline-rubric is public). A
 private records repository would need a token with Actions read there: without one its read
 fails, that lens is skipped with a warning, and the other still moves.

@@ -319,7 +319,7 @@ export function inlineItems(comments) {
 
 /** How much of the repository's earlier fixes the brief carries. */
 export const HISTORY = { fixes: 5, notesChars: 1_200, findings: 6, problemChars: 200, reviewPages: 10 };
-/** The account ci posts its fix comments as, and the heading of an applied fix (askalf/platform apps/ci/src/runtime/fix-ci.ts). */
+/** The account ci posts its fix comments as, and the heading of an applied fix (both set by the fix dispatcher, outside this repository). */
 export const FIX_POSTER = 'askalf';
 export const FIX_APPLIED_HEADING = '## Fix at';
 
@@ -1219,8 +1219,8 @@ export const TOOLS = [
 ];
 
 // A run that ended on its budget, or on a model that stopped calling tools, has not judged the
-// findings. Its notes start with the prefix the dispatcher reads (FIX_TRANSIENT_PREFIX in askalf/platform
-// apps/ci/src/runtime/fix-ci.ts), so the head is dispatched once more, then rests. A refusal the model
+// findings. Its notes start with the prefix the dispatcher reads (its FIX_TRANSIENT_PREFIX, outside
+// this repository), so the head is dispatched once more, then rests. A refusal the model
 // made before the budget ran out is its judgment on the findings and is reported as it is.
 export const UNFINISHED_PREFIX = 'The fix run could not finish:';
 /** The notes' reason for a run that did not finish: the fix lane's starts UNFINISHED_PREFIX; another lane's names its own run (`work`). */
