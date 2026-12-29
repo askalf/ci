@@ -185,7 +185,7 @@ jobs:
           '
 
       - name: Fetch the build script from ci-repo
-        uses: askalf/ci/actions/checkout-with-retry@42df907d957c55a315e3ae8c92f0dd005ffafc26 # main 2026-12-28, askalf/ci#335
+        uses: askalf/ci/actions/checkout-with-retry@ae76611fda8a5c0f43595bc07a1a6ec1c474449b # main 2026-12-29, askalf/ci#337
         with:
           repository: ${{ inputs.ci-repo }}
           ref: ${{ inputs.redline-ref }}
@@ -197,7 +197,7 @@ jobs:
       # Fifteen commits deep: the brief shows the model the base's last subjects, whose style the
       # new commit's subject follows.
       - name: Check out the base to build on
-        uses: askalf/ci/actions/checkout-with-retry@42df907d957c55a315e3ae8c92f0dd005ffafc26 # main 2026-12-28, askalf/ci#335
+        uses: askalf/ci/actions/checkout-with-retry@ae76611fda8a5c0f43595bc07a1a6ec1c474449b # main 2026-12-29, askalf/ci#337
         with:
           ref: ${{ inputs.base }}
           path: work
@@ -373,7 +373,7 @@ jobs:
           '
 
       - name: Fetch the build script from ci-repo
-        uses: askalf/ci/actions/checkout-with-retry@42df907d957c55a315e3ae8c92f0dd005ffafc26 # main 2026-12-28, askalf/ci#335
+        uses: askalf/ci/actions/checkout-with-retry@ae76611fda8a5c0f43595bc07a1a6ec1c474449b # main 2026-12-29, askalf/ci#337
         with:
           repository: ${{ inputs.ci-repo }}
           ref: ${{ inputs.redline-ref }}
@@ -384,7 +384,7 @@ jobs:
 
       # The base again, as deep as the build job had it, so the candidate's one commit lands on it.
       - name: Check out the base to verify on
-        uses: askalf/ci/actions/checkout-with-retry@42df907d957c55a315e3ae8c92f0dd005ffafc26 # main 2026-12-28, askalf/ci#335
+        uses: askalf/ci/actions/checkout-with-retry@ae76611fda8a5c0f43595bc07a1a6ec1c474449b # main 2026-12-29, askalf/ci#337
         with:
           ref: ${{ inputs.base }}
           path: work
