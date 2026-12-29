@@ -327,7 +327,8 @@ besides GitHub and the model.
 `redline-pin-bump.yml` runs hourly and on dispatch, and picks the newest `main` commit that changed
 what a caller runs: the scripts the reusable workflows and actions fetch (their tests, test fixtures
 and READMEs aside), one of the six actions, or one of the reusable workflows. It rewrites, in every
-repository in its `CALLERS` list,
+repository in its `CALLERS` list (kept in settings, not in the file: the repository secret
+`REDLINE_CALLERS` here, so the run log shows it masked, or the variable of that name in a fork),
 the reusable-workflow pins in `redline.yml`, `redline-fix.yml`, `public-text.yml` and
 `redline-post.yml` where the repository has them, and every pin of one of the six actions in any workflow file there, through
 `pin.mjs`: one commit per file on `bot/redline-pin`, one pull request per repository. Each

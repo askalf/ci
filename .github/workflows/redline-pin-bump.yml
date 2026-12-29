@@ -65,10 +65,10 @@ jobs:
     runs-on: ${{ vars.REDLINE_PIN_BUMP_RUNS_ON && fromJSON(vars.REDLINE_PIN_BUMP_RUNS_ON) || fromJSON('["self-hosted","ci-exec"]') }}
     # A dispatch without wait-for-quiet bumps every caller in one run, about 70 s each (measured
     # 2026-11-02: nine callers in 9.5 minutes; ten minutes cancelled that run partway through the
-    # list). So the limit has to cover every caller in CALLERS at that rate, with room to spare;
-    # scripts/redline/pin-bump.test.mjs fails when a longer CALLERS list outgrows it. It must also
-    # stay under an hour: the App token the job mints lasts an hour, and a run past it fails its
-    # last writes. 45 minutes covers thirty callers.
+    # list). So the limit has to cover CALLER_LIMIT callers at that rate, with room to spare
+    # (scripts/redline/pin-bump.test.mjs checks that it does), and the bump step refuses a longer
+    # list. It must also stay under an hour: the App token the job mints lasts an hour, and a run
+    # past it fails its last writes. 45 minutes covers thirty callers.
     timeout-minutes: 45
     # A fork bumps its own callers once it names them in the repository variable REDLINE_CALLERS
     # (space-separated owner/name); without it the job runs here only.
@@ -78,18 +78,13 @@ jobs:
     env:
       # Every repo whose .github/workflows/redline.yml calls this repository's redline-review.yml,
       # this repository included: its own caller moves through a bump PR like every other one.
-      # askalf/plumbline left 2026-12-12: it is archived and moved to sprayberry-archive.
-      # askalf/browser-bridge left 2026-12-27: it is being archived and moved there too.
-      # askalf/ci-wizard left 2026-12-27: it is being retired and archived.
-      # askalf/pitlane left 2026-12-27: it goes private and its workflows are turned off.
-      CALLERS: >-
-        askalf/ci askalf/askalf askalf/dario askalf/amnesia askalf/redstamp
-        askalf/truecopy askalf/truecopy-action askalf/cordon
-        askalf/platform askalf/homebrew-tap askalf/pitlane-box askalf/restore-desk
-        askalf/sprayberrylabs-site askalf/unscathed-site askalf/airprint-bridge
-        askalf/redline-rubric
-      # A fork's own list (repository variable REDLINE_CALLERS) replaces CALLERS when it is set.
-      CALLERS_OVERRIDE: ${{ vars.REDLINE_CALLERS }}
+      # Space-separated owner/name, in the order they are bumped. The list is kept in settings and
+      # not in this file, so a caller that is not public is named in no file here: the repository
+      # secret REDLINE_CALLERS, which the log shows masked, or the repository variable of the same
+      # name, which is how a fork names its callers.
+      CALLERS: ${{ secrets.REDLINE_CALLERS || vars.REDLINE_CALLERS }}
+      # The most callers one run takes: what the job's limit above covers.
+      CALLER_LIMIT: 30
       # The fewest days between two bump PRs in a caller, as owner/name=days, space-separated. Every
       # bump PR is a review and a CI run in the caller, and its merge another CI run on its main; a
       # caller whose own history is mostly bump PRs (askalf/dario: 32 of the 36 PRs merged from
@@ -506,8 +501,27 @@ jobs:
           # review caller beside a fix caller that was bumped) does.
           opened="$(mktemp)"
           failed=0
-          [ -z "${CALLERS_OVERRIDE:-}" ] || CALLERS="$CALLERS_OVERRIDE"
           [ -z "${CALLER_INTERVALS_OVERRIDE:-}" ] || CALLER_INTERVALS="$CALLER_INTERVALS_OVERRIDE"
+
+          # The list comes from settings (CALLERS in the job's env). An empty one is a setup error,
+          # not a run with nothing to do, and one longer than CALLER_LIMIT would outrun the job's
+          # limit on a dispatch that bumps every caller.
+          count="$(wc -w <<< "${CALLERS:-}")"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::no callers: set the repository secret or variable REDLINE_CALLERS (space-separated owner/name)"; exit 1
+          fi
+          if [ "$count" -gt "$CALLER_LIMIT" ]; then
+            echo "::error::${count} callers, and the job's limit covers ${CALLER_LIMIT}: raise timeout-minutes and CALLER_LIMIT together"; exit 1
+          fi
+          # A caller that is not public is named in no line this step logs. The App's token lists the
+          # repositories it is installed on, each with its visibility; every caller that list does
+          # not show as public is masked from here on, so a failed read masks them all. Each
+          # caller's place in the list is printed above its lines, which says which caller a masked
+          # line is about.
+          public="$(gh api installation/repositories --paginate --jq '.repositories[] | select(.private == false) | .full_name' 2>/dev/null || true)"
+          for repo in $CALLERS; do
+            grep -qixF "$repo" <<< "$public" || echo "::add-mask::${repo}"
+          done
 
           # The intervals, read once: an entry that is not owner/name=<whole days> is reported and
           # dropped, so its caller has no interval. A typo then costs an early bump PR, never a caller
@@ -561,7 +575,10 @@ jobs:
           # The cap is checked first: once the wave is full, a caller cannot be bumped in this run
           # whatever its interval says, so its history is not read, and a failed read cannot warn
           # that it was bumped.
+          place=0
           for repo in $CALLERS; do
+            place=$((place + 1))
+            echo "-- caller ${place} of ${count}"
             if [ "${CAP:-0}" -gt 0 ] && [ "$(wc -l < "$opened")" -ge "$CAP" ]; then
               echo "== ${repo}: left for the next run (this run opened or updated ${CAP} bump PRs)"
               continue
