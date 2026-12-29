@@ -6,8 +6,8 @@
 // Why. A pull request runs its workflow, merges, and the push to main runs the same workflow again
 // on, most often, exactly the same files: a squash or merge of a branch that already had main in it
 // leaves main with the branch head's tree. On the askalf runner host on 2026-11-11 that second run
-// was about 300 of a day's CPU-heavy runner minutes (restore-desk, claude-re, platform, dario), on a
-// host whose runner slice was waiting on CPU a quarter of the time.
+// was about 300 of a day's CPU-heavy runner minutes, across four repositories, on a host whose
+// runner slice was waiting on CPU a quarter of the time.
 //
 // The caller's declaration. GitHub does not record what a job's steps did with their inputs, so the
 // one thing this cannot read is whether a job runs the same commands on a push as on a pull request.

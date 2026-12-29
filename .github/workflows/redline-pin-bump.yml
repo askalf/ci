@@ -105,13 +105,13 @@ jobs:
       REDLINE_CI_REPO: ${{ github.repository }}
       # A bot-shaped branch opened by askalf: the fleet lanes treat it as a bot PR.
       BRANCH: bot/redline-pin
-      # The review caller is in every repo but platform; the fix caller only where the fix lane is
+      # The review caller is in every repo but one; the fix caller only where the fix lane is
       # wired, the public-text caller where the dash check is and the post caller where the verdict
       # posts from CI, so a missing one is skipped, not an error. A repository with neither is still a caller
       # when a workflow there pins one of this repository's actions, drift-report,
-      # checkout-with-retry, fleet-status or fleet-status-check (platform, whose own CI gates it,
-      # not Redline): it is bumped for those pins alone, and only a repository with no pin at all
-      # is wrong.
+      # checkout-with-retry, fleet-status or fleet-status-check (the one without the review caller,
+      # whose own CI gates it, not Redline): it is bumped for those pins alone, and only a
+      # repository with no pin at all is wrong.
       CALLER_PATHS: >-
         .github/workflows/redline.yml .github/workflows/redline-fix.yml
         .github/workflows/public-text.yml .github/workflows/redline-post.yml

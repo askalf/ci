@@ -13,6 +13,13 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- The model bump reads the name of the repository that holds the pins files from settings: the
+  repository secret `REDLINE_PINS_REPO` (owner/name). The workflow file no longer names it, the log
+  shows it masked, and the bump reports its pull request by number and no longer prints the address.
+  With no such secret the job says so and stops, green. Comments in `fix.mjs`, the tree-tested
+  check and the pin bump no longer name other repositories. Earlier commits and earlier run logs
+  still carry the names.
+
 - The pin bump reads its list of callers from settings: the repository secret `REDLINE_CALLERS`, or
   the variable of that name, which is how a fork already named its own. The workflow file no longer
   lists them. The log shows the secret masked; a list kept in the variable is still printed in every
