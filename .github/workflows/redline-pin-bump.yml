@@ -79,9 +79,11 @@ jobs:
       # Every repo whose .github/workflows/redline.yml calls this repository's redline-review.yml,
       # this repository included: its own caller moves through a bump PR like every other one.
       # Space-separated owner/name, in the order they are bumped. The list is kept in settings and
-      # not in this file, so a caller that is not public is named in no file here: the repository
-      # secret REDLINE_CALLERS, which the log shows masked, or the repository variable of the same
-      # name, which is how a fork names its callers.
+      # not in this file: the repository secret REDLINE_CALLERS when it is set, and the repository
+      # variable of the same name otherwise. The log shows a secret masked. It prints a variable's
+      # value in every step's environment, so a list in the variable is in the log whatever the
+      # bump step masks later. A fork's job runs only once the variable is set (the condition
+      # above cannot read a secret); with both set there, the secret is the list.
       CALLERS: ${{ secrets.REDLINE_CALLERS || vars.REDLINE_CALLERS }}
       # The most callers one run takes: what the job's limit above covers.
       CALLER_LIMIT: 30
@@ -488,7 +490,10 @@ jobs:
               gh pr edit "$open" --repo "$repo" --title "$title" --body "$body" >/dev/null
               echo "updated #${open}"
             else
-              gh pr create --repo "$repo" --base "$base" --head "$BRANCH" --title "$title" --body "$body"
+              # gh prints the new PR's address, which spells the repository as GitHub does. A mask
+              # covers only the spelling the list gives a caller, so the number alone is printed.
+              created="$(gh pr create --repo "$repo" --base "$base" --head "$BRANCH" --title "$title" --body "$body")"
+              echo "opened #${created##*/}"
             fi
             echo "$repo" >> "$opened"
             return "$bad"
@@ -513,12 +518,11 @@ jobs:
           if [ "$count" -gt "$CALLER_LIMIT" ]; then
             echo "::error::${count} callers, and the job's limit covers ${CALLER_LIMIT}: raise timeout-minutes and CALLER_LIMIT together"; exit 1
           fi
-          # A caller that is not public is named in no line this step logs. The App's token lists the
-          # repositories it is installed on, each with its visibility; every caller that list does
-          # not show as public is masked from here on, so a failed read masks them all. Each
-          # caller's place in the list is printed above its lines, which says which caller a masked
-          # line is about.
-          public="$(gh api installation/repositories --paginate --jq '.repositories[] | select(.private == false) | .full_name' 2>/dev/null || true)"
+          # The App's token lists the repositories it is installed on, each with its visibility.
+          # Every caller that list does not show as public is masked from here on, in the spelling
+          # CALLERS gives it; a read that fails, on any page, masks them all. Each caller's place in
+          # the list is printed above its lines, which says which caller a masked line is about.
+          public="$(gh api installation/repositories --paginate --jq '.repositories[] | select(.private == false) | .full_name' 2>/dev/null)" || public=""
           for repo in $CALLERS; do
             grep -qixF "$repo" <<< "$public" || echo "::add-mask::${repo}"
           done

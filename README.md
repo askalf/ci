@@ -328,7 +328,8 @@ besides GitHub and the model.
 what a caller runs: the scripts the reusable workflows and actions fetch (their tests, test fixtures
 and READMEs aside), one of the six actions, or one of the reusable workflows. It rewrites, in every
 repository in its `CALLERS` list (kept in settings, not in the file: the repository secret
-`REDLINE_CALLERS` here, so the run log shows it masked, or the variable of that name in a fork),
+`REDLINE_CALLERS` when it is set, which the run log shows masked, and the variable of that name
+otherwise, whose value the log prints),
 the reusable-workflow pins in `redline.yml`, `redline-fix.yml`, `public-text.yml` and
 `redline-post.yml` where the repository has them, and every pin of one of the six actions in any workflow file there, through
 `pin.mjs`: one commit per file on `bot/redline-pin`, one pull request per repository. Each

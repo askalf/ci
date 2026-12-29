@@ -444,8 +444,9 @@ if [ "$A_MODE" = partial ]; then
   esac
 fi
 case "$*" in
-  # PUBLIC is what the App's token lists as public repositories; without it the read fails.
-  "api installation/repositories "*) [ -n "\${PUBLIC:-}" ] || exit 1; printf '%s\\n' $PUBLIC ;;
+  # PUBLIC is what the App's token lists as public repositories; without it the read fails, and
+  # with PUBLIC_CUT it fails after printing them, as a later page that could not be read does.
+  "api installation/repositories "*) [ -n "\${PUBLIC:-}" ] || exit 1; printf '%s\\n' $PUBLIC; [ -z "\${PUBLIC_CUT:-}" ] || exit 1 ;;
   *"commits/${NEWSHA}/pulls"*) ;;
   "api repos/askalf/"*" --jq .default_branch") echo main ;;
   *"git/ref/heads/main --jq .object.sha") echo tip0000 ;;
@@ -456,7 +457,8 @@ case "$*" in
   "api -X POST repos/askalf/"*"/git/refs"*) ;;
   "api -X PUT repos/askalf/"*) ;;
   "pr list"*) ;;
-  "pr create --repo "*) echo "https://github.com/$4/pull/1" ;;
+  # UPPER answers with the address in capitals: GitHub spells a repository its own way there.
+  "pr create --repo "*) r="$4"; [ -z "\${UPPER:-}" ] || r="\${r^^}"; echo "https://github.com/$r/pull/1" ;;
   *) exit 1 ;;
 esac
 `);
@@ -504,6 +506,13 @@ esac
       && mixed.r.stdout.indexOf('::add-mask::askalf/d') < mixed.r.stdout.indexOf('== askalf/a'), mixed.r.stdout + mixed.r.stderr);
   check('with the list of public repositories unread, every caller is masked, and the bump goes on',
     all.r.status === 0 && masks(all.r) === 'askalf/a,askalf/b,askalf/c,askalf/d', all.r.stdout + all.r.stderr);
+  const cut = run(0, { PUBLIC: 'askalf/a askalf/c', PUBLIC_CUT: '1' });
+  check('a read that fails after it printed some public repositories still masks every caller',
+    cut.r.status === 0 && masks(cut.r) === 'askalf/a,askalf/b,askalf/c,askalf/d', cut.r.stdout + cut.r.stderr);
+  const cased = run(0, { PUBLIC: 'askalf/a', UPPER: '1' });
+  check('a new bump PR is reported by its number: the address, which carries GitHub\'s spelling of the repository, is not printed',
+    cased.r.status === 0 && cased.created.length === 4 && cased.r.stdout.split('\n').filter((l) => l === 'opened #1').length === 4
+      && !/github\.com|ASKALF/.test(cased.r.stdout + cased.r.stderr), cased.r.stdout + cased.r.stderr);
   check('each caller\'s place in the list is printed above its lines',
     [1, 2, 3, 4].every((n) => mixed.r.stdout.includes(`-- caller ${n} of 4\n== askalf/${'abcd'[n - 1]}`)), mixed.r.stdout);
   const none = run(0, { CALLERS: '' });
@@ -705,7 +714,7 @@ if (spawnSync('bash', ['-c', 'true']).status !== 0 || process.platform === 'win3
   const needS = Math.ceil(most * PER_CALLER_S * HEADROOM);
   check(`a forced run fits the limit: ${most} callers at ${PER_CALLER_S} s each with ${HEADROOM}x room need ${needS} s of ${limitS} s`,
     needS <= limitS, `raise timeout-minutes on the bump job to at least ${Math.ceil(needS / 60)}, or lower CALLER_LIMIT`);
-  check('the list of callers is read from settings and no caller is named in the workflow file',
+  check('CALLERS is set from the secret or the variable REDLINE_CALLERS, and the folded list it replaced is gone',
     /^ {6}CALLERS: \$\{\{ secrets\.REDLINE_CALLERS \|\| vars\.REDLINE_CALLERS \}\}\s*$/m.test(bump) && !/^ {6}CALLERS: >-/m.test(bump));
   // The App token the job mints lasts an hour; a run past it would fail its last writes.
   check(`the limit stays inside the App token's hour: ${limitS} s`, limitS < 3600,
