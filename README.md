@@ -327,7 +327,9 @@ besides GitHub and the model.
 `redline-pin-bump.yml` runs hourly and on dispatch, and picks the newest `main` commit that changed
 what a caller runs: the scripts the reusable workflows and actions fetch (their tests, test fixtures
 and READMEs aside), one of the six actions, or one of the reusable workflows. It rewrites, in every
-repository in its `CALLERS` list,
+repository in its `CALLERS` list (kept in settings, not in the file: the repository secret
+`REDLINE_CALLERS` when it is set, which the run log shows masked, and the variable of that name
+otherwise, whose value the log prints),
 the reusable-workflow pins in `redline.yml`, `redline-fix.yml`, `public-text.yml` and
 `redline-post.yml` where the repository has them, and every pin of one of the six actions in any workflow file there, through
 `pin.mjs`: one commit per file on `bot/redline-pin`, one pull request per repository. Each
@@ -347,8 +349,8 @@ The list names a repository in any case, as GitHub does.
 An open bump that already proposes the picked commit is left alone, so its review and checks are not
 restarted. A repository whose bump fails is reported and the job goes on to the next one, then fails
 at the end. A repository found with every pin at the commit is noted with its `.github/workflows`
-tree in a cache entry for that commit, and later runs read only that tree id until a workflow there
-changes.
+tree in a cache entry for that commit, under a keyed hash of its name, and later runs read only that
+tree id until a workflow there changes.
 
 The job writes with the pin bump's GitHub App, installed on every repository in the list with
 Contents, Pull requests and Workflows read and write (Workflows because the pins live in

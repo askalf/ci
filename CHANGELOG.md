@@ -13,6 +13,17 @@ names the commit's date and the pull request it came from.
 
 ## December 2026
 
+- The pin bump reads its list of callers from settings: the repository secret `REDLINE_CALLERS`, or
+  the variable of that name, which is how a fork already named its own. The workflow file no longer
+  lists them. The log shows the secret masked; a list kept in the variable is still printed in every
+  step's environment. The bump step masks every caller the App's token does not show as public, in
+  the spelling the list gives it, and prints each caller's place in the list above its lines. It
+  reports a new bump pull request by its number and no longer prints the address, which spells the
+  repository as GitHub does. The list of callers found at a commit, which is saved in the Actions
+  cache, holds each caller as a keyed hash of its name; a list saved before that, with names, is
+  dropped. The step fails on an empty list, and on one longer than `CALLER_LIMIT` (30), the number
+  the job's 45-minute limit covers. Earlier commits and earlier run logs still carry the old list.
+
 - askalf/pitlane leaves the pin bump's callers. The runner code goes private and that repository's workflows
   are turned off (2026-12-27), so a bump pull request there would get no review. The README links
   the runners' public page and numbers instead of the code.

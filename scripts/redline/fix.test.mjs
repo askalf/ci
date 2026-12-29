@@ -2576,7 +2576,7 @@ esac
           writeFileSync(join(d, 'work', '.github', 'workflows', f), readFileSync(fileURLToPath(new URL(`../../.github/workflows/${f}`, import.meta.url))));
         }
         const r = spawnSync('bash', ['-c', script.join('\n')], { encoding: 'utf8', cwd: join(d, 'work'),
-          env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLERS: 'askalf/x',
+          env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLER_LIMIT: '30', CALLERS: 'askalf/x',
             BRANCH: 'bot/redline-pin', CALLER_PATHS: '.github/workflows/redline.yml' } });
         const calls = existsSync(join(d, 'calls')) ? readFileSync(join(d, 'calls'), 'utf8') : '';
         rmSync(d, { recursive: true, force: true });

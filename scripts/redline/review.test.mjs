@@ -2229,13 +2229,6 @@ console.log('\n  pin bump');
     bump.includes('node scripts/redline/pin.mjs "$@" "$SHA" "$note"') && bump.includes('rewrite "$path" Redline') && bump.includes('rewrite "$path" "action pins" --action') && !/sed -E/.test(bump));
   check('the bump workflow reads each caller\'s workflow directory for action pins and fails the bump when it cannot',
     bump.includes('contents/.github/workflows?ref=') && bump.includes('could not list .github/workflows') && bump.includes('nothing is bumped here this run'));
-  const callers = (/\n      CALLERS: >-\n((?: {8}\S.*\n)+)/.exec(bump)?.[1] ?? '').split(/\s+/).filter(Boolean);
-  const expected = ['askalf/ci', 'askalf/askalf', 'askalf/dario', 'askalf/amnesia', 'askalf/redstamp',
-    'askalf/truecopy', 'askalf/truecopy-action', 'askalf/cordon',
-    'askalf/platform', 'askalf/homebrew-tap', 'askalf/pitlane-box', 'askalf/restore-desk',
-    'askalf/sprayberrylabs-site', 'askalf/unscathed-site', 'askalf/airprint-bridge',
-    'askalf/redline-rubric'];
-  check('the bump job knows the sixteen callers (askalf/plumbline left 2026-12-12, askalf/browser-bridge and askalf/ci-wizard 2026-12-27, for the archive, and askalf/pitlane 2026-12-27, gone private), this repository first, then platform (drift-report pins only), the repositories that joined 2026-10-27, and askalf/redline-rubric (2026-11-12)', callers.join() === expected.join());
   check('this repo\'s caller pins askalf/ci and the same sha as redline-ref',
     /uses: askalf\/ci\/\.github\/workflows\/redline-review\.yml@([0-9a-f]{40})/.exec(own)?.[1] === refs(own)[0] && !own.includes('askalf/askalf/') && own.includes('runner-label: redline\n'));
   // A called workflow holds no permission its caller does not grant.

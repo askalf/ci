@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHmac } from 'node:crypto';
 import { actionPins, bumpActionPins, bumpCaller, CHECKOUT_RETRY_ACTION, countActionPins, DRIFT_REPORT_ACTION, FLEET_STATUS_ACTION, FLEET_STATUS_CHECK_ACTION, maskPins, missingGrants, permissionsOf, REVIEW_WORKFLOW } from './pin.mjs';
 
 let pass = 0;
@@ -218,7 +219,7 @@ esac
   writeFileSync(join(d, 'work', 'scripts', 'redline', 'pin.mjs'), readFileSync(fileURLToPath(new URL('./pin.mjs', import.meta.url))));
   calledWorkflows(join(d, 'work'));
   const r = spawnSync('bash', ['-c', script.join('\n')], { encoding: 'utf8', cwd: join(d, 'work'),
-    env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLERS: 'askalf/x',
+    env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLER_LIMIT: '30', CALLERS: 'askalf/x',
       BRANCH: 'bot/redline-pin', CALLER_PATHS: '.github/workflows/redline.yml' } });
   const calls = existsSync(join(d, 'calls')) ? readFileSync(join(d, 'calls'), 'utf8') : '';
   rmSync(d, { recursive: true, force: true });
@@ -274,7 +275,7 @@ esac
   writeFileSync(join(d, 'work', 'scripts', 'redline', 'pin.mjs'), readFileSync(fileURLToPath(new URL('./pin.mjs', import.meta.url))));
   calledWorkflows(join(d, 'work'));
   const r = spawnSync('bash', ['-c', script.join('\n')], { encoding: 'utf8', cwd: join(d, 'work'),
-    env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLERS: 'askalf/w askalf/n askalf/f',
+    env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLER_LIMIT: '30', CALLERS: 'askalf/w askalf/n askalf/f',
       BRANCH: 'bot/redline-pin', CALLER_PATHS: '.github/workflows/redline.yml .github/workflows/redline-fix.yml' } });
   const calls = existsSync(join(d, 'calls')) ? readFileSync(join(d, 'calls'), 'utf8') : '';
   rmSync(d, { recursive: true, force: true });
@@ -335,29 +336,35 @@ esac
     if (list !== null) writeFileSync(state, list);
     writeFileSync(join(d, 'output'), '');
     const r = spawnSync('bash', ['-c', script.join('\n')], { encoding: 'utf8', cwd: join(d, 'work'),
-      env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLERS: 'askalf/s askalf/m askalf/o',
+      env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLER_LIMIT: '30', CALLERS: 'askalf/s askalf/m askalf/o',
         BRANCH: 'bot/redline-pin', CALLER_PATHS: '.github/workflows/redline.yml', CONVERGED: '.redline-pin-bump/converged.tsv', GITHUB_OUTPUT: join(d, 'output') } });
     const calls = existsSync(join(d, 'calls')) ? readFileSync(join(d, 'calls'), 'utf8') : '';
     const reads = (repo) => calls.split('\n').filter((l) => l.includes(`repos/${repo}/`) || l.includes(`repos/${repo} `)).length;
     return { r, calls, reads, out: r.stdout + r.stderr, list: readFileSync(state, 'utf8'), output: readFileSync(join(d, 'output'), 'utf8') };
   };
-  const first = run(`commit ${NEWSHA}\naskalf/s\ttree1\naskalf/m\ttree1\n`);
+  // The list holds a caller as an HMAC of its name keyed with the whole CALLERS list, never by name.
+  const key = (repo) => createHmac('sha256', 'askalf/s askalf/m askalf/o').update(repo).digest('hex');
+  const first = run(`keyed commit ${NEWSHA}\n${key('askalf/s')}\ttree1\n${key('askalf/m')}\ttree1\n`);
   check('the caller whose tree is on file is read once, for that tree, and skipped',
     first.r.status === 0 && first.reads('askalf/s') === 1 && first.out.includes('workflows unchanged since every pin here was found at bbbbbbb'), first.out + first.calls);
   check('a caller whose tree moved is read in full, opens nothing, and its new tree replaces the old line',
     first.calls.includes('repos/askalf/m/contents/.github/workflows/redline.yml?ref=tip0000') && !first.calls.includes('pr create --repo askalf/m')
-      && first.list === `commit ${NEWSHA}\naskalf/s\ttree1\naskalf/m\ttree2\n`, first.list + first.calls);
+      && first.list === `keyed commit ${NEWSHA}\n${key('askalf/s')}\ttree1\n${key('askalf/m')}\ttree2\n`, first.list + first.calls);
   check('a caller that needed a bump opens its PR and is not noted',
-    first.calls.includes('pr create --repo askalf/o') && !first.list.includes('askalf/o'), first.list + first.calls);
+    first.calls.includes('pr create --repo askalf/o') && !first.list.includes(key('askalf/o')) && first.list.split('\n').length === 4, first.list + first.calls);
   check('a list that changed is saved', first.output.includes('save=true'), first.output);
   const second = run(null);
   check('on the next run both noted callers take one read each, and the one still behind is read in full',
     second.r.status === 0 && second.reads('askalf/s') === 1 && second.reads('askalf/m') === 1 && second.calls.includes('pr create --repo askalf/o'), second.out + second.calls);
   check('a list that did not change is not saved again', !second.output.includes('save=true'), second.output);
-  const stale = run(`commit ${OLDSHA}\naskalf/s\ttree1\n`);
+  const stale = run(`keyed commit ${OLDSHA}\n${key('askalf/s')}\ttree1\n`);
   check('a list for another commit is not trusted: every caller is read and the list starts over for this one',
     stale.calls.includes('repos/askalf/s/contents/.github/workflows/redline.yml?ref=tip0000')
-      && stale.list === `commit ${NEWSHA}\naskalf/s\ttree1\naskalf/m\ttree2\n` && stale.output.includes('save=true'), stale.list + stale.calls);
+      && stale.list === `keyed commit ${NEWSHA}\n${key('askalf/s')}\ttree1\n${key('askalf/m')}\ttree2\n` && stale.output.includes('save=true'), stale.list + stale.calls);
+  const named = run(`commit ${NEWSHA}\naskalf/s\ttree1\naskalf/m\ttree2\n`);
+  check('a list written when it held callers by name is dropped: every caller is read, and the list saved names none',
+    named.calls.includes('repos/askalf/s/contents/.github/workflows/redline.yml?ref=tip0000')
+      && named.list === `keyed commit ${NEWSHA}\n${key('askalf/s')}\ttree1\n${key('askalf/m')}\ttree2\n` && !named.list.includes('askalf/') && named.output.includes('save=true'), named.list + named.calls);
   rmSync(d, { recursive: true, force: true });
 }
 
@@ -402,7 +409,7 @@ esac
   writeFileSync(join(d, 'work', 'scripts', 'redline', 'pin.mjs'), readFileSync(fileURLToPath(new URL('./pin.mjs', import.meta.url))));
   calledWorkflows(join(d, 'work'));
   const r = spawnSync('bash', ['-c', script.join('\n')], { encoding: 'utf8', cwd: join(d, 'work'),
-    env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLERS: 'askalf/ci',
+    env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLER_LIMIT: '30', CALLERS: 'askalf/ci',
       BRANCH: 'bot/redline-pin', CALLER_PATHS: '.github/workflows/redline.yml .github/workflows/public-text.yml' } });
   const calls = existsSync(join(d, 'calls')) ? readFileSync(join(d, 'calls'), 'utf8') : '';
   rmSync(d, { recursive: true, force: true });
@@ -444,6 +451,9 @@ if [ "$A_MODE" = partial ]; then
   esac
 fi
 case "$*" in
+  # PUBLIC is what the App's token lists as public repositories; without it the read fails, and
+  # with PUBLIC_CUT it fails after printing them, as a later page that could not be read does.
+  "api installation/repositories "*) [ -n "\${PUBLIC:-}" ] || exit 1; printf '%s\\n' $PUBLIC; [ -z "\${PUBLIC_CUT:-}" ] || exit 1 ;;
   *"commits/${NEWSHA}/pulls"*) ;;
   "api repos/askalf/"*" --jq .default_branch") echo main ;;
   *"git/ref/heads/main --jq .object.sha") echo tip0000 ;;
@@ -454,7 +464,8 @@ case "$*" in
   "api -X POST repos/askalf/"*"/git/refs"*) ;;
   "api -X PUT repos/askalf/"*) ;;
   "pr list"*) ;;
-  "pr create --repo "*) echo "https://github.com/$4/pull/1" ;;
+  # UPPER answers with the address in capitals: GitHub spells a repository its own way there.
+  "pr create --repo "*) r="$4"; [ -z "\${UPPER:-}" ] || r="\${r^^}"; echo "https://github.com/$r/pull/1" ;;
   *) exit 1 ;;
 esac
 `);
@@ -465,7 +476,7 @@ esac
   const run = (cap, env = {}) => {
     rmSync(join(d, 'calls'), { force: true });
     const r = spawnSync('bash', ['-c', script.join('\n')], { encoding: 'utf8', cwd: join(d, 'work'),
-      env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLERS: 'askalf/a askalf/b askalf/c askalf/d',
+      env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLER_LIMIT: '30', CALLERS: 'askalf/a askalf/b askalf/c askalf/d',
         BRANCH: 'bot/redline-pin', CALLER_PATHS: '.github/workflows/redline.yml', CAP: String(cap), A_MODE: '', ...env } });
     const calls = existsSync(join(d, 'calls')) ? readFileSync(join(d, 'calls'), 'utf8') : '';
     return { r, calls, created: calls.split('\n').filter((l) => l.startsWith('pr create')).map((l) => / --repo (\S+)/.exec(l)[1]) };
@@ -492,6 +503,31 @@ esac
   const granted = run(0, { A_MODE: 'granted' });
   check('a caller that grants it is bumped like any other',
     granted.r.status === 0 && granted.created.join() === 'askalf/a,askalf/b,askalf/c,askalf/d', granted.r.stdout + granted.r.stderr);
+
+  // The list comes from settings, so a caller that is not public is named in no file here; the
+  // step keeps it out of the log too.
+  const masks = (r) => r.stdout.split('\n').filter((l) => l.startsWith('::add-mask::')).map((l) => l.slice('::add-mask::'.length)).join();
+  const mixed = run(0, { PUBLIC: 'askalf/a Askalf/C askalf/elsewhere' });
+  check('a caller the App\'s token does not list as public is masked before any line names it, and a public one is not',
+    mixed.r.status === 0 && masks(mixed.r) === 'askalf/b,askalf/d'
+      && mixed.r.stdout.indexOf('::add-mask::askalf/d') < mixed.r.stdout.indexOf('== askalf/a'), mixed.r.stdout + mixed.r.stderr);
+  check('with the list of public repositories unread, every caller is masked, and the bump goes on',
+    all.r.status === 0 && masks(all.r) === 'askalf/a,askalf/b,askalf/c,askalf/d', all.r.stdout + all.r.stderr);
+  const cut = run(0, { PUBLIC: 'askalf/a askalf/c', PUBLIC_CUT: '1' });
+  check('a read that fails after it printed some public repositories still masks every caller',
+    cut.r.status === 0 && masks(cut.r) === 'askalf/a,askalf/b,askalf/c,askalf/d', cut.r.stdout + cut.r.stderr);
+  const cased = run(0, { PUBLIC: 'askalf/a', UPPER: '1' });
+  check('a new bump PR is reported by its number: the address, which carries GitHub\'s spelling of the repository, is not printed',
+    cased.r.status === 0 && cased.created.length === 4 && cased.r.stdout.split('\n').filter((l) => l === 'opened #1').length === 4
+      && !/github\.com|ASKALF/.test(cased.r.stdout + cased.r.stderr), cased.r.stdout + cased.r.stderr);
+  check('each caller\'s place in the list is printed above its lines',
+    [1, 2, 3, 4].every((n) => mixed.r.stdout.includes(`-- caller ${n} of 4\n== askalf/${'abcd'[n - 1]}`)), mixed.r.stdout);
+  const none = run(0, { CALLERS: '' });
+  check('an empty list is an error that names the setting, and nothing is read',
+    none.r.status !== 0 && none.r.stdout.includes('::error::no callers: set the repository secret or variable REDLINE_CALLERS') && !/repos\/askalf\/[a-d](\/|\s|$)/m.test(none.calls), none.r.stdout + none.r.stderr);
+  const long = run(0, { CALLER_LIMIT: '3' });
+  check('a list longer than CALLER_LIMIT is refused before any caller is read',
+    long.r.status !== 0 && long.r.stdout.includes('::error::4 callers, and the job\'s limit covers 3') && long.created.length === 0 && !/repos\/askalf\/[a-d](\/|\s|$)/m.test(long.calls), long.r.stdout + long.r.stderr);
   rmSync(d, { recursive: true, force: true });
 }
 
@@ -531,7 +567,7 @@ esac
   const run = (env = {}) => {
     rmSync(join(d, 'calls'), { force: true });
     const r = spawnSync('bash', ['-c', script.join('\n')], { encoding: 'utf8', cwd: join(d, 'work'),
-      env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLERS: 'askalf/a askalf/b askalf/c',
+      env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GH_TOKEN: 't', SHA: NEWSHA, SOURCE: 'askalf/ci', CALLER_LIMIT: '30', CALLERS: 'askalf/a askalf/b askalf/c',
         BRANCH: 'bot/redline-pin', CALLER_PATHS: '.github/workflows/redline.yml', CAP: '2', PACED: 'true', CALLER_INTERVALS: 'askalf/a=7', CALLER_INTERVALS_OVERRIDE: '', ...env } });
     const calls = existsSync(join(d, 'calls')) ? readFileSync(join(d, 'calls'), 'utf8') : '';
     return { r, calls, created: calls.split('\n').filter((l) => l.startsWith('pr create')).map((l) => / --repo (\S+)/.exec(l)[1]) };
@@ -669,22 +705,24 @@ if (spawnSync('bash', ['-c', 'true']).status !== 0 || process.platform === 'win3
   rmSync(d, { recursive: true, force: true });
 }
 
-// The job's limit against the CALLERS list. A dispatch without wait-for-quiet bumps every caller
-// in one run, so the limit must cover them all at the measured rate. It was set when the list was
-// short and was not raised as the list grew, until a forced run was cancelled partway through.
+// The job's limit against the longest list a run takes. A dispatch without wait-for-quiet bumps
+// every caller in one run, so the limit must cover them all at the measured rate. It was set when
+// the list was short and was not raised as the list grew, until a forced run was cancelled partway
+// through. The list is in settings now, so the workflow states the most callers a run takes
+// (CALLER_LIMIT), the bump step refuses a longer list, and this holds the limit to that number.
 {
   const PER_CALLER_S = 70; // measured 2026-11-02: nine callers in 9.5 minutes
   const HEADROOM = 1.25;
-  const block = bump.match(/^ {6}CALLERS: >-\n((?: {8}\S.*\n)+)/m);
-  const callers = block ? block[1].trim().split(/\s+/) : [];
+  const most = Number(/^ {6}CALLER_LIMIT: (\d+)\s*$/m.exec(bump)?.[1] ?? 0);
   const jobAt = lines.findIndex((l) => l === '  bump:');
   const limitLine = jobAt < 0 ? null : lines.slice(jobAt + 1).find((l) => /^ {4}timeout-minutes: \d+\s*$/.test(l));
   const limitS = limitLine ? Number(limitLine.trim().split(/\s+/)[1]) * 60 : 0;
-  check('the CALLERS list and the bump job limit are read from the workflow',
-    callers.length > 0 && callers.every((c) => /^askalf\/[\w.-]+$/.test(c)) && limitS > 0, `callers=${callers.length} limit=${limitS}s`);
-  const needS = Math.ceil(callers.length * PER_CALLER_S * HEADROOM);
-  check(`a forced run fits the limit: ${callers.length} callers at ${PER_CALLER_S} s each with ${HEADROOM}x room need ${needS} s of ${limitS} s`,
-    needS <= limitS, `raise timeout-minutes on the bump job to at least ${Math.ceil(needS / 60)}`);
+  check('CALLER_LIMIT and the bump job limit are read from the workflow', most > 0 && limitS > 0, `most=${most} limit=${limitS}s`);
+  const needS = Math.ceil(most * PER_CALLER_S * HEADROOM);
+  check(`a forced run fits the limit: ${most} callers at ${PER_CALLER_S} s each with ${HEADROOM}x room need ${needS} s of ${limitS} s`,
+    needS <= limitS, `raise timeout-minutes on the bump job to at least ${Math.ceil(needS / 60)}, or lower CALLER_LIMIT`);
+  check('CALLERS is set from the secret or the variable REDLINE_CALLERS, and the folded list it replaced is gone',
+    /^ {6}CALLERS: \$\{\{ secrets\.REDLINE_CALLERS \|\| vars\.REDLINE_CALLERS \}\}\s*$/m.test(bump) && !/^ {6}CALLERS: >-/m.test(bump));
   // The App token the job mints lasts an hour; a run past it would fail its last writes.
   check(`the limit stays inside the App token's hour: ${limitS} s`, limitS < 3600,
     'a run this long outlives its token: split the wave over two runs instead');
