@@ -1750,8 +1750,8 @@ export function stripComments(text) {
  * what the lower count is and how a head gets read past it. It goes into the first paragraph: the
  * paragraphs after it are the quoted request (capNoticeQuote), and the paragraph still opens as
  * every cap notice does, which is what tells one apart (CAP_HEADER, and the callers' own readers).
- * `spent` is the notice a re-read gets past REREAD_ROUNDS (rereadSpent): its last sentence says
- * that a dispatch with reread no longer reads the head, and what does.
+ * `spent` is the notice past REREAD_ROUNDS (rereadSpent), to a push and to a re-read alike: its
+ * last sentence says that a dispatch with reread no longer reads the head, and what does.
  */
 export function renderCapBody(rounds, cap, last, headSha, hold = null, spent = false) {
   const lastText = last ? stripComments(last.body).trim() : '';
@@ -3219,7 +3219,8 @@ export async function runReview(ctx) {
   }
   // The round cap: a PR that has had its rounds is not read again until a person says so (reread).
   // A re-read lifts it for REREAD_ROUNDS more rounds; past them it gets the notice as a push does,
-  // unless the pull request carries REREAD_LABEL (rereadSpent).
+  // unless the pull request carries REREAD_LABEL (rereadSpent). `spent` is asked of a push too:
+  // its notice must not offer a re-read that would get the same notice.
   // A dry run reports the cap verdict and posts and records nothing, as it does for a review.
   const fullCap = Number.isInteger(ctx.roundCap) ? ctx.roundCap : DEFAULT_ROUND_CAP;
   const rounds = roundsAsked(reviews, headSha);
@@ -3230,16 +3231,16 @@ export async function runReview(ctx) {
   const held = !ctx.reread && holdApplies(ctx.localReads, pr, rounds, fullCap)
     && !approvedLocally(ctx.localReads, headSha, ctx.log, ctx.localReadsIo, { repo, models: [ctx.model, ctx.deepModel] });
   const cap = held ? HOLD_AFTER_ROUNDS : fullCap;
-  const spent = ctx.reread === true && rereadSpent(pr, rounds, fullCap);
+  const spent = rereadSpent(pr, rounds, fullCap);
   if (cap > 0 && (!ctx.reread || spent) && rounds >= cap) {
     const last = lastRequest(reviews, headSha);
     const body = renderCapBody(rounds, cap, last, headSha, held ? { full: fullCap } : null, spent);
     ctx.log?.(held
       ? `local review hold: ${rounds} request-changes rounds on #${n} and no approving local review of ${headSha.slice(0, 7)} on record in ${ctx.localReads}; it is not read`
-      : spent
+      : ctx.reread
         ? `re-read limit: ${rounds} request-changes rounds on #${n} against a cap of ${cap} and ${REREAD_ROUNDS} more on a re-read, and no ${REREAD_LABEL} label; ${headSha.slice(0, 7)} is not read`
         : `round cap: ${rounds} request-changes rounds on #${n} against a cap of ${cap}; ${headSha.slice(0, 7)} is not read`);
-    const more = held ? { held: true } : spent ? { spent: true } : {};
+    const more = held ? { held: true } : ctx.reread ? { spent: true } : {};
     if (ctx.dryRun) return { outcome: 'dry-run', verdict: 'REQUEST_CHANGES', rounds, cap, body, ...more };
     const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, event: 'REQUEST_CHANGES', body, comments: [], posted: wasPosted });
     if (!ctx.reviewToken) return { outcome: 'capped', verdict: 'REQUEST_CHANGES', rounds, cap, body, record: record(false), ...more };

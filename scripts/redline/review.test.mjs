@@ -3182,7 +3182,15 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
       && capNoticeQuote({ state: 'CHANGES_REQUESTED', body: r6.body })?.body.includes('asked at 6666666'));
     const { ctx: pushed, calls: pushedCalls } = rounds(DEFAULT_ROUND_CAP + REREAD_ROUNDS);
     const p6 = await runReview(pushed);
-    check('a push there gets the cap notice it always got, which still offers the re-read', p6.outcome === 'capped' && p6.spent === undefined && pushedCalls.posted[0].body.includes('reads this head after all'));
+    check('a push there gets the cap notice, and it names the label too: it does not offer a re-read that would not be read',
+      p6.outcome === 'capped' && p6.spent === undefined && pushedCalls.model.length === 0
+      && pushedCalls.posted[0].body.includes(`\`${REREAD_LABEL}\``) && !pushedCalls.posted[0].body.includes('reads this head after all'));
+    const { ctx: pushed5, calls: pushed5Calls } = rounds(DEFAULT_ROUND_CAP + REREAD_ROUNDS - 1);
+    await runReview(pushed5);
+    check('a push one round short of the limit is still offered the re-read, which would be read', pushed5Calls.posted[0].body.includes('reads this head after all') && !pushed5Calls.posted[0].body.includes(REREAD_LABEL));
+    const { ctx: pushedLabel, calls: pushedLabelCalls } = rounds(DEFAULT_ROUND_CAP + REREAD_ROUNDS, { prOver: { labels: [{ name: REREAD_LABEL }] } });
+    await runReview(pushedLabel);
+    check('and so is a push past the limit on a pull request that carries the label', pushedLabelCalls.model.length === 0 && pushedLabelCalls.posted[0].body.includes('reads this head after all'));
     const { ctx: labelled, calls: labelledCalls } = rounds(DEFAULT_ROUND_CAP + REREAD_ROUNDS, { prOver: { labels: [{ name: 'bug' }, { name: 'Redline-Reread' }] } });
     const l6 = await runReview({ ...labelled, reread: true });
     check('with the label on the pull request, in any case, the re-read is read', l6.outcome === 'posted' && labelledCalls.model.length === 1);

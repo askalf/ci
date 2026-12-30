@@ -15,8 +15,8 @@ names the commit's date and the pull request it came from.
 
 - A re-read lifts the round cap for two more rounds, not for ever. Once a pull request has had its
   cap and two rounds more (six, at the default cap of 4), a dispatch with `reread` gets the cap's
-  notice with no model call, as a push does, and the notice says to cut the change down or split
-  it. A re-read reads a head past that only while the pull request carries the label
+  notice with no model call, as a push does, and the notice, a push's there as well, says to cut
+  the change down or split it. A re-read reads a head past that only while the pull request carries the label
   `redline-reread`. Before, every re-read was read: pull requests went past ten rounds one re-read
   at a time.
 - The model bump reads the name of the repository that holds the pins files from settings: the

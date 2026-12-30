@@ -112,8 +112,8 @@ the reviews. After
 a new head is not read: the run asks for changes once more without a model call, says why, quotes
 the last request and leaves the PR to a person, under the rule `round-cap`. A dispatch with
 `reread` reads that head after all, for two more rounds: once the PR has had its cap and two
-rounds more, a dispatch with `reread` gets the notice too, and the notice says to cut the change
-down or split it. A re-read reads a head past that only while the PR carries the label
+rounds more, a dispatch with `reread` gets the notice too, and the notice, a push's there as well, says to cut
+the change down or split it. A re-read reads a head past that only while the PR carries the label
 `redline-reread`. A verdict already standing at the head, posted or in a run's
 artifact, is reused, and the run writes it to its own `verdict.json` so every finished run carries
 the verdict of its head.
