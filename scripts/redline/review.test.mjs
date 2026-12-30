@@ -12,7 +12,7 @@ import {
   APPROVAL_SUMMARY, APPROVAL_MIN_WORDS, TOOL_MARKUP, UNREAD_ONLY, summaryWords,
   renderBody, verdictAtHead, isDeterministicApproval, runTool, runReview, buildBrief, repositoryLine, contextSection, fitParts, contextFrom, changedFilesSection, earlierReviewsSection, REVIEWER_LOGIN, LIMITS, metaPhrase,
   verdictRecord, verdictProblem, saveVerdict, VERDICT_VERSION,
-  DESCRIPTION_ONLY_NOTE, isRedlineNote, lastJudged, reviewRunsOf, verdictAsReview, mergeVerdicts, roundsAsked, isCapNotice, isWrittenCapNotice, capNoticeRounds, capNoticeQuote, lastRequest, renderCapBody, roundCapOf, DEFAULT_ROUND_CAP, ROUND_CAP_RULE, VERDICT_ARTIFACT, stripComments, DISPATCH_ACTOR, deltaSince, COMPARE_FILES_MAX,
+  DESCRIPTION_ONLY_NOTE, isRedlineNote, lastJudged, reviewRunsOf, verdictAsReview, mergeVerdicts, roundsAsked, isCapNotice, isWrittenCapNotice, capNoticeRounds, capNoticeQuote, lastRequest, renderCapBody, roundCapOf, DEFAULT_ROUND_CAP, REREAD_ROUNDS, REREAD_LABEL, rereadSpent, ROUND_CAP_RULE, VERDICT_ARTIFACT, stripComments, DISPATCH_ACTOR, deltaSince, COMPARE_FILES_MAX,
 } from './review.mjs';
 import { deflateRawSync } from 'node:zlib';
 import { carriedApproval, cleanMergeTree, isCarriedApproval, renderCarriedBody, CARRIED_APPROVAL } from './review.mjs';
@@ -3163,6 +3163,38 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
     const { ctx: rr, calls: rrCalls } = world({ runs: [run(4), run(3), run(2), run(1)], artifacts: artsOf([1, 2, 3, 4]), zips: zipsOf([1, 2, 3, 4]), turns: [submit(APPROVE)] });
     const rrr = await runReview({ ...rr, reread: true });
     check('a re-read lifts the cap: the head is read, the earlier requests in the brief', rrr.outcome === 'posted' && rrCalls.model.length === 1 && rrCalls.model[0].messages[0].content.includes('asked at 4444444'));
+    // A re-read lifts the cap for REREAD_ROUNDS more rounds, and no further without the label.
+    const rounds = (n, over = {}) => {
+      const ids = Array.from({ length: n }, (_, i) => i + 1);
+      return world({ runs: [...ids].reverse().map((id) => run(id)), artifacts: artsOf(ids), zips: zipsOf(ids), turns: [submit(APPROVE)], ...over });
+    };
+    const { ctx: five, calls: fiveCalls } = rounds(DEFAULT_ROUND_CAP + REREAD_ROUNDS - 1);
+    const r5 = await runReview({ ...five, reread: true });
+    check('a re-read one round short of the limit is read', r5.outcome === 'posted' && fiveCalls.model.length === 1);
+    const { ctx: six, calls: sixCalls } = rounds(DEFAULT_ROUND_CAP + REREAD_ROUNDS);
+    const r6 = await runReview({ ...six, reread: true });
+    check('a re-read at the cap and REREAD_ROUNDS more is not read: the cap notice, no model call, and the notice names the label',
+      r6.outcome === 'capped' && r6.spent === true && r6.verdict === 'REQUEST_CHANGES' && r6.rounds === DEFAULT_ROUND_CAP + REREAD_ROUNDS && sixCalls.model.length === 0
+      && sixCalls.posted.length === 1 && sixCalls.posted[0].event === 'REQUEST_CHANGES' && sixCalls.posted[0].body.includes(`\`${REREAD_LABEL}\``)
+      && !sixCalls.posted[0].body.includes('reads this head after all'));
+    check('that notice is a cap notice as every reader takes one: its rule, its opening sentence, its count and the request it quotes',
+      isWrittenCapNotice({ state: 'CHANGES_REQUESTED', body: r6.body }) && capNoticeRounds({ state: 'CHANGES_REQUESTED', body: r6.body }) === DEFAULT_ROUND_CAP + REREAD_ROUNDS
+      && capNoticeQuote({ state: 'CHANGES_REQUESTED', body: r6.body })?.body.includes('asked at 6666666'));
+    const { ctx: pushed, calls: pushedCalls } = rounds(DEFAULT_ROUND_CAP + REREAD_ROUNDS);
+    const p6 = await runReview(pushed);
+    check('a push there gets the cap notice it always got, which still offers the re-read', p6.outcome === 'capped' && p6.spent === undefined && pushedCalls.posted[0].body.includes('reads this head after all'));
+    const { ctx: labelled, calls: labelledCalls } = rounds(DEFAULT_ROUND_CAP + REREAD_ROUNDS, { prOver: { labels: [{ name: 'bug' }, { name: 'Redline-Reread' }] } });
+    const l6 = await runReview({ ...labelled, reread: true });
+    check('with the label on the pull request, in any case, the re-read is read', l6.outcome === 'posted' && labelledCalls.model.length === 1);
+    const { ctx: other, calls: otherCalls } = rounds(DEFAULT_ROUND_CAP + REREAD_ROUNDS, { prOver: { labels: [{ name: 'redline-reread-later' }, {}, null] } });
+    const o6 = await runReview({ ...other, reread: true });
+    check('another label, or a label row with no name, lifts nothing', o6.outcome === 'capped' && o6.spent === true && otherCalls.model.length === 0);
+    const { ctx: uncapped, calls: uncappedCalls } = rounds(DEFAULT_ROUND_CAP + REREAD_ROUNDS);
+    await runReview({ ...uncapped, roundCap: 0, reread: true });
+    check('with the cap off there is no limit on re-reads either', uncappedCalls.model.length === 1);
+    check('rereadSpent: the cap and REREAD_ROUNDS more, no label; never under it, with the label, or with no cap',
+      rereadSpent({ labels: [] }, 6, 4) && rereadSpent({}, 9, 4) && rereadSpent(null, 4, 2) && !rereadSpent({ labels: [] }, 5, 4)
+      && !rereadSpent({ labels: [{ name: REREAD_LABEL }] }, 6, 4) && !rereadSpent({ labels: [] }, 99, 0));
     const { ctx: off, calls: offCalls } = world({ runs: [run(4), run(3), run(2), run(1)], artifacts: artsOf([1, 2, 3, 4]), zips: zipsOf([1, 2, 3, 4]), turns: [submit(APPROVE)] });
     await runReview({ ...off, roundCap: 0 });
     check('REDLINE_ROUND_CAP=0 turns the cap off', offCalls.model.length === 1);
