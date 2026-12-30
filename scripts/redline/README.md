@@ -111,7 +111,10 @@ the reviews. After
 `REDLINE_ROUND_CAP` request-changes rounds on one PR (default 4, counted by head; 0 turns it off),
 a new head is not read: the run asks for changes once more without a model call, says why, quotes
 the last request and leaves the PR to a person, under the rule `round-cap`. A dispatch with
-`reread` reads that head after all. A verdict already standing at the head, posted or in a run's
+`reread` reads that head after all, for two more rounds: once the PR has had its cap and two
+rounds more, a dispatch with `reread` gets the notice too, and the notice, a push's there as well, says to cut
+the change down or split it. A re-read reads a head past that only while the PR carries the label
+`redline-reread`. A verdict already standing at the head, posted or in a run's
 artifact, is reused, and the run writes it to its own `verdict.json` so every finished run carries
 the verdict of its head.
 
@@ -200,11 +203,12 @@ it). The run writes it to its own `verdict.json` with `standing_since`, the time
 given, and it is read back at that time: a reused approval does not clear requests made since it
 was given, and a reused notice does not carry its count past an approval given since. (A verdict
 posted on a public repository keeps the time it was posted, and a copy beside it is not read.)
-- A dispatch with `reread` reads a head whatever is on record.
+- A dispatch with `reread` reads a head whatever is on record, up to the limit on re-reads past
+  the round cap.
 
 An author
 from outside the repository cannot run the review on the host, so no hold is put on one. A
-dispatch with `reread` reads a held head, as it reads one past the cap.
+dispatch with `reread` reads a held head, as it reads one past the cap, and under the same limit.
 
 A record is a file named `<full sha>+<binding>.json`, the binding the sha-256 (hex) of the
 repository lowercased, a newline and the model, one per commit, repository and model, that holds

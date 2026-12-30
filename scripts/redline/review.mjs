@@ -68,7 +68,9 @@
 //   - A round cap: after REDLINE_ROUND_CAP (default 4) request-changes rounds on one PR, counted
 //     by distinct head over posted and run verdicts, a new head is not reviewed. The run asks for
 //     changes once more without a model call, says so, quotes the last request, and a person takes
-//     the PR; a dispatch with reread lifts the cap for that head. The count holds across a
+//     the PR; a dispatch with reread lifts the cap for that head, for REREAD_ROUNDS more rounds
+//     (rereadSpent): past them a re-read gets the notice too, unless the pull request carries the
+//     label REREAD_LABEL. The count holds across a
 //     force-push because a run is tied to the PR by its branch, not by a commit the PR still lists,
 //     and only a run the PR could not have shaped is read (below).
 //   - A hold for a local review, where the host sets REDLINE_LOCAL_READS (an absolute path to a
@@ -983,6 +985,23 @@ export const VERDICT_FILE = 'verdict.json';
 /** Request-changes rounds on one PR after which a new head is not reviewed and a person takes it. */
 export const DEFAULT_ROUND_CAP = 4;
 export const ROUND_CAP_RULE = 'round-cap';
+/**
+ * How many rounds past the cap a re-read still opens. A re-read that asks for changes is a round
+ * like any other, so with a cap of 4 a re-read reads the head after 4 rounds and after 5, and not
+ * the one after 6: by then each fix has drawn a new request, and one more read draws the next.
+ */
+export const REREAD_ROUNDS = 2;
+/** The pull request label under which a re-read reads a head past REREAD_ROUNDS. */
+export const REREAD_LABEL = 'redline-reread';
+/**
+ * Whether a re-read no longer lifts the cap: the pull request has had `rounds` (roundsAsked) of
+ * at least the cap and REREAD_ROUNDS more, and does not carry REREAD_LABEL. Never with no cap (0).
+ * A label's name is compared whatever its case, as GitHub holds one name in any case. Pure.
+ */
+export function rereadSpent(pr, rounds, cap) {
+  if (!(cap > 0) || rounds < cap + REREAD_ROUNDS) return false;
+  return !(Array.isArray(pr?.labels) ? pr.labels : []).some((l) => String(l?.name ?? '').toLowerCase() === REREAD_LABEL);
+}
 
 /**
  * A round-cap verdict: the request Redline leaves at a head it did not read (renderCapBody, the
@@ -1731,15 +1750,20 @@ export function stripComments(text) {
  * what the lower count is and how a head gets read past it. It goes into the first paragraph: the
  * paragraphs after it are the quoted request (capNoticeQuote), and the paragraph still opens as
  * every cap notice does, which is what tells one apart (CAP_HEADER, and the callers' own readers).
+ * `spent` is the notice past REREAD_ROUNDS (rereadSpent), to a push and to a re-read alike: its
+ * last sentence says that a dispatch with reread no longer reads the head, and what does.
  */
-export function renderCapBody(rounds, cap, last, headSha, hold = null) {
+export function renderCapBody(rounds, cap, last, headSha, hold = null, spent = false) {
   const lastText = last ? stripComments(last.body).trim() : '';
   const where = String(last?.commit_id ?? '').slice(0, 7);
   const held = hold
     ? ` The cap is ${cap} for a head with no approving local review on record, and ${hold.full > 0 ? `${hold.full} for a head that has one` : 'there is none for a head that has one'}: review the next commit before it is pushed (local.mjs read), and a head whose commit that review approved is read here.`
     : '';
+  const lift = spent
+    ? `A dispatch with reread read ${REREAD_ROUNDS} more rounds past the cap and no longer reads a head of this pull request: cut the change down, or split it into a new pull request. A dispatch with reread reads this head once the pull request carries the label \`${REREAD_LABEL}\`.`
+    : 'A dispatch with reread reads this head after all.';
   return [
-    `**Verdict: request changes.** This pull request has had ${rounds} rounds of requested changes and the cap is ${cap}, so this head is not read: a person takes it from here.${held} The last request${where ? `, at ${where},` : ''} follows; what it asked and is still open is the list. A dispatch with reread reads this head after all.`,
+    `**Verdict: request changes.** This pull request has had ${rounds} rounds of requested changes and the cap is ${cap}, so this head is not read: a person takes it from here.${held} The last request${where ? `, at ${where},` : ''} follows; what it asked and is still open is the list. ${lift}`,
     ...(lastText ? [lastText] : []),
     `rule:${ROUND_CAP_RULE}`,
     `<!-- redline:head=${headSha} -->`,
@@ -3194,6 +3218,9 @@ export async function runReview(ctx) {
     if (lastJudged(reviews, headSha)?.state === 'APPROVED') ctx.log?.(`no approval carried: ${carry.why}`);
   }
   // The round cap: a PR that has had its rounds is not read again until a person says so (reread).
+  // A re-read lifts it for REREAD_ROUNDS more rounds; past them it gets the notice as a push does,
+  // unless the pull request carries REREAD_LABEL (rereadSpent). `spent` is asked of a push too:
+  // its notice must not offer a re-read that would get the same notice.
   // A dry run reports the cap verdict and posts and records nothing, as it does for a review.
   const fullCap = Number.isInteger(ctx.roundCap) ? ctx.roundCap : DEFAULT_ROUND_CAP;
   const rounds = roundsAsked(reviews, headSha);
@@ -3204,13 +3231,16 @@ export async function runReview(ctx) {
   const held = !ctx.reread && holdApplies(ctx.localReads, pr, rounds, fullCap)
     && !approvedLocally(ctx.localReads, headSha, ctx.log, ctx.localReadsIo, { repo, models: [ctx.model, ctx.deepModel] });
   const cap = held ? HOLD_AFTER_ROUNDS : fullCap;
-  if (cap > 0 && !ctx.reread && rounds >= cap) {
+  const spent = rereadSpent(pr, rounds, fullCap);
+  if (cap > 0 && (!ctx.reread || spent) && rounds >= cap) {
     const last = lastRequest(reviews, headSha);
-    const body = renderCapBody(rounds, cap, last, headSha, held ? { full: fullCap } : null);
+    const body = renderCapBody(rounds, cap, last, headSha, held ? { full: fullCap } : null, spent);
     ctx.log?.(held
       ? `local review hold: ${rounds} request-changes rounds on #${n} and no approving local review of ${headSha.slice(0, 7)} on record in ${ctx.localReads}; it is not read`
-      : `round cap: ${rounds} request-changes rounds on #${n} against a cap of ${cap}; ${headSha.slice(0, 7)} is not read`);
-    const more = held ? { held: true } : {};
+      : ctx.reread
+        ? `re-read limit: ${rounds} request-changes rounds on #${n} against a cap of ${cap} and ${REREAD_ROUNDS} more on a re-read, and no ${REREAD_LABEL} label; ${headSha.slice(0, 7)} is not read`
+        : `round cap: ${rounds} request-changes rounds on #${n} against a cap of ${cap}; ${headSha.slice(0, 7)} is not read`);
+    const more = held ? { held: true } : ctx.reread ? { spent: true } : {};
     if (ctx.dryRun) return { outcome: 'dry-run', verdict: 'REQUEST_CHANGES', rounds, cap, body, ...more };
     const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, event: 'REQUEST_CHANGES', body, comments: [], posted: wasPosted });
     if (!ctx.reviewToken) return { outcome: 'capped', verdict: 'REQUEST_CHANGES', rounds, cap, body, record: record(false), ...more };
