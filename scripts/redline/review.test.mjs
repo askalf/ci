@@ -1820,7 +1820,7 @@ globalThis.fetch = async (url, init = {}) => {
   check('a .json REDLINE_CONTEXT_FILE that is not context in parts: exit 2, the error names the variable and the file, before any request',
     bad.status === 2 && /::error::REDLINE_CONTEXT_FILE: .*bad\.json is not context in parts/.test(bad.stderr) && bad.calls.length === 0);
   const moved = stubbed('moved', { STUB_MOVED: '1', REDLINE_DRY_RUN: '' });
-  check('a base changed during the review: exit 2, so the run is not counted as a verdict', moved.status === 2 && moved.stdout.includes('Redline skipped: the base of the pull request changed during the review'), `${moved.status} ${moved.stderr}`);
+  check('a base changed during the review: exit 2, so the run is not counted as a verdict', moved.status === 2 && moved.stdout.includes('Redline skipped: the base of the pull request changed during the review'));
   rmSync(dir, { recursive: true, force: true });
 }
 
