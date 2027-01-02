@@ -4,10 +4,10 @@
 // a job; the steps that build and test then take `if: steps.<id>.outputs.tested != 'true'`.
 //
 // Why. A pull request runs its workflow, merges, and the push to main runs the same workflow again
-// on, most often, exactly the same files: a squash or merge of a branch that already had main in it
-// leaves main with the branch head's tree. On the askalf runner host on 2026-11-11 that second run
-// was about 300 of a day's CPU-heavy runner minutes, across four repositories, on a host whose
-// runner slice was waiting on CPU a quarter of the time.
+// on, often, exactly the same files: GitHub tested the head merged into main, and when main did not
+// move before the merge, that merge is what main gets. On the askalf runner host on 2026-11-11 that
+// second run was about 300 of a day's CPU-heavy runner minutes, across four repositories, on a host
+// whose runner slice was waiting on CPU a quarter of the time.
 //
 // The caller's declaration. GitHub does not record what a job's steps did with their inputs, so the
 // one thing this cannot read is whether a job runs the same commands on a push as on a pull request.
@@ -28,8 +28,8 @@
 //   1. The event is a push to the default branch. Anything else is tested=false.
 //   2. A pull request of this repository was merged as this commit (its merge_commit_sha is the
 //      pushed sha). A direct push has none, and is tested=false.
-//   3. The pull request's head commit has the same tree as the pushed commit: the same files, byte
-//      for byte, git's own hash of them.
+//   3. The commit that run tested has the same tree as the pushed commit: the same files, byte for
+//      byte, git's own hash of them. Which commit that was, rule 6 reads.
 //   4. The newest completed pull_request run of this workflow file at that head concluded success,
 //      on its latest attempt, and every job in it, and every step of every job, concluded success,
 //      all pages of them. A job or a step that was skipped did not test anything (a step that runs
@@ -53,12 +53,14 @@
 //      request. Each other checkout step (its repository, ref and path read from the inputs the
 //      runner prints under "with:") is of a repository named in pinned-checkouts, at a ref that is
 //      a full commit sha, into a relative path that is a directory of its own, and its line is at
-//      that commit. The head
-//      there is the pull request's head, and that base is inside the head by GitHub's compare. A
-//      merge of a base the head already holds is the head's own tree, so the checkout was exactly
-//      the pushed tree, whatever branch the pull request pointed at then and whatever main did
-//      after. A second visible "HEAD is now at" line (a later detached checkout or hard reset, or
-//      a test that prints one) is caught. Not everything that moves a checkout prints that line:
+//      that commit. The head there is the pull request's head. The step also prints the full sha of
+//      the commit it left checked out ("git log -1 --format=%H" and its answer), and the line's
+//      short sha is that one's. GitHub's commit at that sha has the base and the head of the line
+//      as its parents, in that order, and its tree is the one rule 3 compares. So the base may be
+//      any commit, held by the head or not: a run that merged the head into another main, or into
+//      another branch, tested another tree and is not taken, unless the files are the same.
+//      A second visible "HEAD is now at" line (a later detached checkout or hard reset, or a test
+//      that prints one) is caught. Not everything that moves a checkout prints that line:
 //      a switch to a branch prints "Switched to branch", and a quiet checkout or reset prints
 //      nothing. That the tests ran on what the checkout made is the caller's declaration above,
 //      not something this log can show.
@@ -145,8 +147,19 @@ export function jobsProblem(jobs) {
   return '';
 }
 
-/** Whether a compare of base...head says base is inside head (head is ahead of it, or the same). Pure. */
-export const contains = (compare) => compare?.status === 'ahead' || compare?.status === 'identical';
+/**
+ * Why a commit, as GitHub's git API gives it, is not the merge of head into base whose files are
+ * tree, or '' when it is. Pure.
+ */
+export function mergeProblem(commit, { sha, base, head, tree }) {
+  if (commit?.sha !== sha) return `GitHub gave another commit for ${sha.slice(0, 7)}`;
+  const parents = Array.isArray(commit.parents) ? commit.parents.map((p) => p?.sha) : [];
+  if (parents.length !== 2 || parents[0] !== base || parents[1] !== head) return `${sha.slice(0, 7)} is not the merge of ${head.slice(0, 7)} into ${base.slice(0, 7)}`;
+  const its = String(commit.tree?.sha ?? '');
+  if (!SHA_RE.test(its) || !SHA_RE.test(tree)) return `GitHub gave no tree for ${SHA_RE.test(its) ? 'the pushed commit' : sha.slice(0, 7)}`;
+  if (its !== tree) return `${head.slice(0, 7)} was tested merged into ${base.slice(0, 7)}, and those are not the pushed files: main had moved, or the run was for another base`;
+  return '';
+}
 
 /** How many pages of jobs (100 a page) a run may have before it is not read at all. */
 export const MAX_JOB_PAGES = 5;
@@ -177,7 +190,13 @@ export function runnerProblem(me, twin) {
 const STEP_START = /##\[group\]Run (.*)$/;
 const CHECKOUT_STEP = /^actions\/checkout@/;
 const HEAD_LINE = /HEAD is now at ([0-9a-f]{7,40}) /;
-const MERGE_LINE = /HEAD is now at [0-9a-f]{7,40} Merge ([0-9a-f]{40}) into ([0-9a-f]{40})\s*$/;
+const MERGE_LINE = /HEAD is now at ([0-9a-f]{7,40}) Merge ([0-9a-f]{40}) into ([0-9a-f]{40})\s*$/;
+/**
+ * actions/checkout's last command; the next line is the full sha of what it left checked out. The
+ * runner prints the command with the path of its git, quoted when it has a space, as on Windows.
+ * Its versions before 4.2 put the format, and so the answer, in single quotes.
+ */
+const ASKED_SHA = /^\[command\].* log -1 --format='?%H'?$/;
 /** The runner's timestamp at the start of every log line. */
 const STAMP = /^\d{4}-\d\d-\d\dT[0-9:.]+Z /;
 /** One input of a step's "with:" block, as the runner prints it: two spaces, name, colon, value. */
@@ -202,12 +221,13 @@ function pathProblem(path) {
 }
 
 /**
- * What a job's log shows its tests ran on: { head, base } of the pull request merge its checkout of
- * this repository made, or { why }. The log is cut into steps at each "##[group]Run <step>" line,
+ * What a job's log shows its tests ran on: { head, base, sha } of the pull request merge its checkout
+ * of this repository made, sha being that merge's own, or { why }. The log is cut into steps at each "##[group]Run <step>" line,
  * and each actions/checkout step's "with:" block (the inputs the runner prints, expressions already
  * filled in) says what it checked out. Every "HEAD is now at" line must be inside an actions/checkout
  * step, and each of those steps must have exactly one. Exactly one checkout is of this repository
- * (its repository input, or none, which is this repository), and its line names a merge. Every
+ * (its repository input, or none, which is this repository), its line names a merge, and the step
+ * prints one full sha, which that line's short one begins. Every
  * other checkout is of a repository the caller named in pinned-checkouts, into a path of its own
  * under the workspace, at a ref that is a full commit sha, and its line is at that commit. Pure.
  * opts: { repo: owner/name, pinned: [owner/name, ...] (lower case) }.
@@ -217,16 +237,17 @@ export function checkoutMerge(log, opts = {}) {
   const pinned = Array.isArray(opts.pinned) ? opts.pinned : [];
   const lines = String(log ?? '').split(/\r?\n/);
   const steps = [];
-  let cur = { name: '', checkout: false, inputs: {}, heads: [] };
+  let cur = { name: '', checkout: false, inputs: {}, heads: [], shas: [] };
   let inWith = false;
+  let asked = false;
   let first = false;
   for (const raw of lines) {
     const s = STEP_START.exec(raw);
     if (s) {
-      cur = { name: s[1].trim(), inputs: {}, heads: [] };
+      cur = { name: s[1].trim(), inputs: {}, heads: [], shas: [] };
       cur.checkout = CHECKOUT_STEP.test(cur.name);
       steps.push(cur);
-      inWith = false; first = true;
+      inWith = false; first = true; asked = false;
       continue;
     }
     const line = raw.replace(STAMP, '');
@@ -237,6 +258,8 @@ export function checkoutMerge(log, opts = {}) {
       if (w) { if (!(w[1] in cur.inputs)) cur.inputs[w[1]] = w[2].trim(); continue; }
       inWith = false;
     }
+    if (asked) cur.shas.push(line.trim().replace(/^'(.*)'$/, '$1'));
+    asked = cur.checkout && ASKED_SHA.test(line.trim());
     if (HEAD_LINE.test(line)) {
       if (!cur.checkout) return { why: `a "HEAD is now at" line is outside every checkout step (in ${cur.name ? `"${cur.name.slice(0, 60)}"` : 'the job\'s setup'}), so something after the checkout may have moved what the tests ran on` };
       cur.heads.push(line);
@@ -260,7 +283,9 @@ export function checkoutMerge(log, opts = {}) {
   }
   const m = MERGE_LINE.exec(own[0].heads[0]);
   if (!m) return { why: 'the checkout did not check out a pull request merge' };
-  return { head: m[1], base: m[2] };
+  const sha = own[0].shas.length === 1 ? own[0].shas[0] : '';
+  if (!SHA_RE.test(sha) || !sha.startsWith(m[1])) return { why: `the checkout did not print the full sha of ${m[1]}` };
+  return { head: m[2], base: m[3], sha };
 }
 
 /** GET from the API as the token. Throws on a status that is not 2xx. */
@@ -316,14 +341,6 @@ export async function decide(env, io = { fetch: globalThis.fetch }) {
     const pr = mergedAs(pulls, f.repo, f.sha);
     if (!pr) return { tested: false, why: `no pull request of ${f.repo} was merged as ${f.sha.slice(0, 7)} (a direct push is tested in full)` };
     const head = pr.head.sha;
-    const [pushed, headed] = await Promise.all([
-      get(io, env, `/repos/${f.repo}/git/commits/${f.sha}`),
-      get(io, env, `/repos/${f.repo}/git/commits/${head}`),
-    ]);
-    const tree = String(pushed?.tree?.sha ?? ''), headTree = String(headed?.tree?.sha ?? '');
-    if (!SHA_RE.test(tree) || tree !== headTree) {
-      return { tested: false, why: `#${pr.number}'s head ${head.slice(0, 7)} has another tree than ${f.sha.slice(0, 7)}: main had moved, so the merged files were never tested together` };
-    }
     const listed = await get(io, env, `/repos/${f.repo}/actions/workflows/${f.workflowFile}/runs?head_sha=${head}&event=pull_request&per_page=50`);
     const run = runAtHead(listed?.workflow_runs, { head, number: pr.number });
     if (!run) return { tested: false, why: `${f.workflowFile} has no finished pull_request run at #${pr.number}'s head ${head.slice(0, 7)}` };
@@ -348,13 +365,16 @@ export async function decide(env, io = { fetch: globalThis.fetch }) {
     // What that job checked out.
     const seen = checkoutMerge(await getLog(io, env, f.repo, twins[0].id), { repo: f.repo, pinned: pinnedList(f.pinned) });
     if (seen.why) return { tested: false, why: `in the log of "${me.name}" there, ${seen.why}; what it tested is not known` };
-    const { head: tHead, base: tBase } = seen;
+    const { head: tHead, base: tBase, sha: tSha } = seen;
     if (tHead !== head) return { tested: false, why: `"${me.name}" there checked out a merge of ${tHead.slice(0, 7)}, not of #${pr.number}'s head ${head.slice(0, 7)}` };
-    const cmp = await get(io, env, `/repos/${f.repo}/compare/${tBase}...${head}`);
-    if (!contains(cmp)) {
-      return { tested: false, why: `"${me.name}" there tested #${pr.number}'s head merged into ${tBase.slice(0, 7)}, which the head does not hold (${cmp?.status ?? 'no status'}), so it tested another tree` };
-    }
-    return { tested: true, why: `#${pr.number}'s head ${head.slice(0, 7)} has this tree, "${me.name}" tested it there (merged into ${tBase.slice(0, 7)}, which the head holds), and every ${f.evidence === 'job' ? 'step of that job' : 'job and step of that run'} passed`, run: run.html_url ?? String(run.id) };
+    // Whether that is the pushed tree.
+    const [pushed, merged] = await Promise.all([
+      get(io, env, `/repos/${f.repo}/git/commits/${f.sha}`),
+      get(io, env, `/repos/${f.repo}/git/commits/${tSha}`),
+    ]);
+    const other = mergeProblem(merged, { sha: tSha, base: tBase, head, tree: String(pushed?.tree?.sha ?? '') });
+    if (other) return { tested: false, why: `#${pr.number}: ${other}` };
+    return { tested: true, why: `"${me.name}" of #${pr.number} tested this tree (its head ${head.slice(0, 7)} merged into ${tBase.slice(0, 7)}, as ${tSha.slice(0, 7)}), and every ${f.evidence === 'job' ? 'step of that job' : 'job and step of that run'} passed`, run: run.html_url ?? String(run.id) };
   } catch (e) {
     return { tested: false, why: `${e.message}; tested in full` };
   }
