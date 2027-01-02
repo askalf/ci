@@ -122,8 +122,9 @@ console.log('\n  the pure rules');
     /e2e: skipped/.test(jobsProblem([job('a'), job('e2e', 'skipped')])) && jobsProblem([job('a', 'failure')]) !== '' && jobsProblem([job('a', 'cancelled')]) !== '' && jobsProblem([]) !== '');
   const M = { sha: MERGE, base: BASE, head: HEAD, tree: TREE };
   check('the merge of the head into the base, with the pushed tree, is that merge', mergeProblem(merge(), M) === '');
-  check('another tree, no tree, or no pushed tree to compare with, is not',
-    [[merge({ tree: { sha: OTHER } }), M], [merge({ tree: undefined }), M], [merge({ tree: { sha: '' } }), { ...M, tree: '' }]].every(([c, m]) => /another tree than the pushed one: main had moved/.test(mergeProblem(c, m))));
+  check('another tree is not', /those are not the pushed files: main had moved, or the run was for another base/.test(mergeProblem(merge({ tree: { sha: OTHER } }), M)));
+  check('no tree on either side is not, and says which', /no tree for 25a09da/.test(mergeProblem(merge({ tree: undefined }), M)) && /no tree for 25a09da/.test(mergeProblem(merge({ tree: { sha: '' } }), { ...M, tree: '' }))
+    && /no tree for the pushed commit/.test(mergeProblem(merge(), { ...M, tree: '' })));
   check('other parents, one, three, none, or the two the other way round, are not',
     [[BASE], [BASE, OTHER], [OTHER, HEAD], [HEAD, BASE], [BASE, HEAD, OTHER], []].every((p) => /is not the merge of bbbbbbb into eeeeeee/.test(mergeProblem(merge({ parents: p.map((sha) => ({ sha })) }), M)))
       && /is not the merge/.test(mergeProblem(merge({ parents: undefined }), M)));
@@ -145,6 +146,13 @@ console.log('\n  the pure rules');
     check('a checkout that does not print its full sha once, or prints one its short sha does not begin, is not taken',
       [cut(asked, []), cut(said, []), cut(said, [`${T}25a09da`]), cut(said, [`${T}${OTHER}`]), cut(said, [`${T}${MERGE} `, asked, said]), cut(asked, [`${T}git log -1 --format=%H`])]
         .every((w) => /did not print the full sha of 25a09da/.test(w)));
+    // The path of git is the runner's: /usr/bin/git, Homebrew's, or Git for Windows with its space and quotes.
+    check('the sha is read whatever git the runner has, and in the quotes of actions/checkout before 4.2',
+      [[`"C:\\Program Files\\Git\\bin\\git.exe" log -1 --format=%H`, MERGE], [`C:\\hostedtoolcache\\git\\cmd\\git.exe log -1 --format=%H`, MERGE], ['/opt/homebrew/bin/git log -1 --format=%H', MERGE],
+        [`/usr/bin/git log -1 --format='%H'`, `'${MERGE}'`], [`"C:\\Program Files\\Git\\bin\\git.exe" log -1 --format='%H'`, `'${MERGE}'`]]
+        .every(([command, answer]) => checkoutMerge(checkoutLog().replace(asked, `${T}[command]${command}`).replace(said, `${T}${answer}`), O).sha === MERGE));
+    check('another command\'s answer is not that sha',
+      ['git log -1', 'git rev-parse HEAD', 'git log -1 --format=%H FETCH_HEAD', 'git log -1 --format=%T'].every((c) => /did not print the full sha/.test(checkoutMerge(checkoutLog().replace(asked, `${T}[command]/usr/bin/${c}`), O).why)));
     check('a full sha another step prints is not read', /did not print the full sha/.test(checkoutMerge([...checkoutStep().slice(0, -2), ...testStep(), asked, said].join('\n'), O).why));
   }
   const lines = (...parts) => parts.flat().join('\n');
@@ -212,7 +220,7 @@ console.log('\n  the decision against a stubbed GitHub');
 }
 for (const [name, over, re, envOver] of [
   ['a direct push (no merged pull request)', { [`/repos/${REPO}/commits/${SHA}/pulls`]: [] }, /direct push/],
-  ['main had moved: the merge tested has another tree', { [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ tree: { sha: OTHER } }) }, /#7: bbbbbbb was tested merged into eeeeeee, which is another tree/],
+  ['main had moved: the merge tested has another tree', { [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ tree: { sha: OTHER } }) }, /#7: bbbbbbb was tested merged into eeeeeee, and those are not the pushed files/],
   ['the commit at that sha has other parents than the log says', { [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ parents: [{ sha: OTHER }, { sha: HEAD }] }) }, /not the merge of bbbbbbb into eeeeeee/],
   ['GitHub no longer has the merge commit', { [`/repos/${REPO}/git/commits/${MERGE}`]: 404 }, /HTTP 404; tested in full/],
   ['no run at the head', { [`/repos/${REPO}/actions/workflows/ci.yml/runs`]: { workflow_runs: [] } }, /no finished pull_request run/],
@@ -238,12 +246,12 @@ for (const [name, over, re, envOver] of [
   // Tested against a release branch, then retargeted to main with no new run: the job tested the
   // head plus that branch, not the pushed tree.
   ['the run tested a merge into another branch (a retarget after the run)',
-    { LOG: { text: checkoutLog(HEAD, RELEASE) }, [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ tree: { sha: OTHER }, parents: [{ sha: RELEASE }, { sha: HEAD }] }) }, /merged into fffffff, which is another tree/],
+    { LOG: { text: checkoutLog(HEAD, RELEASE) }, [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ tree: { sha: OTHER }, parents: [{ sha: RELEASE }, { sha: HEAD }] }) }, /merged into fffffff, and those are not the pushed files/],
   ['the job also checks out a pinned repository the caller did not name', { LOG: { text: checkoutLog() + [...pinnedStep(), ''].join('\n') } }, /in the log of "unit" there, the job also checks out askalf\/vendored, which the caller has not named/],
   ['the log cannot be read', { LOG: 410 }, /HTTP 410/],
   ['the pull request list cannot be read', { [`/repos/${REPO}/commits/${SHA}/pulls`]: 500 }, /HTTP 500; tested in full/],
   ['the pushed commit cannot be read', { [`/repos/${REPO}/git/commits/${SHA}`]: 502 }, /HTTP 502/],
-  ['a commit with no tree', { [`/repos/${REPO}/git/commits/${SHA}`]: {} }, /another tree/],
+  ['a commit with no tree', { [`/repos/${REPO}/git/commits/${SHA}`]: {} }, /no tree for the pushed commit/],
 ]) {
   const d = await decide(env(envOver ?? {}), world(over));
   check(`${name}: tested in full`, d.tested === false && re.test(d.why));
@@ -286,7 +294,7 @@ console.log('\n  evidence: job, where this job alone has to have passed there');
     ['this job did not run there', theirs([job('e2e')]), /did not run it/],
     ['the run there failed on another job', { ...theirs([job('unit'), job('e2e', 'failure')]), [`/repos/${REPO}/actions/workflows/ci.yml/runs`]: { workflow_runs: [run({ conclusion: 'failure' })] } }, /ended failure/],
     ['this job ran on another runner there', theirs([job('unit', 'success', undefined, ['ubuntu-latest'])]), /another machine/],
-    ['this job tested another tree', { [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ tree: { sha: OTHER } }) }, /another tree/],
+    ['this job tested another tree', { [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ tree: { sha: OTHER } }) }, /not the pushed files/],
   ]) {
     const r = await decide(asJob, world(over));
     check(`${name}: tested in full`, r.tested === false && re.test(r.why));

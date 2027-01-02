@@ -156,7 +156,8 @@ export function mergeProblem(commit, { sha, base, head, tree }) {
   const parents = Array.isArray(commit.parents) ? commit.parents.map((p) => p?.sha) : [];
   if (parents.length !== 2 || parents[0] !== base || parents[1] !== head) return `${sha.slice(0, 7)} is not the merge of ${head.slice(0, 7)} into ${base.slice(0, 7)}`;
   const its = String(commit.tree?.sha ?? '');
-  if (!SHA_RE.test(its) || its !== tree) return `${head.slice(0, 7)} was tested merged into ${base.slice(0, 7)}, which is another tree than the pushed one: main had moved, so the merged files were never tested together`;
+  if (!SHA_RE.test(its) || !SHA_RE.test(tree)) return `GitHub gave no tree for ${SHA_RE.test(its) ? 'the pushed commit' : sha.slice(0, 7)}`;
+  if (its !== tree) return `${head.slice(0, 7)} was tested merged into ${base.slice(0, 7)}, and those are not the pushed files: main had moved, or the run was for another base`;
   return '';
 }
 
@@ -190,8 +191,12 @@ const STEP_START = /##\[group\]Run (.*)$/;
 const CHECKOUT_STEP = /^actions\/checkout@/;
 const HEAD_LINE = /HEAD is now at ([0-9a-f]{7,40}) /;
 const MERGE_LINE = /HEAD is now at ([0-9a-f]{7,40}) Merge ([0-9a-f]{40}) into ([0-9a-f]{40})\s*$/;
-/** actions/checkout's last command; the next line is the full sha of what it left checked out. */
-const ASKED_SHA = /^\[command\]\S*git log -1 --format=%H$/;
+/**
+ * actions/checkout's last command; the next line is the full sha of what it left checked out. The
+ * runner prints the command with the path of its git, quoted when it has a space, as on Windows.
+ * Its versions before 4.2 put the format, and so the answer, in single quotes.
+ */
+const ASKED_SHA = /^\[command\].* log -1 --format='?%H'?$/;
 /** The runner's timestamp at the start of every log line. */
 const STAMP = /^\d{4}-\d\d-\d\dT[0-9:.]+Z /;
 /** One input of a step's "with:" block, as the runner prints it: two spaces, name, colon, value. */
@@ -253,7 +258,7 @@ export function checkoutMerge(log, opts = {}) {
       if (w) { if (!(w[1] in cur.inputs)) cur.inputs[w[1]] = w[2].trim(); continue; }
       inWith = false;
     }
-    if (asked) cur.shas.push(line.trim());
+    if (asked) cur.shas.push(line.trim().replace(/^'(.*)'$/, '$1'));
     asked = cur.checkout && ASKED_SHA.test(line.trim());
     if (HEAD_LINE.test(line)) {
       if (!cur.checkout) return { why: `a "HEAD is now at" line is outside every checkout step (in ${cur.name ? `"${cur.name.slice(0, 60)}"` : 'the job\'s setup'}), so something after the checkout may have moved what the tests ran on` };
