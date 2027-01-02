@@ -12,6 +12,8 @@ is, and give tools that track releases something to follow. Until then, a caller
 names the commit's date and the pull request it came from.
 
 ## January 2027
+- redline: the post runs in the calling repository's environment `redline-post`, so the reviewer
+  tokens can be kept there. A repository that keeps them as repository secrets needs no change.
 - redline: the model bump takes a models record only from a dispatched or scheduled run on the
   default branch.
 - ci: the pin bump and the description footer jobs use the runner's own node.
