@@ -19,7 +19,6 @@ names the commit's date and the pull request it came from.
   workflow's `reviewer-login` input.
 - redline: a fix or a build commits the files written with its own tools and those its summary
   names. Other files a command or the tests changed are left out and listed.
-
 - redline: the verdict records the base branch it was reviewed against. A review is skipped when
   the base changes while it runs, and the post puts an approval on a pull request only when the
   verdict names its current base. A base change during a review leaves no verdict, and the run
