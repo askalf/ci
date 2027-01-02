@@ -17,6 +17,8 @@ names the commit's date and the pull request it came from.
 - ci: the pin bump and the description footer jobs use the runner's own node.
 - redline: the fix answers only the reviewer's own review. A fork names its reviewer with the fix
   workflow's `reviewer-login` input.
+- redline: a fix or a build commits the files written with its own tools and those its summary
+  names. Other files a command or the tests changed are left out and listed.
 
 ## December 2026
 

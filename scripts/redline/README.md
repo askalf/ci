@@ -628,6 +628,8 @@ checks that the checkout is exactly the reviewed head, then `fix.mjs`:
   and `build` scripts and `node <file>`, without a shell, in a scrubbed environment, and
   `fix_describe` replace the PR description for a finding on it (whole text, no attribution, no
   em dashes, never when the brief showed only part of the current one);
+- commits the files the model wrote with its own tools and those its summary names by path; any
+  other file a command or the tests changed is left out, and the notes name it;
 - runs the test script on the tree the commit holds: when the model finishes, the kept paths are
   staged as one tree, and the suite runs on that tree in a checkout of its own (made from the
   tree's objects, with a copy of `.git` whose HEAD and index are a commit of that tree on the start

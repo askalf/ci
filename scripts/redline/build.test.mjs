@@ -811,7 +811,7 @@ if (!gitOk) {
     check(`turns: refused after ${LIMITS.turns} model calls, as a build`, r.outcome === 'refused' && r.notes === `The build run could not finish: no build submitted within ${LIMITS.turns} turns.` && r.turns === LIMITS.turns && buildProblem(r) === null);
     done(w);
     const gen = `import { writeFileSync } from 'node:fs'; for (let i = 0; i < ${LIMITS.files}; i++) writeFileSync('g' + i + '.txt', 'x');\n`;
-    const many = world(repo, { turns: [tool('fix_write', { path: 'gen.mjs', content: gen }), tool('fix_run', { command: 'node gen.mjs' }), describe, finish()] });
+    const many = world(repo, { turns: [tool('fix_write', { path: 'gen.mjs', content: gen }), tool('fix_run', { command: 'node gen.mjs' }), describe, finish({ summary: Array.from({ length: LIMITS.files }, (_, i) => `\`g${i}.txt\``).join(' ') })] });
     const { record: rm } = await runBuild(many.ctx);
     check(`files: more than ${LIMITS.files} changed files is refused, with no bundle`, rm.outcome === 'refused' && rm.notes === `the build changes ${LIMITS.files + 1} files; the limit is ${LIMITS.files}` && !existsSync(join(many.out, 'build.bundle')) && buildProblem(rm) === null);
     done(many, repo);
@@ -906,7 +906,7 @@ if (!gitOk) {
       check('the model skipped the tests: the script ran them after the last edit and recorded them', r.outcome === 'fixed' && r.tests?.command === 'npm test' && r.tests.exit_code === 0 && /Tests: `npm test` exited 0/.test(r.notes) && buildProblem(r) === null);
       check('what the install dirtied is not in the commit', r.files.join() === 'src/pager.js');
       check('the brief has the allowlist and the install note, as the fix brief has them',
-        /\nToolchain: npm; install: `npm install --no-audit --no-fund --ignore-scripts` exited 0; dependency install scripts were skipped[^\n]*\nrun accepts: npm test, node <file>, node --test <file>\nTest script: `npm test`\. Run it after your edits\.\n\nCarry out the task/.test(String(w.calls.model[0].messages[0].content)));
+        /\nToolchain: npm; install: `npm install --no-audit --no-fund --ignore-scripts` exited 0; dependency install scripts were skipped[^\n]*\nrun accepts: npm test, node <file>, node --test <file>\nTest script: `npm test`\. Run it after your edits\.\n\nThe commit carries [^\n]*\n\nCarry out the task/.test(String(w.calls.model[0].messages[0].content)));
       done(w, repo);
     }
     {
