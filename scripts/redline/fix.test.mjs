@@ -850,7 +850,7 @@ const PR_FILES = [{ filename: 'src/b.js', status: 'modified', additions: 1, dele
 // The compare of the base with the reviewed head: by default the PR's files list, each with the
 // blob the reviewed tree holds at that path (none when it holds none), as GitHub would report it.
 const blobAt = (repo, p) => { const r = spawnSync('git', ['rev-parse', '-q', '--verify', `${repo.head}:${p}`], { cwd: repo.dir, encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : undefined; };
-function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewCommit, body = BODY, comments = [{ path: 'src/b.js', line: 1, body: 'Read it from the config instead.' }], dryRun = false, model = 'm', reviewUrl = REVIEW_URL, files = PR_FILES, compared = null, author = 'askalf', effort = '', priorReviews = [], reviewPages = null, mergeBase = null, aheadBy = null } = {}) {
+function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewCommit, body = BODY, comments = [{ path: 'src/b.js', line: 1, body: 'Read it from the config instead.' }], dryRun = false, model = 'm', reviewUrl = REVIEW_URL, files = PR_FILES, compared = null, author = 'askalf', effort = '', priorReviews = [], reviewPages = null, mergeBase = null, aheadBy = null, reviewBy = 'sprayberry-redline' } = {}) {
   const calls = { model: [], gh: [] };
   // prHead: the head every read gives, or a function of the model calls made so far.
   const headNow = () => (typeof prHead === 'function' ? prHead(calls.model.length) : prHead) ?? repo.head;
@@ -868,7 +868,7 @@ function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewC
     calls.gh.push(u.pathname);
     const p = u.pathname;
     if (/\/pulls\/7$/.test(p)) return json({ number: 7, state: 'open', title: 'feat: add token', body: 'Adds it.', user: { login: author }, head: { sha: headNow(), ref: 'feat/x', repo: { full_name: 'askalf/r' } }, base: { sha: 'base0', ref: 'main', repo: { full_name: 'askalf/r' } } });
-    if (/\/reviews\/99$/.test(p)) return json({ id: 99, state: reviewState, commit_id: reviewCommit ?? repo.head, body, html_url: REVIEW_URL, user: { login: 'sprayberry-redline' } });
+    if (/\/reviews\/99$/.test(p)) return json({ id: 99, state: reviewState, commit_id: reviewCommit ?? repo.head, body, html_url: REVIEW_URL, user: { login: reviewBy } });
     if (/\/reviews\/99\/comments$/.test(p)) return json(u.searchParams.get('page') === '1' ? comments : []);
     // The review list, oldest first: one page holding the earlier reviews and this one, or the
     // pages a test lays out itself.
@@ -913,6 +913,16 @@ console.log('\n  FIX_EFFORT: the level per round');
 if (!gitOk) {
   console.log('\n  skip the end-to-end tests: no git here');
 } else {
+  console.log('\n  runFix: whose review is answered');
+  for (const reviewBy of ['someone', 'sprayberry-redline-2', '']) {
+    const repo = makeRepo();
+    const w = world(repo, { reviewBy, turns: [finish()] });
+    const { record: r } = await runFix(w.ctx);
+    check(`a review by ${reviewBy || 'no login'} is refused and nothing reaches the model`, r.outcome === 'refused' && /is not by sprayberry-redline/.test(r.notes) && w.calls.model.length === 0);
+    rmSync(w.out, { recursive: true, force: true });
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+
   console.log('\n  runFix: a fix');
   {
     const repo = makeRepo();

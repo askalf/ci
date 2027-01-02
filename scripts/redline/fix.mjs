@@ -82,7 +82,7 @@
 //     `not ok`, jest/vitest `FAIL`). The names are for reading only: the gate is the exit code.
 //   - The commit is authored and committed as askalf; its message is one sanitised subject line
 //     and no body, checked for trailers before the bundle is written. The review it answers is
-//     the run's `review` input.
+//     the run's `review` input, and it is the reviewer's (REDLINE_REVIEWER_LOGIN).
 //   - The model key is read from FIX_ENV_FILE and sent in a header; it is never printed and never
 //     in argv. With DARIO_SOCKET there is no key: dario's key socket is the credential, and the run
 //     account must not be able to connect to it. The only HTTP made is to api.github.com (reads)
@@ -110,7 +110,7 @@ import { join, resolve, relative, dirname, basename, sep, posix } from 'node:pat
 import { tmpdir, userInfo } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { parseEnvFile, readPrompt, safePath, runTool as readTool, rejectsForcedToolChoice, metaPhrase, gh, ghAll, callModelWith, buildDiff, OutOfTime, darioAccess, withDarioSocket, PROTECTED_ATTR, protectedFromCheckAttr, trustBoundary, renderBody, isRedlineNote } from './review.mjs';
+import { parseEnvFile, readPrompt, safePath, runTool as readTool, rejectsForcedToolChoice, metaPhrase, gh, ghAll, callModelWith, buildDiff, OutOfTime, darioAccess, withDarioSocket, PROTECTED_ATTR, protectedFromCheckAttr, trustBoundary, renderBody, isRedlineNote, REVIEWER_LOGIN } from './review.mjs';
 import { earlierReview } from './local.mjs';
 export { PROTECTED_ATTR, protectedFromCheckAttr };
 
@@ -1781,6 +1781,7 @@ async function answerReview(ctx) {
   if (pr.head.repo?.full_name !== repo) return refuse('fork pull requests are not fixed here');
   if (DEPENDABOT_AUTHOR.test(String(pr.user?.login ?? ''))) return refuse('Dependabot pull requests are not fixed here: the tests would load the new package version beside this run\'s credentials');
   const reviewRow = await gh(ctx, `/repos/${repo}/pulls/${n}/reviews/${ref.id}`);
+  if (String(reviewRow.user?.login ?? '').toLowerCase() !== REVIEWER_LOGIN) return refuse(`the review is not by ${REVIEWER_LOGIN}, so it is not answered`);
   if (reviewRow.state !== 'CHANGES_REQUESTED') return refuse(`the review is ${reviewRow.state}, not CHANGES_REQUESTED`);
   if (reviewRow.commit_id !== headSha) return refuse(`the review is at ${reviewRow.commit_id}, not at the head`);
   const comments = await ghAll(ctx, `/repos/${repo}/pulls/${n}/reviews/${ref.id}/comments`, 3);

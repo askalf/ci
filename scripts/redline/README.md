@@ -683,7 +683,8 @@ script also checks everything that leaves the runner for the key and the read to
 the staged blobs (a clean filter can stage bytes the working tree lacks; each is sized first,
 refused past 1 MB, and an unreadable one is a refusal), `fix.json` and `notes.md`; one carrying
 a secret is refused with nothing kept, and the job log masks them.
-The review the fix answers is read into fields (summary, findings, what it could not read) only when
+The review answered is one by the reviewer's account (the `reviewer-login` input, `sprayberry-redline`
+by default); another account's is refused before the model is called. The review the fix answers is read into fields (summary, findings, what it could not read) only when
 `renderBody`, run again on those fields, gives back the body, and the brief then carries the body as
 posted beside them: field text is free, so a reading can split it where the reviewer did not. Any
 other body (one whose verdict line is not the review's own state among them), or a request whose

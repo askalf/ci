@@ -15,6 +15,8 @@ names the commit's date and the pull request it came from.
 - redline: the model bump takes a models record only from a dispatched or scheduled run on the
   default branch.
 - ci: the pin bump and the description footer jobs use the runner's own node.
+- redline: the fix answers only the reviewer's own review. A fork names its reviewer with the fix
+  workflow's `reviewer-login` input.
 
 ## December 2026
 
