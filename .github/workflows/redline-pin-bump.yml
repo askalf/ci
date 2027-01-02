@@ -202,12 +202,7 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      # Before the pick: it reads each candidate commit's files through pin.mjs --mask.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: steps.guard.outputs.ok == 'true'
-        with:
-          node-version: 22
-
+      # node in the steps below is the runner's own, as in the model bump.
       - name: Pick the commit to pin
         if: steps.guard.outputs.ok == 'true'
         id: pick

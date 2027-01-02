@@ -14,6 +14,7 @@ names the commit's date and the pull request it came from.
 ## January 2027
 - redline: the model bump takes a models record only from a dispatched or scheduled run on the
   default branch.
+- ci: the pin bump and the description footer jobs use the runner's own node.
 
 ## December 2026
 
