@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { factsOf, notEligible, mergedAs, runAtHead, jobsProblem, contains, thisJob, runnerProblem, checkoutMerge, pinnedList, decide, main } from './check.mjs';
+import { factsOf, notEligible, mergedAs, runAtHead, jobsProblem, mergeProblem, thisJob, runnerProblem, checkoutMerge, pinnedList, decide, main } from './check.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -22,6 +22,9 @@ const TREE = 'c'.repeat(40);
 const OTHER = 'd'.repeat(40);
 const BASE = 'e'.repeat(40);
 const RELEASE = 'f'.repeat(40);
+const MERGE = '25a09da'.padEnd(40, '7');
+/** GitHub's merge of the head into base, as its git API gives it. */
+const merge = (o = {}) => ({ sha: MERGE, tree: { sha: TREE }, parents: [{ sha: BASE }, { sha: HEAD }], ...o });
 const RUN_ID = '555';
 const env = (o = {}) => ({
   GITHUB_REPOSITORY: REPO, GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main', GITHUB_SHA: SHA,
@@ -39,7 +42,8 @@ const mine = (name, runner = 'pool-e3', labels = LABELS) => ({ id: 1, name, stat
 const T = '2026-11-12T02:58:14.1195074Z ';
 const checkoutStep = (head = HEAD, base = BASE) => [`${T}##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1`, `${T}with:`, `${T}  repository: ${REPO}`, `${T}  token: ***`,
   `${T}  fetch-depth: 2`, `${T}env:`, `${T}  GIT_CONFIG_COUNT: 2`, `${T}##[endgroup]`, `${T}Syncing repository: ${REPO}`,
-  `${T}##[group]Checking out the ref`, `${T}HEAD is now at 25a09da Merge ${head} into ${base}`, `${T}##[endgroup]`];
+  `${T}##[group]Checking out the ref`, `${T}HEAD is now at 25a09da Merge ${head} into ${base}`, `${T}##[endgroup]`,
+  `${T}[command]/usr/bin/git log -1 --format=%H`, `${T}${MERGE}`];
 // A checkout of another repository, as checkout-with-retry prints it (a real job log,
 // 2026-11-13): the composite's own group and inputs, then the inner actions/checkout with its
 // inputs filled in, its fetch, and the composite's next inner step.
@@ -62,11 +66,10 @@ function world(over = {}) {
   const routes = {
     [`/repos/${REPO}/commits/${SHA}/pulls`]: [pr()],
     [`/repos/${REPO}/git/commits/${SHA}`]: { tree: { sha: TREE } },
-    [`/repos/${REPO}/git/commits/${HEAD}`]: { tree: { sha: TREE } },
+    [`/repos/${REPO}/git/commits/${MERGE}`]: merge(),
     [`/repos/${REPO}/actions/workflows/ci.yml/runs`]: { workflow_runs: [run()] },
     [`/repos/${REPO}/actions/runs/900/jobs`]: { total_count: 2, jobs: prJobs },
     [`/repos/${REPO}/actions/runs/${RUN_ID}/jobs`]: { total_count: 2, jobs: [mine('unit'), { id: 2, name: 'e2e', status: 'queued' }] },
-    [`/repos/${REPO}/compare/${BASE}...${HEAD}`]: { status: 'ahead' },
     ...over,
   };
   if (!('LOG' in routes)) routes.LOG = { text: checkoutLog() };
@@ -117,8 +120,15 @@ console.log('\n  the pure rules');
   check('a green job with no steps listed does not', /lists no steps/.test(jobsProblem([{ name: 'a', conclusion: 'success' }])) && /lists no steps/.test(jobsProblem([job('a', 'success', [])])));
   check('a skipped, failed or cancelled job, or no job at all, does not',
     /e2e: skipped/.test(jobsProblem([job('a'), job('e2e', 'skipped')])) && jobsProblem([job('a', 'failure')]) !== '' && jobsProblem([job('a', 'cancelled')]) !== '' && jobsProblem([]) !== '');
-  check('a base is inside the head when the head is ahead of it or the same',
-    contains({ status: 'ahead' }) && contains({ status: 'identical' }) && !contains({ status: 'behind' }) && !contains({ status: 'diverged' }) && !contains(null));
+  const M = { sha: MERGE, base: BASE, head: HEAD, tree: TREE };
+  check('the merge of the head into the base, with the pushed tree, is that merge', mergeProblem(merge(), M) === '');
+  check('another tree, no tree, or no pushed tree to compare with, is not',
+    [[merge({ tree: { sha: OTHER } }), M], [merge({ tree: undefined }), M], [merge({ tree: { sha: '' } }), { ...M, tree: '' }]].every(([c, m]) => /another tree than the pushed one: main had moved/.test(mergeProblem(c, m))));
+  check('other parents, one, three, none, or the two the other way round, are not',
+    [[BASE], [BASE, OTHER], [OTHER, HEAD], [HEAD, BASE], [BASE, HEAD, OTHER], []].every((p) => /is not the merge of bbbbbbb into eeeeeee/.test(mergeProblem(merge({ parents: p.map((sha) => ({ sha })) }), M)))
+      && /is not the merge/.test(mergeProblem(merge({ parents: undefined }), M)));
+  check('another commit than the one asked for, or nothing, is not',
+    /another commit/.test(mergeProblem(merge({ sha: OTHER }), M)) && /another commit/.test(mergeProblem(null, M)) && /another commit/.test(mergeProblem({}, M)));
   check('this job is the one in progress on this runner, and only when there is one',
     thisJob([mine('a', 'other'), mine('b'), { name: 'c', status: 'queued', runner_name: 'pool-e3' }], 'pool-e3')?.name === 'b'
       && thisJob([mine('a'), mine('b')], 'pool-e3') === null && thisJob([], 'pool-e3') === null);
@@ -128,7 +138,15 @@ console.log('\n  the pure rules');
     /ran on \[ubuntu-latest\], this job on \[pool-exec, self-hosted\]: another machine/.test(runnerProblem(mine('a'), job('a', 'success', undefined, ['ubuntu-latest']))));
   check('a job with no labels listed, on either side, is not taken',
     /not listed for both runs/.test(runnerProblem(mine('a', 'pool-e3', []), job('a'))) && /not listed for both runs/.test(runnerProblem(mine('a'), { name: 'a' })));
-  check('the merge the one checkout made is read from its step', JSON.stringify(checkoutMerge(checkoutLog(), O)) === JSON.stringify({ head: HEAD, base: BASE }));
+  check('the merge the one checkout made is read from its step', JSON.stringify(checkoutMerge(checkoutLog(), O)) === JSON.stringify({ head: HEAD, base: BASE, sha: MERGE }));
+  {
+    const cut = (from, to) => checkoutMerge(checkoutLog().split('\n').flatMap((l) => (l === from ? to : [l])).join('\n'), O).why ?? '';
+    const asked = `${T}[command]/usr/bin/git log -1 --format=%H`, said = `${T}${MERGE}`;
+    check('a checkout that does not print its full sha once, or prints one its short sha does not begin, is not taken',
+      [cut(asked, []), cut(said, []), cut(said, [`${T}25a09da`]), cut(said, [`${T}${OTHER}`]), cut(said, [`${T}${MERGE} `, asked, said]), cut(asked, [`${T}git log -1 --format=%H`])]
+        .every((w) => /did not print the full sha of 25a09da/.test(w)));
+    check('a full sha another step prints is not read', /did not print the full sha/.test(checkoutMerge([...checkoutStep().slice(0, -2), ...testStep(), asked, said].join('\n'), O).why));
+  }
   const lines = (...parts) => parts.flat().join('\n');
   // A merge checkout, then a step that checks out an older ordinary commit before the tests.
   check('a later checkout of another commit, even by hand, is caught: a "HEAD is now at" line outside a checkout step',
@@ -146,7 +164,7 @@ console.log('\n  a checkout of another repository at a pinned commit');
   const O_REPO = { repo: REPO };
   const lines = (...parts) => parts.flat().join('\n');
   const P = { repo: REPO, pinned: [PINNED] };
-  const ok = (log, opts = P) => JSON.stringify(checkoutMerge(log, opts)) === JSON.stringify({ head: HEAD, base: BASE });
+  const ok = (log, opts = P) => JSON.stringify(checkoutMerge(log, opts)) === JSON.stringify({ head: HEAD, base: BASE, sha: MERGE });
   const why = (log, opts = P) => checkoutMerge(log, opts).why ?? '';
   check('pinned-checkouts is read as owner/name words, lower case, split on spaces, commas and new lines; other words name nothing',
     JSON.stringify(pinnedList('Askalf/Vendored, a/b\n  c/d not-a-repo a/b ../x')) === JSON.stringify(['askalf/vendored', 'a/b', 'c/d']) && pinnedList('').length === 0 && pinnedList(undefined).length === 0);
@@ -183,17 +201,20 @@ console.log('\n  the decision against a stubbed GitHub');
 {
   const w = world();
   const d = await decide(env(), w);
-  check('same tree, every job and step green, this job there, and its checkout a merge of the head into a base it holds: tested', d.tested === true && d.run === 'https://x/run/900');
+  check('every job and step green, this job there, and the merge it checked out has the pushed tree: tested', d.tested === true && d.run === 'https://x/run/900');
+  check('the head itself may be another tree, its branch never updated: it is not read', !w.calls.some((c) => c.includes(`/git/commits/${HEAD}`) || c.includes('/compare/')));
   check('it asks for the runs at the head, of pull_request, of this workflow file',
     w.calls.some((c) => c.startsWith(`/repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${HEAD}&event=pull_request`)));
   check('it reads both runs\' jobs, every page, the latest attempt',
     w.calls.includes(`/repos/${REPO}/actions/runs/900/jobs?filter=latest&per_page=100&page=1`) && w.calls.includes(`/repos/${REPO}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100&page=1`));
-  check('it reads the log of the job of the same name there, and compares its base with the head',
-    w.calls.includes(`/repos/${REPO}/actions/jobs/${w.prJobs[0].id}/logs`) && w.calls.includes(`/repos/${REPO}/compare/${BASE}...${HEAD}`));
+  check('it reads the log of the job of the same name there, and the commit that log names, by its full sha',
+    w.calls.includes(`/repos/${REPO}/actions/jobs/${w.prJobs[0].id}/logs`) && w.calls.includes(`/repos/${REPO}/git/commits/${MERGE}`));
 }
 for (const [name, over, re, envOver] of [
   ['a direct push (no merged pull request)', { [`/repos/${REPO}/commits/${SHA}/pulls`]: [] }, /direct push/],
-  ['main had moved: another tree', { [`/repos/${REPO}/git/commits/${HEAD}`]: { tree: { sha: OTHER } } }, /another tree/],
+  ['main had moved: the merge tested has another tree', { [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ tree: { sha: OTHER } }) }, /#7: bbbbbbb was tested merged into eeeeeee, which is another tree/],
+  ['the commit at that sha has other parents than the log says', { [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ parents: [{ sha: OTHER }, { sha: HEAD }] }) }, /not the merge of bbbbbbb into eeeeeee/],
+  ['GitHub no longer has the merge commit', { [`/repos/${REPO}/git/commits/${MERGE}`]: 404 }, /HTTP 404; tested in full/],
   ['no run at the head', { [`/repos/${REPO}/actions/workflows/ci.yml/runs`]: { workflow_runs: [] } }, /no finished pull_request run/],
   ['the run at the head failed', { [`/repos/${REPO}/actions/workflows/ci.yml/runs`]: { workflow_runs: [run({ conclusion: 'failure' })] } }, /ended failure/],
   ['a job there was skipped', { [`/repos/${REPO}/actions/runs/900/jobs`]: { total_count: 2, jobs: [job('unit'), job('e2e ui', 'skipped')] } }, /e2e ui: skipped/],
@@ -214,18 +235,14 @@ for (const [name, over, re, envOver] of [
   ['the pull request\'s job ran on another runner than this push does',
     { [`/repos/${REPO}/actions/runs/900/jobs`]: { total_count: 2, jobs: [job('unit', 'success', undefined, ['ubuntu-latest']), job('e2e')] } }, /"unit" there ran on \[ubuntu-latest\], this job on \[pool-exec, self-hosted\]/],
   ['the log shows a merge of another head', { LOG: { text: checkoutLog(OTHER, BASE) } }, /merge of ddddddd, not of #7's head/],
-  // Tested against a release branch, then retargeted to main with no new run: the base it merged
-  // is not in the head, so the job tested the head plus that branch, not the pushed tree.
-  ['the run tested a merge into a base the head does not hold (a retarget after the run)',
-    { LOG: { text: checkoutLog(HEAD, RELEASE) }, [`/repos/${REPO}/compare/${RELEASE}...${HEAD}`]: { status: 'diverged' } }, /merged into fffffff, which the head does not hold \(diverged\)/],
-  // Main gained a change and reverted it between the run and the merge: the run merged the head
-  // into main with that change, a base the head does not hold.
-  ['main changed and reverted after the run', { [`/repos/${REPO}/compare/${BASE}...${HEAD}`]: { status: 'diverged' } }, /does not hold/],
+  // Tested against a release branch, then retargeted to main with no new run: the job tested the
+  // head plus that branch, not the pushed tree.
+  ['the run tested a merge into another branch (a retarget after the run)',
+    { LOG: { text: checkoutLog(HEAD, RELEASE) }, [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ tree: { sha: OTHER }, parents: [{ sha: RELEASE }, { sha: HEAD }] }) }, /merged into fffffff, which is another tree/],
   ['the job also checks out a pinned repository the caller did not name', { LOG: { text: checkoutLog() + [...pinnedStep(), ''].join('\n') } }, /in the log of "unit" there, the job also checks out askalf\/vendored, which the caller has not named/],
   ['the log cannot be read', { LOG: 410 }, /HTTP 410/],
-  ['the compare cannot be read', { [`/repos/${REPO}/compare/${BASE}...${HEAD}`]: 500 }, /HTTP 500/],
   ['the pull request list cannot be read', { [`/repos/${REPO}/commits/${SHA}/pulls`]: 500 }, /HTTP 500; tested in full/],
-  ['a commit cannot be read', { [`/repos/${REPO}/git/commits/${HEAD}`]: 502 }, /HTTP 502/],
+  ['the pushed commit cannot be read', { [`/repos/${REPO}/git/commits/${SHA}`]: 502 }, /HTTP 502/],
   ['a commit with no tree', { [`/repos/${REPO}/git/commits/${SHA}`]: {} }, /another tree/],
 ]) {
   const d = await decide(env(envOver ?? {}), world(over));
@@ -235,8 +252,10 @@ for (const [name, over, re, envOver] of [
   const pinnedOk = await decide(env({ PINNED_CHECKOUTS: 'askalf/vendored' }), world({ LOG: { text: checkoutLog() + [...pinnedStep(), ''].join('\n') } }));
   check('a named repository checked out at a pinned commit, the merge of the head as well: tested', pinnedOk.tested === true);
   check('pinned-checkouts is read from the environment', factsOf(env({ PINNED_CHECKOUTS: ' a/b ' })).pinned === 'a/b');
-  const same = await decide(env(), world({ LOG: { text: checkoutLog(HEAD, HEAD) }, [`/repos/${REPO}/compare/${HEAD}...${HEAD}`]: { status: 'identical' } }));
-  check('a base that is the head itself counts as held', same.tested === true);
+  // Main gained a change and lost it again between the run and the merge, or the run merged into a
+  // branch with main's files: another base, the same files. What was tested is what main has.
+  const elsewhere = await decide(env(), world({ LOG: { text: checkoutLog(HEAD, RELEASE) }, [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ parents: [{ sha: RELEASE }, { sha: HEAD }] }) }));
+  check('a merge into another base with the same files: tested', elsewhere.tested === true);
   const w2 = world();
   const p = await decide(env({ GITHUB_EVENT_NAME: 'pull_request' }), w2);
   check('a pull request run makes no request at all', p.tested === false && w2.calls.length === 0);
@@ -267,7 +286,7 @@ console.log('\n  evidence: job, where this job alone has to have passed there');
     ['this job did not run there', theirs([job('e2e')]), /did not run it/],
     ['the run there failed on another job', { ...theirs([job('unit'), job('e2e', 'failure')]), [`/repos/${REPO}/actions/workflows/ci.yml/runs`]: { workflow_runs: [run({ conclusion: 'failure' })] } }, /ended failure/],
     ['this job ran on another runner there', theirs([job('unit', 'success', undefined, ['ubuntu-latest'])]), /another machine/],
-    ['this job tested a merge into a base the head does not hold', { [`/repos/${REPO}/compare/${BASE}...${HEAD}`]: { status: 'diverged' } }, /does not hold/],
+    ['this job tested another tree', { [`/repos/${REPO}/git/commits/${MERGE}`]: merge({ tree: { sha: OTHER } }) }, /another tree/],
   ]) {
     const r = await decide(asJob, world(over));
     check(`${name}: tested in full`, r.tested === false && re.test(r.why));
