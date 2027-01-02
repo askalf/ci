@@ -1008,7 +1008,8 @@ if (!gitOk) {
       // A change that points it out of the tree is refused, never read.
       const repo2 = withTests();
       const relink = "import { rmSync, symlinkSync } from 'node:fs';\nrmSync('package.json');\nsymlinkSync('../outside.json', 'package.json');\n";
-      const w2 = world(repo2, { turns: [write, tool('fix_write', { path: 'relink.mjs', content: relink }), tool('fix_run', { command: 'node relink.mjs' }), describe, finish(), finish()] });
+      const w2 = world(repo2, { turns: [write, tool('fix_write', { path: 'relink.mjs', content: relink }), tool('fix_run', { command: 'node relink.mjs' }), describe,
+        finish({ summary: 'Moves `package.json` out of the tree.' }), finish({ summary: 'Moves `package.json` out of the tree.' })] });
       const { record: r2 } = await runBuild(w2.ctx);
       check('a change whose package.json links out of the tree cannot pass', r2.outcome === 'tests_failed' && /package\.json leads outside the checkout/.test(result(w2, 5)), `${r2.outcome} ${result(w2, 5).slice(0, 200)}`);
       done(w2, repo2);
