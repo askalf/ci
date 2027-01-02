@@ -4713,6 +4713,27 @@ console.log('\n  removed files in the file list');
   }
 }
 
+console.log('\n  a blocking finding that is dropped');
+{
+  const bad = { ...GOOD, quote: 'eval(userInput) runs here' };
+  const w = world({ turns: [submit({ ...APPROVE, findings: [bad] })] });
+  const r = await runReview(w.ctx);
+  check('an approval that carried a blocking finding with a quote not found twice asks for changes',
+    r.verdict === 'REQUEST_CHANGES' && w.calls.posted[0].event === 'REQUEST_CHANGES' && w.calls.posted[0].body.includes('could be grounded'));
+  const captured = world({ attributes: 'src/b.js redline-protected\n', turns: [submit({ ...APPROVE, findings: [{ ...GOOD, rule: 'ai-attribution' }] })] });
+  const rc = await runReview(captured.ctx);
+  check('and so does one whose blocking finding is dropped as wording on captured data', rc.verdict === 'REQUEST_CHANGES' && captured.calls.posted[0].event === 'REQUEST_CHANGES');
+  const minor = world({ turns: [submit({ ...APPROVE, findings: [{ ...bad, severity: 'minor' }] })] });
+  check('a dropped minor finding leaves the approval', (await runReview(minor.ctx)).verdict === 'APPROVE');
+}
+
+console.log('\n  what reads a dropped finding again');
+{
+  const w = world({ turns: [submit({ ...APPROVE, findings: [{ ...GOOD, quote: 'eval(userInput) runs here' }] })] });
+  await runReview(w.ctx);
+  check('a request made from a dropped finding says what reads the head again', w.calls.posted[0].body.includes('A push, or a dispatch with reread, reads it again.'));
+}
+
 rmSync(root, { recursive: true, force: true });
 rmSync(outside, { recursive: true, force: true });
 console.log(`\n  ${pass} pass, ${fail} fail`);

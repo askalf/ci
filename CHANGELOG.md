@@ -29,6 +29,8 @@ names the commit's date and the pull request it came from.
   than 3,000 files is no longer reviewed.
 - redline: the file list must be of the head being reviewed, for the review and for the post's
   rule on CI changes.
+- redline: a submission whose blocking finding is dropped asks for changes, whichever verdict it
+  came with.
 
 ## December 2026
 

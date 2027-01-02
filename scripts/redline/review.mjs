@@ -528,12 +528,12 @@ const DESCRIPTION_ONLY_NOTE_BEFORE_DOCS = 'The review asked for changes only for
  */
 const NOTE_FORMS = [
   /^\d+ finding\(s\) dropped: their quotes are not in the diff\.$/,
-  /^The review asked for changes but none of its blocking findings could be grounded in the diff\. Re-run the check\.$/,
+  /^The review asked for changes but none of its blocking findings could be grounded in the diff\. (?:Re-run the check|A push, or a dispatch with reread, reads it again)\.$/,
   /^\d+ finding\(s\) dropped: they are about the wording of captured data \([^\n]*\), which is copied in and never written by hand\.$/,
-  /^The review asked for changes but every blocking finding was about the wording of captured data\. Re-run the check\.$/,
+  /^The review asked for changes but every blocking finding was about the wording of captured data\. (?:Re-run the check|A push, or a dispatch with reread, reads it again)\.$/,
   /^\d+ finding\(s\) given as blocking (?:is|are) listed under Minor: (?:after \d+ rounds? of requested changes, )?(?:it names no|none names a) ground a review (?:here|still) blocks on\.$/,
 ];
-export const isRedlineNote = (text) => [DESCRIPTION_ONLY_NOTE, DESCRIPTION_ONLY_NOTE_BEFORE_DOCS, GROUNDS_ONLY_NOTE, GROUNDS_RERUN_NOTE].includes(text) || NOTE_FORMS.some((re) => re.test(String(text)));
+export const isRedlineNote = (text) => [DESCRIPTION_ONLY_NOTE, DESCRIPTION_ONLY_NOTE_BEFORE_DOCS, GROUNDS_ONLY_NOTE, GROUNDS_RERUN_NOTE, GROUNDS_RERUN_NOTE_BEFORE].includes(text) || NOTE_FORMS.some((re) => re.test(String(text)));
 
 // ---------- the grounds a finding blocks on ----------
 
@@ -630,7 +630,9 @@ export const GROUNDS_ONLY_NOTE = 'The review asked for changes only for findings
  * captured data). A dropped finding was never weighed, so the request stands and asks for a new
  * read, as it does when every blocking finding was dropped.
  */
-export const GROUNDS_RERUN_NOTE = 'The review asked for changes but every blocking finding was dropped or is listed under Minor. Re-run the check.';
+export const GROUNDS_RERUN_NOTE = 'The review asked for changes but every blocking finding was dropped or is listed under Minor. A push, or a dispatch with reread, reads it again.';
+/** GROUNDS_RERUN_NOTE as bodies posted before carry it: still a note to the fix lane. */
+const GROUNDS_RERUN_NOTE_BEFORE = 'The review asked for changes but every blocking finding was dropped or is listed under Minor. Re-run the check.';
 
 /**
  * The root .gitattributes of the pull request's base commit, '' when the base has none. The marks
@@ -3058,10 +3060,12 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
       }
       if (bad.length) {
         droppedBlocking ||= bad.some((f) => f.severity === 'blocking');
+        // A blocking finding that is dropped was never weighed, so it leaves no approval behind.
+        if (bad.some((f) => f.severity === 'blocking')) checked.review.verdict = 'REQUEST_CHANGES';
         checked.review.findings = checked.review.findings.filter((f) => !bad.includes(f));
         said.push(`${bad.length} finding(s) dropped: their quotes are not in the diff.`);
         if (checked.review.verdict === 'REQUEST_CHANGES' && !checked.review.findings.some((f) => f.severity === 'blocking')) {
-          said.push('The review asked for changes but none of its blocking findings could be grounded in the diff. Re-run the check.');
+          said.push('The review asked for changes but none of its blocking findings could be grounded in the diff. A push, or a dispatch with reread, reads it again.');
         }
       }
       // One repair round covers a wording finding on captured data and a finding there with no
@@ -3077,10 +3081,11 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
       const captured = capturedFindings(checked.review, protectedSet);
       if (captured.length) {
         droppedBlocking ||= captured.some((f) => f.severity === 'blocking');
+        if (captured.some((f) => f.severity === 'blocking')) checked.review.verdict = 'REQUEST_CHANGES';
         checked.review.findings = checked.review.findings.filter((f) => !captured.includes(f));
         said.push(`${captured.length} finding(s) dropped: they are about the wording of captured data (${[...new Set(captured.map((f) => f.file))].join(', ')}), which is copied in and never written by hand.`);
         if (checked.review.verdict === 'REQUEST_CHANGES' && !checked.review.findings.some((f) => f.severity === 'blocking')) {
-          said.push('The review asked for changes but every blocking finding was about the wording of captured data. Re-run the check.');
+          said.push('The review asked for changes but every blocking finding was about the wording of captured data. A push, or a dispatch with reread, reads it again.');
         }
       }
       // A blocking finding names a ground the host lists for this point of the pull request's
