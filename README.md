@@ -72,7 +72,7 @@ secrets ([Without a runner host](#without-a-runner-host)); the last three stay.
 | The credential file | `REDLINE_ENV_FILE` holds the endpoint's address and key and the model settings | the same section |
 | A reviewer account and its token | The review is posted as that account by `redline-post-verdict.yml`, on a GitHub-hosted runner, with the caller's `REDLINE_REVIEWER_TOKEN` secret | `sprayberry-redline` |
 | The post caller | The calling repository's `redline-post.yml` passes that secret | [Calling it](#calling-it) |
-| A ruleset that requires an approving review | The posted approval is what lets a pull request merge | [What holds a merge](#what-holds-a-merge) |
+| A ruleset that requires approving reviews | The posted approvals are what let a pull request merge | [What holds a merge](#what-holds-a-merge) |
 
 The inputs, each optional, with the value every askalf caller runs:
 
@@ -425,18 +425,23 @@ archived.
 
 ## What holds a merge
 
-This repository's ruleset on `main` requires one approving review of the latest push, resolved
-review threads, a linear history, and five checks: `test` (the Redline self-test), `verify pinned
-reviewer surface` (the truecopy gate), the two CodeQL `analyze` jobs and `public-text / check`. The review job itself is
-not a required check. What holds a pull request back is the review it posts: an approval from the
-reviewer account satisfies the required review, and a request for changes stops the merge until a
-new head is approved. The approval is the model's; no person signs off on each merge.
+This repository's ruleset on `main` requires two approving reviews of the latest push, with code
+owner review, resolved review threads, a linear history, and five checks: `test` (the Redline
+self-test), `verify pinned reviewer surface` (the truecopy gate), the two CodeQL `analyze` jobs and
+`public-text / check`. A new push dismisses earlier approvals. The two approvals come from Redline's
+reviewer account and, once Redline has approved the head, from its
+[second lens](scripts/redline/README.md#a-second-lens), which reads it again as a second account.
+The review job itself is not a required check. What holds a pull request back are the reviews it
+posts: the two accounts' approvals satisfy the rule, and a request for changes from either stops the
+merge until that account approves or the review is dismissed. Both approvals are a model's; no
+person signs off on each merge. A caller without a second lens gets one review from Redline, and its
+own ruleset decides how many approvals a merge needs.
 
 The review job stays unrequired on purpose. A pull request that changes a workflow runs its own
 workflow files, so it could make a check of that name pass; that is why the poster refuses such a
 head and only a dispatch on the default branch reviews it, and a dispatch run reports on the
 default branch, not on the pull request. Requiring the job would add nothing those heads cannot
-fake, and a transient failure of the pull_request run would hold a merge the posted review had
+fake, and a transient failure of the pull_request run would hold a merge the posted reviews had
 already approved. Actions here must be pinned to a full commit sha (the repository's
 `sha_pinning_required` setting), so no workflow run can resolve a moving tag.
 
