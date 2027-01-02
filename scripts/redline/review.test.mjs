@@ -481,7 +481,7 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = false, files = null, attributes = null, trust = null, body = 'Adds it.', headRepo = 'askalf/r', runs = [], artifacts = {}, zips = {}, compare = null, pins = null, association = null, served = null, commits = null, events = [], diff = null, counts, bases = [{ ref: 'main', sha: BASE }], laterReviews = [], repoInfo = { full_name: 'askalf/r', default_branch: 'main' }, prOver = {} } = {}) {
   const calls = { posted: [], model: [], keys: [], sleeps: 0 };
   // What the pull request counts of itself: counts as given, null for none, or else those of files when a list.
-  const prCounts = counts === null ? {} : counts ?? (Array.isArray(files) ? { changed_files: files.length, additions: files.reduce((n, f) => n + (Number.isInteger(f?.changes) ? f.changes : 0), 0), deletions: 0 } : {});
+  const prCounts = counts === null ? {} : counts ?? (Array.isArray(files) ? { changed_files: files.length, additions: files.reduce((n, f) => n + (Number.isInteger(f?.changes) ? f.changes : 0), 0), deletions: 0 } : { changed_files: 1 });
   let headReads = 0;
   const json = (body, status = 200, headers = {}) => ({ ok: status < 300, status, headers: new Headers(headers), json: async () => body, text: async () => JSON.stringify(body) });
   const fetch = async (url, init = {}) => {
@@ -1780,7 +1780,7 @@ globalThis.fetch = async (url, init = {}) => {
   const p = u.pathname;
   const first = u.searchParams.get('page') === '1';
   if (p.endsWith('/v1/messages')) return reply({ content: [{ type: 'tool_use', id: 's', name: 'redline_submit', input: ${JSON.stringify(APPROVE)} }] });
-  if (/\\/pulls\\/7$/.test(p)) return reply({ number: 7, state: 'open', draft: false, title: 'feat: add token', body: 'Adds it.', user: { login: 'askalf' }, head: { sha: process.env.HEAD_SHA, ref: 'feat/x', repo: { full_name: 'askalf/r' } }, base: { ref: process.env.STUB_MOVED && pulls++ ? 'release' : 'main', repo: { full_name: 'askalf/r' } } });
+  if (/\\/pulls\\/7$/.test(p)) return reply({ number: 7, state: 'open', draft: false, changed_files: 1, title: 'feat: add token', body: 'Adds it.', user: { login: 'askalf' }, head: { sha: process.env.HEAD_SHA, ref: 'feat/x', repo: { full_name: 'askalf/r' } }, base: { ref: process.env.STUB_MOVED && pulls++ ? 'release' : 'main', repo: { full_name: 'askalf/r' } } });
   if (p.endsWith('/files')) return reply(first ? [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: ${JSON.stringify(PATCH)} }] : []);
   return reply([]);
 };
@@ -4405,8 +4405,8 @@ console.log('\n  carried approval');
     const rm = await runReview({ ...missing.ctx, smallLines: 30 });
     check('a compare that gives one of the two files the pull request counts is not measured: the model reads the head', rm.outcome === 'posted' && missing.calls.model.length === 1 && missing.calls.headDiffs === 1);
     const uncounted = world(opts({ counts: null }));
-    const rc = await runReview({ ...uncounted.ctx, smallLines: 30 });
-    check('and so is the head of a pull request that gives no counts', rc.outcome === 'posted' && uncounted.calls.model.length === 1);
+    const rc = await throws(() => runReview({ ...uncounted.ctx, smallLines: 30 }));
+    check('a pull request that gives no counts is neither approved nor read', rc !== null && uncounted.calls.model.length === 0 && uncounted.calls.posted.length === 0);
     const unlisted = world(opts({ runs: [asRun], artifacts: { 11: { raw: {} } } }));
     const ru = await runReview({ ...unlisted.ctx, smallLines: 30 });
     check('and when a run\'s artifacts come back as no list at all', ru.outcome === 'posted' && unlisted.calls.model.length === 1 && (unlisted.calls.headDiffs ?? 0) === 0);
@@ -4563,7 +4563,7 @@ console.log('\n  carried approval');
     check('and so is a one-line change of package.json', rd.outcome === 'posted' && dep.calls.model.length === 1);
   }
   {
-    const { ctx, calls } = world(opts({ diff: [file('docs/b.md', 4), file('docs/c.md', 40)], counts: { changed_files: 2, additions: 44, deletions: 0 } }));
+    const { ctx, calls } = world(opts({ files: [file('docs/b.md', 4), file('docs/c.md', 2)], diff: [file('docs/b.md', 4), file('docs/c.md', 40)], counts: { changed_files: 2, additions: 44, deletions: 0 } }));
     const r = await runReview({ ...ctx, smallLines: 30 });
     check('the change is measured on the diff of the head, not on the PR\'s file list', r.outcome === 'posted' && calls.model.length === 1 && calls.headDiffs === 1);
     const down = world(opts({ diff: 502 }));
@@ -4682,6 +4682,15 @@ console.log('\n  the base a review was made against');
   const rs = await runReview(same.ctx);
   check('one for this base stands, and the copy keeps the base', rs.outcome === 'existing' && rs.record.base_ref === 'main');
   check('a verdict read back from a run keeps its base', verdictAsReview({ ...r.record, base_ref: 'main' }, { id: 1, url: 'u', at: '2026-11-08T02:00:00Z' }).base_ref === 'main');
+}
+
+console.log('\n  the file list against the pull request\'s count');
+{
+  for (const [name, over] of [['more files than were read', { counts: { changed_files: 3001 } }], ['no count at all', { counts: null }]]) {
+    const w = world({ ...over, turns: [submit(APPROVE)] });
+    const err = await throws(() => runReview(w.ctx));
+    check(`a pull request that gives ${name} is not approved`, /1 were read/.test(err?.message ?? '') && w.calls.model.length === 0 && w.calls.posted.length === 0);
+  }
 }
 
 rmSync(root, { recursive: true, force: true });

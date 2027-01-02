@@ -3156,6 +3156,8 @@ export async function runReview(ctx) {
   // Redline's verdicts so far: the posted reviews, and the runs' artifacts for the heads nothing
   // was posted at (every head, on a private repository).
   const files = await ghAll(ctx, `/repos/${repo}/pulls/${n}/files`);
+  // Nothing is approved on part of a change. GitHub lists at most 3,000 files.
+  if (files.length !== pr.changed_files) throw new Error(`the pull request counts ${pr.changed_files ?? 'no'} changed files and ${files.length} were read, so the change is not reviewed whole`);
   const commits = await ghAll(ctx, `/repos/${repo}/pulls/${n}/commits`, 3);
   const postedReviews = await ghAll(ctx, `/repos/${repo}/pulls/${n}/reviews`);
   // Whether another run of this PR is still running, for the approval of a small

@@ -25,6 +25,8 @@ names the commit's date and the pull request it came from.
   verdict names its current base. A base change during a review leaves no verdict, and the run
   fails so that it is dispatched again. Events that cannot all be read fail the run before any model
   call.
+- redline: a pull request is reviewed only when the files read number what it counts itself. One of more
+  than 3,000 files is no longer reviewed.
 
 ## December 2026
 
