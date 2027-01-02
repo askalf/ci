@@ -523,7 +523,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
     if (p.endsWith('/contents/.gitattributes')) return attributes === null ? json({ message: 'Not Found' }, 404) : json({ type: 'file', encoding: 'base64', content: Buffer.from(attributes).toString('base64') });
     if (p.endsWith('/files')) return json(u.searchParams.get('page') === '1' ? (files ?? [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: PATCH }]) : []);
     if (p.endsWith('/commits')) return json(u.searchParams.get('page') === '1' ? (commits ?? [{ sha: HEAD, commit: { message: 'feat: add token' } }]) : []);
-    if (/\/issues\/7\/events$/.test(p)) { const page = Number(u.searchParams.get('page')); return typeof events === 'number' ? json({ message: 'down' }, events) : json(events.slice((page - 1) * 100, page * 100)); }
+    if (/\/issues\/7\/events$/.test(p)) { const page = Number(u.searchParams.get('page')); const rows = typeof events === 'function' ? events(calls.eventReads = (calls.eventReads ?? 0) + 1) : events; return typeof rows === 'number' ? json({ message: 'down' }, rows) : json(rows.slice((page - 1) * 100, page * 100)); }
     if (p.endsWith('/actions/workflows/redline.yml/runs') && runs) {
       // runs as { raw }: that answer as it is, for a listing that is no list.
       if (!Array.isArray(runs)) return json(runs.raw);
@@ -1630,7 +1630,7 @@ console.log('\n  the verdict file');
   check('the record is the posted review exactly', v.event === calls.posted[0].event && v.body === calls.posted[0].body && v.head_sha === calls.posted[0].commit_id);
   check('the record names the repo, PR and head', v.version === VERDICT_VERSION && v.repo === 'askalf/r' && v.pr === 7 && v.head_sha === HEAD);
   check('the record passes the schema', verdictProblem(v) === null && Array.isArray(v.comments) && v.comments.length === 0);
-  check('the record has exactly the contract keys', Object.keys(v).sort().join() === 'body,comments,event,head_sha,posted,pr,repo,version');
+  check('the record has exactly the contract keys', Object.keys(v).sort().join() === 'base_ref,body,comments,event,head_sha,posted,pr,repo,version');
 }
 {
   const { ctx, calls } = world({ turns: [submit(APPROVE)] });
@@ -1773,13 +1773,14 @@ console.log('\n  CLI');
   const stub = join(dir, 'stub.cjs');
   writeFileSync(stub, `const { appendFileSync } = require('node:fs');
 const reply = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+let pulls = 0;
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(String(url));
   appendFileSync(process.env.STUB_LOG, JSON.stringify({ path: u.pathname, body: init.body ?? null }) + '\\n');
   const p = u.pathname;
   const first = u.searchParams.get('page') === '1';
   if (p.endsWith('/v1/messages')) return reply({ content: [{ type: 'tool_use', id: 's', name: 'redline_submit', input: ${JSON.stringify(APPROVE)} }] });
-  if (/\\/pulls\\/7$/.test(p)) return reply({ number: 7, state: 'open', draft: false, title: 'feat: add token', body: 'Adds it.', user: { login: 'askalf' }, head: { sha: process.env.HEAD_SHA, ref: 'feat/x', repo: { full_name: 'askalf/r' } }, base: { ref: 'main', repo: { full_name: 'askalf/r' } } });
+  if (/\\/pulls\\/7$/.test(p)) return reply({ number: 7, state: 'open', draft: false, title: 'feat: add token', body: 'Adds it.', user: { login: 'askalf' }, head: { sha: process.env.HEAD_SHA, ref: 'feat/x', repo: { full_name: 'askalf/r' } }, base: { ref: process.env.STUB_MOVED && pulls++ ? 'release' : 'main', repo: { full_name: 'askalf/r' } } });
   if (p.endsWith('/files')) return reply(first ? [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: ${JSON.stringify(PATCH)} }] : []);
   return reply([]);
 };
@@ -1815,6 +1816,8 @@ globalThis.fetch = async (url, init = {}) => {
   const bad = stubbed('bad', { REDLINE_CONTEXT_FILE: join(dir, 'bad.json') });
   check('a .json REDLINE_CONTEXT_FILE that is not context in parts: exit 2, the error names the variable and the file, before any request',
     bad.status === 2 && /::error::REDLINE_CONTEXT_FILE: .*bad\.json is not context in parts/.test(bad.stderr) && bad.calls.length === 0);
+  const moved = stubbed('moved', { STUB_MOVED: '1', REDLINE_DRY_RUN: '' });
+  check('a base changed during the review: exit 2, so the run is not counted as a verdict', moved.status === 2 && moved.stdout.includes('Redline skipped: the base of the pull request changed during the review'), `${moved.status} ${moved.stderr}`);
   rmSync(dir, { recursive: true, force: true });
 }
 
@@ -2813,7 +2816,7 @@ console.log('\n  earlier verdicts from the runs, and the round cap');
   check('no default branch known: nothing is trusted', reviewRunsOf([run(1)], { repo: 'askalf/r', pr: 7, defaultBranch: '' }).length === 0);
   check('stripComments removes a marker a single pass would leave behind', stripComments('a<!<!---->-- x -->b') === 'ab' && stripComments('plain') === 'plain' && stripComments(undefined) === '');
   check('roundCapOf: a count, 0 for none, the default otherwise', roundCapOf('2') === 2 && roundCapOf('0') === 0 && roundCapOf(undefined) === DEFAULT_ROUND_CAP && roundCapOf('many') === DEFAULT_ROUND_CAP && roundCapOf('-1') === DEFAULT_ROUND_CAP && DEFAULT_ROUND_CAP === 4);
-  const vr = (head, event = 'REQUEST_CHANGES', body = `asked at ${head.slice(0, 7)}`) => ({ version: 1, repo: 'askalf/r', pr: 7, head_sha: head, event, body, comments: [], posted: false });
+  const vr = (head, event = 'REQUEST_CHANGES', body = `asked at ${head.slice(0, 7)}`) => ({ version: 1, repo: 'askalf/r', pr: 7, head_sha: head, base_ref: 'main', event, body, comments: [], posted: false });
   const asReview = verdictAsReview(vr(sha(1)), { id: 1, url: 'u1', at: '2026-11-08T01:00:00Z' });
   check('verdictAsReview: the reviewer, the state, the head, the body and the run', asReview.user.login === REVIEWER_LOGIN && asReview.state === 'CHANGES_REQUESTED' && asReview.commit_id === sha(1) && asReview.body === 'asked at 1111111' && asReview.html_url === 'u1' && asReview.from_run === 1);
   const postedRow = (head, state, at) => ({ user: { login: REVIEWER_LOGIN }, state, commit_id: head, body: `posted ${state}`, submitted_at: at });
@@ -4046,8 +4049,6 @@ console.log('\n  carried approval');
     ['a merge message naming a branch git cannot have', { world: { commits: [atA, { ...merge, commit: { ...merge.commit, message: "Merge branch 'main with changes to billing' into feat/x" } }] } }],
     ['a stacked pull request moved onto main before its parent landed', { world: { events: [{ event: 'labeled' }, { event: 'base_ref_changed' }] } }],
     ['a base branch rewritten', { world: { events: [{ event: 'base_ref_force_pushed' }] } }],
-    ['events that cannot be read', { world: { events: 500 } }],
-    ['more events than are read', { world: { events: Array.from({ length: 1000 }, () => ({ event: 'labeled' })) } }],
     ['a merged commit that is not on the base branch', { onBase: { status: 'diverged', files: [] } }],
     ['a tree that is not the clean merge (an edit moved, or a file added)', { tree: 'e'.repeat(40) }],
     ['a merge that cannot be made clean, or fetched', { tree: null }],
@@ -4059,6 +4060,11 @@ console.log('\n  carried approval');
     const r = await runReview(ctx);
     check(`no carry for ${name}: the head is read`, r.outcome === 'posted' && calls.model.length === 1 && !calls.posted[0].body.startsWith(CARRIED_APPROVAL)
       && (name.startsWith('a head last judged') ? !logged.some((l) => l.startsWith('no approval carried')) : logged.some((l) => l.startsWith('no approval carried: '))));
+  }
+  for (const [name, events] of [['events that cannot be read', 500], ['more events than are read', Array.from({ length: 1000 }, () => ({ event: 'labeled' }))]]) {
+    const { ctx, calls } = setup({ world: { events } });
+    const err = await throws(() => runReview(ctx));
+    check(`${name}: the run fails before a carry or a model call`, /events could not be read/.test(err?.message ?? '') && calls.posted.length === 0 && calls.model.length === 0);
   }
   {
     const { ctx, calls } = setup({ world: { heads: [HEAD, 'e'.repeat(40)] } });
@@ -4642,6 +4648,40 @@ console.log('\n  carried approval');
       err === 'page 1 of /repos/askalf/r/pulls/7/reviews is no list' && blank.calls.posted.length === 0 && blank.calls.model.length === 0);
     check('a head that moved while the change was measured gets no approval', r.outcome === 'skipped' && r.reason === 'head moved to 6666666 while the change was measured' && calls.posted.length === 0 && calls.model.length === 0);
   }
+}
+
+console.log('\n  the base a review was made against');
+{
+  const RELEASE = { ref: 'release', sha: BASE };
+  const unposted = world({ turns: [submit(APPROVE)] });
+  const r = await runReview({ ...unposted.ctx, reviewToken: '' });
+  check('the verdict records the base branch it was reviewed against', r.record?.base_ref === 'main' && verdictProblem(r.record) === null);
+
+  const moved = world({ bases: [{ ref: 'main', sha: BASE }, RELEASE], turns: [submit(APPROVE)] });
+  const rm = await runReview(moved.ctx);
+  check('a base changed during the review: nothing is posted or recorded',
+    rm.outcome === 'skipped' && rm.reason.startsWith('the base of the pull request changed during the review') && moved.calls.posted.length === 0 && !rm.record);
+  for (const event of ['base_ref_changed', 'base_ref_force_pushed', 'automatic_base_change_succeeded']) {
+    const back = world({ events: (read) => (read === 1 ? [] : [{ event }]), turns: [submit(APPROVE)] });
+    const rb = await runReview(back.ctx);
+    check(`and so when it reads the same again but the events hold a new ${event}`, rb.outcome === 'skipped' && back.calls.posted.length === 0 && !rb.record);
+  }
+  const earlier = world({ events: [{ event: 'base_ref_changed' }], turns: [submit(APPROVE)] });
+  check('a base changed before the review began is no reason to skip it', (await runReview(earlier.ctx)).outcome === 'posted');
+  const down = world({ events: 500, turns: [submit(APPROVE)] });
+  const err = await throws(() => runReview(down.ctx));
+  check('events that cannot be read: the run fails before any model call', /events could not be read/.test(err?.message ?? '') && down.calls.model.length === 0 && down.calls.posted.length === 0);
+
+  const fromRun = (over) => ({ user: { login: REVIEWER_LOGIN }, state: 'APPROVED', commit_id: HEAD, body: 'Approved.', submitted_at: '2026-11-08T02:00:00Z', from_run: 5, ...over });
+  for (const [name, over] of [['another base', { base_ref: 'release' }], ['no base', {}]]) {
+    const w = world({ reviews: [fromRun(over)], turns: [submit(APPROVE)] });
+    const got = await runReview(w.ctx);
+    check(`an approval an earlier run left at this head for ${name} does not stand: the head is read`, got.outcome === 'posted' && w.calls.model.length === 1);
+  }
+  const same = world({ reviews: [fromRun({ base_ref: 'main' })] });
+  const rs = await runReview(same.ctx);
+  check('one for this base stands, and the copy keeps the base', rs.outcome === 'existing' && rs.record.base_ref === 'main');
+  check('a verdict read back from a run keeps its base', verdictAsReview({ ...r.record, base_ref: 'main' }, { id: 1, url: 'u', at: '2026-11-08T02:00:00Z' }).base_ref === 'main');
 }
 
 rmSync(root, { recursive: true, force: true });

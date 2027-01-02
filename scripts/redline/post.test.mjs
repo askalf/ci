@@ -81,7 +81,7 @@ function makeZip(name, text, deflate = true) {
 }
 
 const verdict = (over = {}) => ({
-  version: 1, repo: REPO, pr: 5, head_sha: HEAD, event: 'APPROVE', body: 'Looks right.',
+  version: 1, repo: REPO, pr: 5, head_sha: HEAD, base_ref: 'main', event: 'APPROVE', body: 'Looks right.',
   comments: [], posted: false, ...over,
 });
 
@@ -258,7 +258,7 @@ console.log('\n  the rules');
   check('rule 3 refuses a pin patch to another sha', r3({ patch: pinPatch(X, Y) })?.action === 'refuse');
   check('rule 3 waits on an unread caller', r3({ caller: null })?.action === 'retry');
   const r4 = (o = {}, v = verdict()) => ruleVerdictMatches({
-    repo: REPO, pr: 5, prHead: HEAD, run,
+    repo: REPO, pr: 5, prHead: HEAD, baseRef: 'main', run,
     artifact: { runId: RUN_ID, headSha: HEAD, expired: false, sizeInBytes: 500 }, verdictText: JSON.stringify(v), ...o,
   });
   check('rule 4 posts the verdict at the head', r4().action === 'post' && r4().review.commit_id === HEAD && r4().review.event === 'APPROVE');
@@ -448,7 +448,7 @@ console.log('\n  postRun, pull_request');
   const wr = world({ verdict: small, pr: retargeted, prs: [retargeted] });
   const outR = await postRun(wr.ctx);
   check('one whose pull request was retargeted after the record was written, before the post read it, is not posted',
-    outR[0].outcome === 'skipped' && /not the one the small change was measured on/.test(outR[0].reason) && wr.posts().length === 0);
+    outR[0].outcome === 'refused' && /approves against main, and the PR's base is feature/.test(outR[0].reason) && wr.posts().length === 0);
   const wc = world({ verdict: small, prs: [{ ...pr, base: { ref: 'main', sha: BASE_LATER } }] });
   check('nor one whose base moved to another commit', (await postRun(wc.ctx))[0].outcome === 'skipped' && wc.posts().length === 0);
   const unnamed = verdict({ body: renderSmallApprovalBody({ lines: 3, files: 1, limit: 30, base: measured }, HEAD).replace(/<!-- redline:base=[^>]*-->\n/, '') });
@@ -701,6 +701,21 @@ console.log('\n  redline-post-verdict.yml');
       key({ EVENT: 'workflow_dispatch', HEAD_SHA: MAIN, TITLE: `Redline review ${REPO}#5 @ ${HEAD}\nhead=evil` }) === 'run-77');
     rmSync(d, { recursive: true, force: true });
   }
+}
+
+console.log('\n  the base an approval was given for');
+{
+  for (const [name, run] of [['pull_request', prRunRaw()], ['dispatched', dispatchRunRaw()]]) {
+    for (const [what, v, why] of [['another base', verdict({ base_ref: 'release' }), /release/], ['no base', verdict({ base_ref: undefined }), /no named base/]]) {
+      const w = world({ run, verdict: v });
+      const out = await postRun(w.ctx);
+      check(`a ${name} run's approval that names ${what} is not posted`, out[0].outcome === 'refused' && why.test(out[0].reason) && w.posts().length === 0);
+    }
+    const ok = world({ run });
+    check(`a ${name} run's approval that names the PR's base is posted`, (await postRun(ok.ctx))[0].outcome === 'posted' && ok.posts().length === 1);
+  }
+  const asks = world({ run: prRunRaw({ conclusion: 'failure' }), verdict: verdict({ event: 'REQUEST_CHANGES', base_ref: undefined }) });
+  check('a request for changes that names no base is still posted', (await postRun(asks.ctx))[0].outcome === 'posted');
 }
 
 console.log(`\n  ${pass} passed, ${fail} failed`);

@@ -28,7 +28,8 @@
 //      the uses line, which the run's copy did, must number at least one and all set redline-ref X.
 //   4. The run's redline-verdict artifact holds a verdict.json (version 1) for this repository, PR
 //      and head, with posted: false, whose event agrees with the run's conclusion (APPROVE exactly
-//      when the run succeeded).
+//      when the run succeeded). An APPROVE also names the base it was reviewed against (base_ref),
+//      and that is the PR's base.
 //   5. sprayberry-redline has no review at the head yet.
 // A dispatched run (a workflow_dispatch of redline.yml on the default branch by the dispatch account,
 // askalf unless the caller passes dispatch-actor, for a head the
@@ -338,7 +339,7 @@ export function rulePinnedOnMain({ run, caller, where, patch, pinCompare }) {
 }
 
 /** Rule 4. On success, the review to post. `lens` is LENS: '' for Redline's verdict, 'second' for the second lens's. */
-export function ruleVerdictMatches({ repo, pr, prHead, run, artifact, verdictText, lens = LENS }) {
+export function ruleVerdictMatches({ repo, pr, prHead, baseRef, run, artifact, verdictText, lens = LENS }) {
   if (lens && String(run.conclusion ?? '') !== 'success') return skip(`run ${run.id} concluded ${run.conclusion || 'nothing'}: the second lens reads only a head the first review approved`);
   if (!artifact) return lens ? skip(`run ${run.id} has no ${VERDICT_ARTIFACT} artifact: the second lens left no verdict`) : refuse(`run ${run.id} has no ${VERDICT_ARTIFACT} artifact`);
   if (artifact.runId !== run.id || artifact.headSha !== run.headSha) return refuse(`the ${VERDICT_ARTIFACT} artifact is not from run ${run.id} at ${short(run.headSha)}`);
@@ -354,6 +355,7 @@ export function ruleVerdictMatches({ repo, pr, prHead, run, artifact, verdictTex
   // the head its title names. A pull_request run is at the PR head already (rule 1).
   if (v.head_sha !== prHead) return refuse(`${VERDICT_FILE} is for ${short(v.head_sha)}`);
   if (v.posted !== false) return refuse('the review job posted this verdict itself');
+  if (v.event === 'APPROVE' && v.base_ref !== baseRef) return refuse(`${VERDICT_FILE} approves against ${v.base_ref ?? 'no named base'}, and the PR's base is ${baseRef}`);
   const conclusion = String(run.conclusion ?? '');
   if (conclusion !== 'success' && conclusion !== 'failure') return refuse(`run ${run.id} concluded ${conclusion || 'nothing'}`);
   if (!lens && (v.event === 'APPROVE') !== (conclusion === 'success')) return refuse(`${VERDICT_FILE} says ${v.event} but run ${run.id} concluded ${conclusion}`);
@@ -638,7 +640,7 @@ async function decideAndPost(ctx, run, number, mode, defaultBranch, reread) {
 
   const verdict = await readVerdict(ctx, run);
   if (verdict.action) return end(verdict);
-  d = ruleVerdictMatches({ repo: ctx.repo, pr: number, prHead: facts.prHead, run, ...verdict });
+  d = ruleVerdictMatches({ repo: ctx.repo, pr: number, prHead: facts.prHead, baseRef: String(pr.base?.ref ?? ''), run, ...verdict });
   if (d.action !== 'post') return end(d);
   // Read again at the last moment: another post may have landed, or the PR moved, while this one read.
   const again = await reviewsNow(isSmallApproval({ user: { login: REVIEWER_LOGIN }, state: 'APPROVED', body: d.review.body }) && d.review.event === 'APPROVE');
