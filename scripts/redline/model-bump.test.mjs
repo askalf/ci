@@ -103,7 +103,7 @@ function fakeGitHub({ now, runs = {}, artifacts = {}, zips = {}, files = {}, bra
     }
     if ((m = /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/artifacts$/.exec(p))) return json({ artifacts: artifacts[m[1]] ?? [] });
     if ((m = /^\/repos\/[^/]+\/[^/]+\/actions\/artifacts\/(\d+)\/zip$/.exec(p))) return new Response(zips[m[1]], { status: 200 });
-    if (p === '/repos/o/pins') return json({ default_branch: 'main' });
+    if (/^\/repos\/[^/]+\/[^/]+$/.test(p)) return json({ default_branch: 'main' });
     if (p === '/repos/o/pins/git/ref/heads/main') return json({ object: { sha: 'base000' } });
     if (p === '/repos/o/pins/git/ref/heads/redline/model-bump') return branchExists ? json({ object: { sha: 'old' } }) : json({ message: 'Not Found' }, 404);
     if (p === '/repos/o/pins/git/commits/base000') return json({ tree: { sha: 'tree-base' } });
@@ -124,7 +124,7 @@ function fakeGitHub({ now, runs = {}, artifacts = {}, zips = {}, files = {}, bra
 
 const NOW = Date.parse('2026-11-21T12:00:00Z');
 const rec = (lens, catalog = SEAT) => JSON.stringify({ version: 1, lens, catalog, pins: {}, tracks: {}, newest: {}, behind: [] });
-const run = (id, hoursAgo) => ({ id, html_url: `https://github.com/r/r/actions/runs/${id}`, created_at: new Date(NOW - hoursAgo * 3_600_000).toISOString() });
+const run = (id, hoursAgo) => ({ id, event: 'workflow_dispatch', head_branch: 'main', html_url: `https://github.com/r/r/actions/runs/${id}`, created_at: new Date(NOW - hoursAgo * 3_600_000).toISOString() });
 
 console.log('\n  newestRecord: the newest usable models record');
 {
@@ -140,6 +140,15 @@ console.log('\n  newestRecord: the newest usable models record');
   check('a record with an empty list is no record', (await newestRecord(empty.ctx, { repo: 'r/r', artifact: 'redline-models' })) === null);
   const old = fakeGitHub({ now: NOW, runs: { 'r/r': [run(6, 24 * 8)] }, artifacts: { 6: [{ id: 61, name: 'redline-models' }] }, zips: { 61: makeZip('models.json', rec('first')) } });
   check('a record older than the age limit is no record', (await newestRecord(old.ctx, { repo: 'r/r', artifact: 'redline-models' })) === null && RECORD_MAX_AGE_MS === 7 * 86_400_000);
+}
+
+{
+  const runs = [{ ...run(7, 1), event: 'pull_request', head_branch: 'feature' }, { ...run(8, 1), event: 'pull_request' }, { ...run(9, 1), head_branch: 'feature' }, { ...run(10, 2), event: 'schedule' }];
+  const artifacts = Object.fromEntries(runs.map((r) => [r.id, [{ id: r.id * 10, name: 'redline-models' }]]));
+  const zips = Object.fromEntries(runs.map((r) => [r.id * 10, makeZip('models.json', rec('first'))]));
+  const { ctx } = fakeGitHub({ now: NOW, runs: { 'r/r': runs }, artifacts, zips });
+  const found = await newestRecord(ctx, { repo: 'r/r', artifact: 'redline-models' });
+  check('only a dispatched or scheduled run on the default branch gives a record', found?.run.id === 10);
 }
 
 console.log('\n  the pull request\'s title and body');

@@ -413,7 +413,7 @@ a dated snapshot (`claude-opus-5-5-20261001`) or a variant (`gpt-6.2-sol-mini`) 
 
 Every six hours, and on dispatch, `redline-model-bump.yml` reads the newest `redline-models` record
 from this repository's Redline runs and the newest `redline-models-second` record from
-`RECORDS_SECOND`'s. A record older than seven days, or one with an empty list, is passed over. It
+`RECORDS_SECOND`'s, each from a dispatched or scheduled run on that repository's default branch. A record older than seven days, or one with an empty list, is passed over. It
 then reads each lens's pins file on the pins repository's default branch
 (`deploy/redline/redline-models.env`, `deploy/redline/redline-second-models.env`) and moves every
 pin with a `<KEY>_TRACKS` line to the newest id of that family in the record's list. A key on more

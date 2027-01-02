@@ -11,6 +11,10 @@ commit sha (a tag can move, a sha cannot); the tag and its release say which cha
 is, and give tools that track releases something to follow. Until then, a caller's pin comment
 names the commit's date and the pull request it came from.
 
+## January 2027
+- redline: the model bump takes a models record only from a dispatched or scheduled run on the
+  default branch.
+
 ## December 2026
 
 - A re-read lifts the round cap for two more rounds, not for ever. Once a pull request has had its
