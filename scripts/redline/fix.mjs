@@ -82,7 +82,7 @@
 //     `not ok`, jest/vitest `FAIL`). The names are for reading only: the gate is the exit code.
 //   - The commit is authored and committed as askalf; its message is one sanitised subject line
 //     and no body, checked for trailers before the bundle is written. The review it answers is
-//     the run's `review` input.
+//     the run's `review` input, and it is the reviewer's (REDLINE_REVIEWER_LOGIN).
 //   - The model key is read from FIX_ENV_FILE and sent in a header; it is never printed and never
 //     in argv. With DARIO_SOCKET there is no key: dario's key socket is the credential, and the run
 //     account must not be able to connect to it. The only HTTP made is to api.github.com (reads)
@@ -110,7 +110,7 @@ import { join, resolve, relative, dirname, basename, sep, posix } from 'node:pat
 import { tmpdir, userInfo } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { parseEnvFile, readPrompt, safePath, runTool as readTool, rejectsForcedToolChoice, metaPhrase, gh, ghAll, callModelWith, buildDiff, OutOfTime, darioAccess, withDarioSocket, PROTECTED_ATTR, protectedFromCheckAttr, trustBoundary, renderBody, isRedlineNote } from './review.mjs';
+import { parseEnvFile, readPrompt, safePath, runTool as readTool, rejectsForcedToolChoice, metaPhrase, gh, ghAll, callModelWith, buildDiff, OutOfTime, darioAccess, withDarioSocket, PROTECTED_ATTR, protectedFromCheckAttr, trustBoundary, renderBody, isRedlineNote, REVIEWER_LOGIN } from './review.mjs';
 import { earlierReview } from './local.mjs';
 export { PROTECTED_ATTR, protectedFromCheckAttr };
 
@@ -649,14 +649,15 @@ export function safeWritePath(root, p, github = new Set(), lane = 'fix lane') {
 }
 
 /**
- * Which changed paths become the commit. Everything the checkout shows as changed is staged
- * (`git add -A`) except: paths under .github/ that are not in `github` (editableGithub's set; null
+ * Which changed paths become the commit. Of everything the checkout shows as changed, these are
+ * left out: paths under .github/ that are not in `github` (editableGithub's set; null
  * leaves out every path there), a .gitattributes, paths marked redline-protected (`protectedSet`),
  * files over LIMITS.fileBytes, and paths the install step dirtied that the model did not write (a
- * lockfile rewritten by npm is not the fix). `work` names what the run produces in that last
- * reason. Pure: `sizeOf(path)` supplies sizes. Returns { keep, skipped: [{ path, why }] }.
+ * lockfile rewritten by npm is not the fix), and paths `carried` does not take: the commit holds the
+ * files the model wrote with its tools and those its summary names. `work` names what the run
+ * produces in the reasons. Pure: `sizeOf(path)` supplies sizes. Returns { keep, skipped: [{ path, why }] }.
  */
-export function stageable(paths, { installDirty = [], written = new Set(), sizeOf = () => 0, protectedSet = new Set(), github = new Set(), work = 'fix' } = {}) {
+export function stageable(paths, { installDirty = [], written = new Set(), carried = () => true, sizeOf = () => 0, protectedSet = new Set(), github = new Set(), work = 'fix' } = {}) {
   const keep = [];
   const skipped = [];
   for (const p of paths) {
@@ -664,10 +665,17 @@ export function stageable(paths, { installDirty = [], written = new Set(), sizeO
     else if (/(?:^|\/)\.gitattributes$/.test(p)) skipped.push({ path: p, why: 'a .gitattributes' });
     else if (protectedSet.has(p)) skipped.push({ path: p, why: `marked ${PROTECTED_ATTR}` });
     else if (installDirty.includes(p) && !written.has(p)) skipped.push({ path: p, why: `changed by the install, not by the ${work}` });
+    else if (!carried(p)) skipped.push({ path: p, why: `not written by the ${work}, nor named in its summary` });
     else if (sizeOf(p) > LIMITS.fileBytes) skipped.push({ path: p, why: `larger than ${LIMITS.fileBytes} bytes` });
     else keep.push(p);
   }
   return { keep, skipped };
+}
+
+/** Whether `text` gives `path` whole, not as part of a longer path or word. Pure. */
+export function namesPath(text, path) {
+  const literal = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\w./-])(?:\\.\\/)?${literal}(?![\\w/-]|\\.\\w)`).test(String(text));
 }
 
 // ---------- public text ----------
@@ -1781,6 +1789,7 @@ async function answerReview(ctx) {
   if (pr.head.repo?.full_name !== repo) return refuse('fork pull requests are not fixed here');
   if (DEPENDABOT_AUTHOR.test(String(pr.user?.login ?? ''))) return refuse('Dependabot pull requests are not fixed here: the tests would load the new package version beside this run\'s credentials');
   const reviewRow = await gh(ctx, `/repos/${repo}/pulls/${n}/reviews/${ref.id}`);
+  if (String(reviewRow.user?.login ?? '').toLowerCase() !== REVIEWER_LOGIN) return refuse(`the review is not by ${REVIEWER_LOGIN}, so it is not answered`);
   if (reviewRow.state !== 'CHANGES_REQUESTED') return refuse(`the review is ${reviewRow.state}, not CHANGES_REQUESTED`);
   if (reviewRow.commit_id !== headSha) return refuse(`the review is at ${reviewRow.commit_id}, not at the head`);
   const comments = await ghAll(ctx, `/repos/${repo}/pulls/${n}/reviews/${ref.id}/comments`, 3);
@@ -2099,11 +2108,14 @@ export async function workCheckout(ctx, job) {
     // A command may have staged or committed on its own, so HEAD and the index go back to the
     // start commit first (the working tree is kept): every check, the test gate in finalize
     // included, sees all of the change against the start commit, and the commit is the whole of it.
+    // finish_fix's summary, once given: a file a command changed is carried only when it names it.
+    let answer = '';
+    const carried = (p) => written.has(p) || namesPath(answer, p);
     const sizeOf = (p) => { try { return statSync(join(root, p)).size; } catch { return 0; } };
     const staged = () => {
       git(root, genv, ['reset', '-q', start]);
       const changed = changedPaths(root, genv);
-      return stageable(changed, { installDirty, written, sizeOf, protectedSet: protectedPaths(attrs, changed), github, work: words.work });
+      return stageable(changed, { installDirty, written, carried, sizeOf, protectedSet: protectedPaths(attrs, changed), github, work: words.work });
     };
     // The kept paths staged as one tree, the candidate the commit would be: its id, and the paths.
     const candidate = () => {
@@ -2276,7 +2288,7 @@ export async function workCheckout(ctx, job) {
         if (marked.has(rel) || marked.has(landing)) return { error: `error: ${landing} is marked ${PROTECTED_ATTR} in .gitattributes: it is captured data and is never edited here. Leave it as it is and say in the summary that ${words.protectedNote}` };
         const now = staged().keep;
         if (!now.includes(rel) && now.length >= LIMITS.files) return { error: `error: the ${words.work} already changes ${now.length} files, the limit; no further file is written` };
-        return { abs, rel };
+        return { abs, rel, landing };
       };
       if (name === 'fix_edit') {
         // The tool arguments are the model's: a missing new_text is an error, never a deletion.
@@ -2333,7 +2345,7 @@ export async function workCheckout(ctx, job) {
           const next = Buffer.from(nextText, 'utf8');
           if (next.length > LIMITS.fileBytes) return `error: the file would be larger than ${LIMITS.fileBytes} bytes`;
           writeWhole(t.abs, t.rel, next, writeIo);
-          written.add(t.rel);
+          written.add(t.rel).add(t.landing);
           const from = text.slice(0, at).split('\n').length;
           return `edited ${t.rel}: lines ${from}-${from + oldText.split('\n').length - 1} replaced by ${newText.split('\n').length} line(s); the file has ${nextText.split('\n').length} lines`;
         } catch (e) {
@@ -2363,7 +2375,7 @@ export async function workCheckout(ctx, job) {
           }
           mkdirSync(dirname(t.abs), { recursive: true });
           writeWhole(t.abs, t.rel, content, writeIo);
-          written.add(t.rel);
+          written.add(t.rel).add(t.landing);
           return `wrote ${t.rel} (${content.split('\n').length} lines)`;
         } catch (e) {
           if (e instanceof WriteFailed) throw e;
@@ -2516,6 +2528,7 @@ export async function workCheckout(ctx, job) {
       const checked = checkFinish(input, job.subject);
       if (checked.error) return checked;
       if (checked.sub.outcome === 'refused') return { sub: checked.sub };
+      answer = checked.sub.summary;
       // Where a change needs a description of its own, one that comes without is sent back once.
       if (job.describe.required && description === null && !askedToDescribe && staged().keep.length) {
         askedToDescribe = true;
@@ -2591,7 +2604,8 @@ export async function workCheckout(ctx, job) {
       if (f.error) return refuse(`the candidate could not be finished: ${f.error}`, { turns: r.turns });
       loop = { turns: r.turns, sub: f.sub };
     } else {
-      const brief = job.brief({ plan, installNote, githubFiles: github ? [...github].sort() : [], attrs, git: (args) => git(root, genv, args) });
+      const brief = `${job.brief({ plan, installNote, githubFiles: github ? [...github].sort() : [], attrs, git: (args) => git(root, genv, args) })}\n\n`
+        + 'The commit carries the files you write with fix_edit and fix_write. A file a command changed or created is carried only when your summary gives its path.';
       try {
         loop = await runLoop({
           call: (messages, toolChoice) => (calls++, callModelWith(ctx, { system: ctx.system, messages, tools: job.tools, toolChoice, maxTokens: LIMITS.maxTokens, timeoutMs: LIMITS.modelTimeoutMs, deadline, effort: job.effort })),

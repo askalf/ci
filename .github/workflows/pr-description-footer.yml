@@ -48,10 +48,7 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-
+      # node is the runner's own, as in the model bump.
       - name: Strip the footer
         env:
           # GITHUB_REPOSITORY the runner already sets.

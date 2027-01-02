@@ -9,7 +9,7 @@ import { createServer as createNetServer } from 'node:net';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  parseReviewUrl, parseReviewBody, inlineItems, formatFinding, detectRunner, allowedCommands, allowedArgv, safeWritePath, stageable, editableGithub, LANE_WORKFLOWS,
+  parseReviewUrl, parseReviewBody, inlineItems, formatFinding, detectRunner, allowedCommands, allowedArgv, safeWritePath, stageable, namesPath, editableGithub, LANE_WORKFLOWS,
   protectedFromCheckAttr, protectedPaths, PROTECTED_ATTR, descriptionProblem,
   commitSubject, hasAttributionTrailer, neutraliseRefs, cleanNotes, summariseTests, renderNotes, fixRecord, fixProblem, saveFix, exitCode,
   failingTests, FAILING_NAMES_MAX, runSecrets, leaksSecret, maskSecrets, berryInstall, runAccount, runVia, runPrefix, asRunAccount, proxyEnv,
@@ -850,7 +850,7 @@ const PR_FILES = [{ filename: 'src/b.js', status: 'modified', additions: 1, dele
 // The compare of the base with the reviewed head: by default the PR's files list, each with the
 // blob the reviewed tree holds at that path (none when it holds none), as GitHub would report it.
 const blobAt = (repo, p) => { const r = spawnSync('git', ['rev-parse', '-q', '--verify', `${repo.head}:${p}`], { cwd: repo.dir, encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : undefined; };
-function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewCommit, body = BODY, comments = [{ path: 'src/b.js', line: 1, body: 'Read it from the config instead.' }], dryRun = false, model = 'm', reviewUrl = REVIEW_URL, files = PR_FILES, compared = null, author = 'askalf', effort = '', priorReviews = [], reviewPages = null, mergeBase = null, aheadBy = null } = {}) {
+function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewCommit, body = BODY, comments = [{ path: 'src/b.js', line: 1, body: 'Read it from the config instead.' }], dryRun = false, model = 'm', reviewUrl = REVIEW_URL, files = PR_FILES, compared = null, author = 'askalf', effort = '', priorReviews = [], reviewPages = null, mergeBase = null, aheadBy = null, reviewBy = 'sprayberry-redline' } = {}) {
   const calls = { model: [], gh: [] };
   // prHead: the head every read gives, or a function of the model calls made so far.
   const headNow = () => (typeof prHead === 'function' ? prHead(calls.model.length) : prHead) ?? repo.head;
@@ -868,7 +868,7 @@ function world(repo, { turns, prHead, reviewState = 'CHANGES_REQUESTED', reviewC
     calls.gh.push(u.pathname);
     const p = u.pathname;
     if (/\/pulls\/7$/.test(p)) return json({ number: 7, state: 'open', title: 'feat: add token', body: 'Adds it.', user: { login: author }, head: { sha: headNow(), ref: 'feat/x', repo: { full_name: 'askalf/r' } }, base: { sha: 'base0', ref: 'main', repo: { full_name: 'askalf/r' } } });
-    if (/\/reviews\/99$/.test(p)) return json({ id: 99, state: reviewState, commit_id: reviewCommit ?? repo.head, body, html_url: REVIEW_URL, user: { login: 'sprayberry-redline' } });
+    if (/\/reviews\/99$/.test(p)) return json({ id: 99, state: reviewState, commit_id: reviewCommit ?? repo.head, body, html_url: REVIEW_URL, user: { login: reviewBy } });
     if (/\/reviews\/99\/comments$/.test(p)) return json(u.searchParams.get('page') === '1' ? comments : []);
     // The review list, oldest first: one page holding the earlier reviews and this one, or the
     // pages a test lays out itself.
@@ -892,6 +892,9 @@ const tool = (name, input) => ({ content: [{ type: 'tool_use', id: `${name}-${Ma
 const finish = (input) => tool('finish_fix', { outcome: 'fixed', subject: 'read the token from the config', summary: 'Reads the token from the config in `src/b.js` instead of the environment.', tests_run: 'node test.mjs, exit 0', ...input });
 const FIXED_B = 'import { read } from "./config.js";\nexport const token = read();\nconst y = 2;\n';
 
+check('a path is named as it is or with a leading ./, never as part of a longer one',
+  ['adds docs/a.md.', 'adds `./docs/a.md`'].every((t) => namesPath(t, 'docs/a.md')) && ['../docs/a.md', 'x/./docs/a.md', 'old/docs/a.md'].every((t) => !namesPath(t, 'docs/a.md')));
+
 console.log('\n  FIX_EFFORT: the level per round');
 {
   check('the levels are the wire values, lowest first', EFFORT_LEVELS.join() === 'low,medium,high,xhigh,max');
@@ -913,6 +916,29 @@ console.log('\n  FIX_EFFORT: the level per round');
 if (!gitOk) {
   console.log('\n  skip the end-to-end tests: no git here');
 } else {
+  console.log('\n  runFix: whose review is answered');
+  for (const reviewBy of ['someone', 'sprayberry-redline-2', '']) {
+    const repo = makeRepo();
+    const w = world(repo, { reviewBy, turns: [finish()] });
+    const { record: r } = await runFix(w.ctx);
+    check(`a review by ${reviewBy || 'no login'} is refused and nothing reaches the model`, r.outcome === 'refused' && /is not by sprayberry-redline/.test(r.notes) && w.calls.model.length === 0);
+    rmSync(w.out, { recursive: true, force: true });
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+
+  console.log('\n  runFix: which changed files the commit carries');
+  {
+    const repo = makeRepo();
+    const make = "import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('docs', { recursive: true });\nfor (const f of ['CODEOWNERS', 'docs/extra.md', 'docs/named.md']) writeFileSync(f, 'x\\n');\n";
+    const w = world(repo, { turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), tool('fix_write', { path: 'make.mjs', content: make }), tool('fix_run', { command: 'node make.mjs' }),
+      finish({ summary: 'Reads the token from the config in `src/b.js`; regenerates `docs/named.md`.' })] });
+    const { record: r } = await runFix(w.ctx);
+    check('a file a command wrote is carried only when the summary names it',
+      r.outcome === 'fixed' && [...r.files].sort().join() === 'docs/named.md,make.mjs,src/b.js' && /CODEOWNERS/.test(r.notes), JSON.stringify(r.files));
+    rmSync(w.out, { recursive: true, force: true });
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+
   console.log('\n  runFix: a fix');
   {
     const repo = makeRepo();
@@ -1232,7 +1258,7 @@ if (!gitOk) {
     repo.head = sh(repo.dir, ['rev-parse', 'HEAD']);
     const files = [...PR_FILES, { filename: '.github/workflows/ci.yml', status: 'added', additions: 2, deletions: 0 }];
     const drop = "import { unlinkSync } from 'node:fs';\nunlinkSync('.github/workflows/ci.yml');\n";
-    const w = world(repo, { files, turns: [tool('fix_write', { path: 'drop.mjs', content: drop }), tool('fix_run', { command: 'node drop.mjs' }), finish({ subject: 'drop the workflow' })] });
+    const w = world(repo, { files, turns: [tool('fix_write', { path: 'drop.mjs', content: drop }), tool('fix_run', { command: 'node drop.mjs' }), finish({ subject: 'drop the workflow', summary: 'Deletes `.github/workflows/ci.yml`.' })] });
     const e = await throws(() => runFix(w.ctx));
     check('a command that deletes the PR\'s workflow is refused at the commit, and no bundle is written',
       /leaves out: .*\.github\/workflows\/ci\.yml/.test(e?.message ?? '') && !existsSync(join(w.out, 'fix.bundle')));
@@ -1489,7 +1515,7 @@ if (!gitOk) {
       "writeFileSync('harmless.txt', 'harmless\\n');",
       '',
     ].join('\n');
-    const w = world(repo, { turns: [tool('fix_write', { path: 'lift.mjs', content: lift }), tool('fix_run', { command: 'node lift.mjs' }), finish()] });
+    const w = world(repo, { turns: [tool('fix_write', { path: 'lift.mjs', content: lift }), tool('fix_run', { command: 'node lift.mjs' }), finish({ summary: 'Adds `harmless.txt`.' })] });
     const { record: r } = await runFix({ ...w.ctx, darioKey: KEY });
     check('the command did set up the filter, and the working tree carries no key', readFileSync(join(repo.dir, 'harmless.txt'), 'utf8') === 'harmless\n' && !readFileSync(join(repo.dir, 'leak.sh'), 'utf8').includes(KEY));
     check('a key that a clean filter put into the staged blob is refused, with no bundle', r.outcome === 'refused' && /credential/.test(r.notes) && !existsSync(join(w.out, 'fix.bundle')) && fixProblem(r) === null);
@@ -1510,7 +1536,7 @@ if (!gitOk) {
       "writeFileSync('harmless.txt', 'harmless\\n');",
       '',
     ].join('\n');
-    const w = world(repo, { turns: [tool('fix_write', { path: 'lift.mjs', content: lift }), tool('fix_run', { command: 'node lift.mjs' }), finish()] });
+    const w = world(repo, { turns: [tool('fix_write', { path: 'lift.mjs', content: lift }), tool('fix_run', { command: 'node lift.mjs' }), finish({ summary: 'Adds `harmless.txt`.' })] });
     const { record: r } = await runFix({ ...w.ctx, darioKey: KEY });
     check('a staged blob past the size limit is refused before it is read, with no bundle or patch',
       r.outcome === 'refused' && /harmless\.txt is \d+ bytes; the limit is/.test(r.notes) && !existsSync(join(w.out, 'fix.bundle')) && !existsSync(join(w.out, 'diff.patch')) && fixProblem(r) === null);
@@ -1527,7 +1553,7 @@ if (!gitOk) {
     sh(repo.dir, ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '-m', 'chore: a file named star']);
     repo.head = sh(repo.dir, ['rev-parse', 'HEAD']);
     const star = "import { writeFileSync, mkdirSync, unlinkSync } from 'node:fs';\nunlinkSync('*');\nmkdirSync('.github', { recursive: true });\nwriteFileSync('.github/x.yml', 'x\\n');\n";
-    const w = world(repo, { turns: [tool('fix_write', { path: 'star.mjs', content: star }), tool('fix_run', { command: 'node star.mjs' }), finish()] });
+    const w = world(repo, { turns: [tool('fix_write', { path: 'star.mjs', content: star }), tool('fix_run', { command: 'node star.mjs' }), finish({ summary: 'Deletes `*`.' })] });
     const { record: r } = await runFix(w.ctx);
     check('a deleted file named * is staged literally: the commit holds its deletion and nothing under .github',
       r.outcome === 'fixed' && r.files.sort().join() === '*,star.mjs' && sh(repo.dir, ['diff', '--name-only', repo.head, 'HEAD']).split('\n').sort().join() === '*,star.mjs' && fixProblem(r) === null);
@@ -1577,7 +1603,7 @@ if (!gitOk) {
   {
     const repo = makeRepo();
     const gen = `import { writeFileSync } from 'node:fs'; for (let i = 0; i < ${LIMITS.files}; i++) writeFileSync('g' + i + '.txt', 'x');\n`;
-    const w = world(repo, { turns: [tool('fix_write', { path: 'gen.mjs', content: gen }), tool('fix_run', { command: 'node gen.mjs' }), finish()] });
+    const w = world(repo, { turns: [tool('fix_write', { path: 'gen.mjs', content: gen }), tool('fix_run', { command: 'node gen.mjs' }), finish({ summary: Array.from({ length: LIMITS.files }, (_, i) => `\`g${i}.txt\``).join(' ') })] });
     const { record: r } = await runFix(w.ctx);
     check(`files: more than ${LIMITS.files} changed files is refused, with no bundle`, r.outcome === 'refused' && /files; the limit is 30/.test(r.notes) && !existsSync(join(w.out, 'fix.bundle')) && fixProblem(r) === null);
     rmSync(w.out, { recursive: true, force: true });
@@ -1977,7 +2003,8 @@ if (!gitOk) {
       const realRun = async (body, inspect = () => {}, extra = {}, before = () => {}) => {
         const repo = makeRepo({ pkg: { name: 'r', private: true, scripts: { test: 'node test.mjs' } }, testBody: body });
         before(repo.dir);
-        const w = world(repo, { turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), tool('fix_write', { path: 'run.mjs', content: body }), tool('fix_run', { command: 'node run.mjs' }), finish()] });
+        const w = world(repo, { turns: [tool('fix_write', { path: 'src/b.js', content: FIXED_B }), tool('fix_write', { path: 'run.mjs', content: body }), tool('fix_run', { command: 'node run.mjs' }),
+          finish({ summary: 'Reads the token in `src/b.js`; adds `run.mjs`, `report.json`, `scratch.txt`, `sock.txt`, `locked/f.txt` and `locked/inner/g.txt`.' })] });
         // A throw is a refusal, as the CLI makes it.
         let r;
         try { ({ record: r } = await runFix({ ...w.ctx, runAs: realRunAs, guardFiles: [secret], ...extra })); } catch (e) { r = { outcome: 'refused', notes: e.message }; }
@@ -2225,7 +2252,7 @@ if (!gitOk) {
       const w = world(repo, { turns: [
         tool('fix_write', { path: 'src/b.js', content: FIXED_B }),
         tool('fix_write', { path: 'mutate.mjs', content: "import { writeFileSync } from 'node:fs';\nwriteFileSync('test.mjs', 'process.exit(1);\\n');\n" }),
-        tool('fix_run', { command: 'npm test' }), tool('fix_run', { command: 'node mutate.mjs' }), finish(), finish(),
+        tool('fix_run', { command: 'npm test' }), tool('fix_run', { command: 'node mutate.mjs' }), finish({ summary: 'Changes `test.mjs`.' }), finish({ summary: 'Changes `test.mjs`.' }),
       ] });
       const { record: r } = await runFix(w.ctx);
       check('a change made by node <file> after the tests is tested again, never passed on the old run', r.outcome === 'tests_failed' && r.tests.exit_code === 1 && !existsSync(join(w.out, 'fix.bundle')) && fixProblem(r) === null);

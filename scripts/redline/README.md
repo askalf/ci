@@ -413,7 +413,7 @@ a dated snapshot (`claude-opus-5-5-20261001`) or a variant (`gpt-6.2-sol-mini`) 
 
 Every six hours, and on dispatch, `redline-model-bump.yml` reads the newest `redline-models` record
 from this repository's Redline runs and the newest `redline-models-second` record from
-`RECORDS_SECOND`'s. A record older than seven days, or one with an empty list, is passed over. It
+`RECORDS_SECOND`'s, each from a dispatched or scheduled run on that repository's default branch. A record older than seven days, or one with an empty list, is passed over. It
 then reads each lens's pins file on the pins repository's default branch
 (`deploy/redline/redline-models.env`, `deploy/redline/redline-second-models.env`) and moves every
 pin with a `<KEY>_TRACKS` line to the newest id of that family in the record's list. A key on more
@@ -628,6 +628,8 @@ checks that the checkout is exactly the reviewed head, then `fix.mjs`:
   and `build` scripts and `node <file>`, without a shell, in a scrubbed environment, and
   `fix_describe` replace the PR description for a finding on it (whole text, no attribution, no
   em dashes, never when the brief showed only part of the current one);
+- commits the files the model wrote with its own tools and those its summary names by path; any
+  other file a command or the tests changed is left out, and the notes name it;
 - runs the test script on the tree the commit holds: when the model finishes, the kept paths are
   staged as one tree, and the suite runs on that tree in a checkout of its own (made from the
   tree's objects, with a copy of `.git` whose HEAD and index are a commit of that tree on the start
@@ -683,7 +685,8 @@ script also checks everything that leaves the runner for the key and the read to
 the staged blobs (a clean filter can stage bytes the working tree lacks; each is sized first,
 refused past 1 MB, and an unreadable one is a refusal), `fix.json` and `notes.md`; one carrying
 a secret is refused with nothing kept, and the job log masks them.
-The review the fix answers is read into fields (summary, findings, what it could not read) only when
+The review answered is one by the reviewer's account (the `reviewer-login` input, `sprayberry-redline`
+by default); another account's is refused before the model is called. The review the fix answers is read into fields (summary, findings, what it could not read) only when
 `renderBody`, run again on those fields, gives back the body, and the brief then carries the body as
 posted beside them: field text is free, so a reading can split it where the reviewer did not. Any
 other body (one whose verdict line is not the review's own state among them), or a request whose

@@ -55,6 +55,13 @@ on:
         description: The full commit sha Redline reviewed; the job fails if the PR is not at it.
         required: true
         type: string
+      reviewer-login:
+        description: >-
+          The account whose reviews are Redline's, the same login the review caller's post uses.
+          A review by another account is not answered.
+        required: false
+        default: sprayberry-redline
+        type: string
       review:
         description: URL of the REQUEST_CHANGES review being answered.
         required: true
@@ -184,6 +191,7 @@ jobs:
           GH_READ_TOKEN: ${{ github.token }}
           # Readable by the exec account only; never by an account that runs untrusted code.
           REDLINE_CI_REPO: ${{ inputs.ci-repo }}
+          REDLINE_REVIEWER_LOGIN: ${{ inputs.reviewer-login }}
           FIX_ENV_FILE: ${{ inputs.env-file }}
           # The fixer's brief, on the host next to the env file with the same owner and mode, never
           # in a public repository. The script reads it from this file and has no bundled fallback.

@@ -78,8 +78,11 @@ function envKeyOf(raw) {
  * one with version 1 and a non-empty list, from a run started within maxAgeMs. Null when none.
  */
 export async function newestRecord(ctx, { repo, artifact, maxRuns = RUNS_TO_READ, maxAgeMs = RECORD_MAX_AGE_MS }) {
-  const runs = await gh(ctx, `/repos/${repo}/actions/workflows/redline.yml/runs?status=completed&per_page=${maxRuns}`);
+  // A record comes from a run of the default branch's own workflow file.
+  const branch = (await gh(ctx, `/repos/${repo}`))?.default_branch;
+  const runs = await gh(ctx, `/repos/${repo}/actions/workflows/redline.yml/runs?status=completed&branch=${encodeURIComponent(branch)}&per_page=${maxRuns}`);
   for (const run of runs?.workflow_runs ?? []) {
+    if (run.head_branch !== branch || (run.event !== 'workflow_dispatch' && run.event !== 'schedule')) continue;
     if (ctx.now() - Date.parse(run.created_at) > maxAgeMs) break;
     const arts = await gh(ctx, `/repos/${repo}/actions/runs/${run.id}/artifacts`);
     const a = (arts?.artifacts ?? []).find((x) => x?.name === artifact && x.expired !== true && Number.isInteger(x.id));
