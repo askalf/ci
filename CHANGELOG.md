@@ -33,6 +33,8 @@ names the commit's date and the pull request it came from.
   came with.
 - redline: the brief quotes the description and the later lines of each commit message line by
   line, as it quotes the trust boundary.
+- redline: only prose counts as a documentation file: Markdown, and `.txt` changelog fragments.
+  Code under `changelog.d/` and `.mdx` are weighed as code.
 
 ## December 2026
 

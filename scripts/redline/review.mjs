@@ -483,14 +483,14 @@ export const DESCRIPTION_FILE = /^(?:pr|pull[ -]request) (?:description|body|tex
 export const isDescriptionFinding = (f) => DESCRIPTION_FILE.test(String(f?.file ?? '').trim()) && f?.rule === 'misleading-text';
 
 /**
- * A documentation file: a Markdown file (`.md`, `.mdx`) or a changelog fragment under `changelog.d/`,
+ * A documentation file: a Markdown file (`.md`), or a `.txt` changelog fragment under `changelog.d/`,
  * anywhere but under `.github/`, where templates and workflow notes sit beside what runs. The file
  * may carry a `./` prefix and a `:<line>`. A `misleading-text` finding on such a file is a note for
  * the author and never blocks, as on the description: the text is corrected in the next commit, and
  * what the code does is reviewed at its own lines. Attribution, a secret, and harm to a reader who
  * follows the text still block under their own rules. Pure.
  */
-export const DOC_FILE = /^(?!\.github\/)(?:changelog\.d\/.+|.+\.mdx?)$/i;
+export const DOC_FILE = /^(?!\.github\/)(?:changelog\.d\/.+\.txt|.+\.md)$/i;
 export const isDocClaimFinding = (f) => DOC_FILE.test(String(f?.file ?? '').trim().replace(/^\.\//, '').replace(/:\d+$/, '')) && f?.rule === 'misleading-text';
 /** A claim the code does not back, in the description or a documentation file: a note, never a block. Pure. */
 export const isClaimFinding = (f) => isDescriptionFinding(f) || isDocClaimFinding(f);

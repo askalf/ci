@@ -262,10 +262,10 @@ console.log('\n  submission, verdict and body');
     && ['commit message', 'src/pr-description.js', 'PR descriptions', 'PR description:12:3', 'PRdescription'].every((file) => checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...onBody, file }] }).review.findings[0].severity === 'blocking'));
   const severityOn = (file, rule = 'misleading-text') => checkSubmission({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ ...onBody, file, rule }] }).review.findings[0].severity;
   check('a misleading-text finding on a documentation file is minor: Markdown anywhere and changelog fragments, with a ./ prefix or a :line',
-    ['docs/README.md', 'README.md', 'CHANGELOG.md', 'changelog.d/redline-x.md', 'changelog.d/notes.txt', './docs/guide.mdx', 'docs/a.md:12', 'prbody/README.md', 'PR description.md', 'Docs/A.MD']
+    ['docs/README.md', 'README.md', 'CHANGELOG.md', 'changelog.d/redline-x.md', 'changelog.d/notes.txt', './docs/guide.md', 'docs/a.md:12', 'prbody/README.md', 'PR description.md', 'Docs/A.MD']
       .every((file) => severityOn(file) === 'minor'));
   check('...but not under .github/, nor a file that only looks like one: those claims still block',
-    ['.github/pull_request_template.md', './.github/workflows/README.md', 'src/readme.js', 'docs/a.md.js', 'docs/a.markdown', 'changelog.d', 'src/changelog.d.js', 'docs/a.md:12:3']
+    ['.github/pull_request_template.md', './.github/workflows/README.md', 'src/readme.js', 'docs/a.md.js', 'docs/a.markdown', 'changelog.d', 'src/changelog.d.js', 'docs/a.md:12:3', 'docs/guide.mdx', 'changelog.d/run.sh', 'changelog.d/build.mjs', 'changelog.d/x']
       .every((file) => severityOn(file) === 'blocking'));
   check('...and on a documentation file only misleading-text eases: attribution, a secret, and harm to a reader still block',
     ['ai-attribution', 'secret-exposure', 'lasting-harm', 'ordinary-use'].every((rule) => severityOn('docs/README.md', rule) === 'blocking'));
