@@ -2263,23 +2263,29 @@ export function repositoryLine(pr) {
 }
 
 export function buildBrief(pr, files, commits, diff, protectedFiles = [], since = null) {
+  // Author text is quoted line by line, as the trust boundary is (systemWithTrust), so no line of it
+  // reads as one of the brief's own.
+  const lines = (text) => String(text).split(LINE_END);
+  const quoted = (text) => lines(text).map((line) => `> ${line}`.trimEnd());
   // The cut comes after the copied text is left out, so Dependabot's own lines are what fill it.
   // It is stated, as a commit message's is below: a bare cut reads as a description that ends
   // mid-sentence.
   const described = isDependabot(pr) ? withoutCopiedNotes(pr.body) : (pr.body ?? '');
-  const body = described.length > LIMITS.bodyChars ? `${described.slice(0, LIMITS.bodyChars)}\n[description cut at ${LIMITS.bodyChars} characters]` : described;
+  const body = !described ? ['(empty)']
+    : [...quoted(described.slice(0, LIMITS.bodyChars)), ...(described.length > LIMITS.bodyChars ? [`[description cut at ${LIMITS.bodyChars} characters]`] : [])];
   // A message past LIMITS.commitChars is cut with the cut stated, as context and earlier reviews
   // are: a bare cut reads as a message that ends mid-sentence, and is reviewed as one.
   const commitLines = commits.slice(0, LIMITS.commits).map((c) => {
     const message = String(c.commit?.message ?? '');
-    const text = message.length > LIMITS.commitChars ? `${message.slice(0, LIMITS.commitChars)}\n[message cut at ${LIMITS.commitChars} characters]` : message;
-    return `- ${c.sha.slice(0, 7)} ${text.replace(/\n/g, '\n  ')}`;
+    const [subject, ...rest] = lines(message.slice(0, LIMITS.commitChars));
+    const cut = message.length > LIMITS.commitChars ? [`  [message cut at ${LIMITS.commitChars} characters]`] : [];
+    return [`- ${c.sha.slice(0, 7)} ${subject}`, ...rest.map((line) => `  > ${line}`.trimEnd()), ...cut].join('\n');
   });
   return [
     repositoryLine(pr),
-    `PR #${pr.number}: ${pr.title}`,
+    `PR #${pr.number}: ${lines(pr.title).join(' ')}`,
     `Author: ${pr.user?.login}; ${pr.head.ref} -> ${pr.base.ref}; head ${pr.head.sha}`,
-    '', 'PR description:', body || '(empty)',
+    '', 'PR description:', ...body,
     '', `Commits (${commits.length}):`, ...commitLines,
     '', `Changed files (${files.length}):`, ...files.map((f) => `- ${f.status} +${f.additions} -${f.deletions} ${f.filename}`),
     ...(protectedFiles.length

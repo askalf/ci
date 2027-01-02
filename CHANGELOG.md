@@ -31,6 +31,8 @@ names the commit's date and the pull request it came from.
   rule on CI changes.
 - redline: a submission whose blocking finding is dropped asks for changes, whichever verdict it
   came with.
+- redline: the brief quotes the description and the later lines of each commit message line by
+  line, as it quotes the trust boundary.
 
 ## December 2026
 
