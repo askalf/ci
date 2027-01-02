@@ -4,7 +4,7 @@
 // workflow's read-only token, lets the model read the PR checkout through read-only tools
 // (redline_list, redline_read, redline_search; nothing executes), and ends when the model calls
 // redline_submit. The process exits 0 on APPROVE and 1 on REQUEST_CHANGES, so the job's own check is
-// the verdict.
+// the verdict. It exits 2 when there is none: a failure, or a base branch that changed meanwhile.
 //
 // Posting. The finished review is written as verdict.json (REDLINE_VERDICT_FILE), which the workflow
 // uploads as the redline-verdict artifact. When the env file holds a reviewer token, the review is
@@ -483,14 +483,14 @@ export const DESCRIPTION_FILE = /^(?:pr|pull[ -]request) (?:description|body|tex
 export const isDescriptionFinding = (f) => DESCRIPTION_FILE.test(String(f?.file ?? '').trim()) && f?.rule === 'misleading-text';
 
 /**
- * A documentation file: a Markdown file (`.md`, `.mdx`) or a changelog fragment under `changelog.d/`,
+ * A documentation file: a Markdown file (`.md`), or a `.txt` changelog fragment under `changelog.d/`,
  * anywhere but under `.github/`, where templates and workflow notes sit beside what runs. The file
  * may carry a `./` prefix and a `:<line>`. A `misleading-text` finding on such a file is a note for
  * the author and never blocks, as on the description: the text is corrected in the next commit, and
  * what the code does is reviewed at its own lines. Attribution, a secret, and harm to a reader who
  * follows the text still block under their own rules. Pure.
  */
-export const DOC_FILE = /^(?!\.github\/)(?:changelog\.d\/.+|.+\.mdx?)$/i;
+export const DOC_FILE = /^(?!\.github\/)(?:changelog\.d\/.+\.txt|.+\.md)$/i;
 export const isDocClaimFinding = (f) => DOC_FILE.test(String(f?.file ?? '').trim().replace(/^\.\//, '').replace(/:\d+$/, '')) && f?.rule === 'misleading-text';
 /** A claim the code does not back, in the description or a documentation file: a note, never a block. Pure. */
 export const isClaimFinding = (f) => isDescriptionFinding(f) || isDocClaimFinding(f);
@@ -528,12 +528,12 @@ const DESCRIPTION_ONLY_NOTE_BEFORE_DOCS = 'The review asked for changes only for
  */
 const NOTE_FORMS = [
   /^\d+ finding\(s\) dropped: their quotes are not in the diff\.$/,
-  /^The review asked for changes but none of its blocking findings could be grounded in the diff\. Re-run the check\.$/,
+  /^The review asked for changes but none of its blocking findings could be grounded in the diff\. (?:Re-run the check|A push, or a dispatch with reread, reads it again)\.$/,
   /^\d+ finding\(s\) dropped: they are about the wording of captured data \([^\n]*\), which is copied in and never written by hand\.$/,
-  /^The review asked for changes but every blocking finding was about the wording of captured data\. Re-run the check\.$/,
+  /^The review asked for changes but every blocking finding was about the wording of captured data\. (?:Re-run the check|A push, or a dispatch with reread, reads it again)\.$/,
   /^\d+ finding\(s\) given as blocking (?:is|are) listed under Minor: (?:after \d+ rounds? of requested changes, )?(?:it names no|none names a) ground a review (?:here|still) blocks on\.$/,
 ];
-export const isRedlineNote = (text) => [DESCRIPTION_ONLY_NOTE, DESCRIPTION_ONLY_NOTE_BEFORE_DOCS, GROUNDS_ONLY_NOTE, GROUNDS_RERUN_NOTE].includes(text) || NOTE_FORMS.some((re) => re.test(String(text)));
+export const isRedlineNote = (text) => [DESCRIPTION_ONLY_NOTE, DESCRIPTION_ONLY_NOTE_BEFORE_DOCS, GROUNDS_ONLY_NOTE, GROUNDS_RERUN_NOTE, GROUNDS_RERUN_NOTE_BEFORE].includes(text) || NOTE_FORMS.some((re) => re.test(String(text)));
 
 // ---------- the grounds a finding blocks on ----------
 
@@ -630,7 +630,9 @@ export const GROUNDS_ONLY_NOTE = 'The review asked for changes only for findings
  * captured data). A dropped finding was never weighed, so the request stands and asks for a new
  * read, as it does when every blocking finding was dropped.
  */
-export const GROUNDS_RERUN_NOTE = 'The review asked for changes but every blocking finding was dropped or is listed under Minor. Re-run the check.';
+export const GROUNDS_RERUN_NOTE = 'The review asked for changes but every blocking finding was dropped or is listed under Minor. A push, or a dispatch with reread, reads it again.';
+/** GROUNDS_RERUN_NOTE as bodies posted before carry it: still a note to the fix lane. */
+const GROUNDS_RERUN_NOTE_BEFORE = 'The review asked for changes but every blocking finding was dropped or is listed under Minor. Re-run the check.';
 
 /**
  * The root .gitattributes of the pull request's base commit, '' when the base has none. The marks
@@ -934,15 +936,17 @@ export const VERDICT_EVENTS = ['APPROVE', 'REQUEST_CHANGES', 'COMMENT'];
 
 /**
  * verdict.json: the review exactly as it is (or would be) posted, and whether it was.
+ * `baseRef` (`base_ref`) is the base branch the review was made against; an approval is posted
+ * only while the pull request's base is that branch.
  * `standingSince`, for a verdict this run did not give but found standing at the head and reused,
  * is the time it was first given (`standing_since`): the copy then keeps that verdict's place
  * among the pull request's verdicts. Dated by its own run, a reused approval would stand after
  * requests made since it was given and clear them, and a reused notice would stand after an
  * approval given since and hold a head again.
  */
-export function verdictRecord({ repo, pr, headSha, event, body, comments = [], posted, standingSince }) {
+export function verdictRecord({ repo, pr, headSha, baseRef, event, body, comments = [], posted, standingSince }) {
   return {
-    version: VERDICT_VERSION, repo, pr, head_sha: headSha, event, body, comments, posted: posted === true,
+    version: VERDICT_VERSION, repo, pr, head_sha: headSha, ...(baseRef ? { base_ref: baseRef } : {}), event, body, comments, posted: posted === true,
     ...(isTime(standingSince) ? { standing_since: standingSince } : {}),
   };
 }
@@ -1413,7 +1417,7 @@ export function standsFrom(v, runAt) {
 /** A verdict.json as a review row, the shape the posted reviews have, so every reader treats it alike. */
 export function verdictAsReview(v, run) {
   const state = v.event === 'APPROVE' ? 'APPROVED' : v.event === 'REQUEST_CHANGES' ? 'CHANGES_REQUESTED' : 'COMMENTED';
-  return { user: { login: REVIEWER_LOGIN }, state, commit_id: v.head_sha, body: v.body, html_url: run.url, submitted_at: standsFrom(v, run.at), from_run: run.id };
+  return { user: { login: REVIEWER_LOGIN }, state, commit_id: v.head_sha, body: v.body, html_url: run.url, submitted_at: standsFrom(v, run.at), from_run: run.id, ...(v.base_ref ? { base_ref: v.base_ref } : {}) };
 }
 
 /** The bytes of a GitHub read as the read token: an artifact zip, which the API answers with a redirect fetch follows. */
@@ -2259,23 +2263,29 @@ export function repositoryLine(pr) {
 }
 
 export function buildBrief(pr, files, commits, diff, protectedFiles = [], since = null) {
+  // Author text is quoted line by line, as the trust boundary is (systemWithTrust), so no line of it
+  // reads as one of the brief's own.
+  const lines = (text) => String(text).split(LINE_END);
+  const quoted = (text) => lines(text).map((line) => `> ${line}`.trimEnd());
   // The cut comes after the copied text is left out, so Dependabot's own lines are what fill it.
   // It is stated, as a commit message's is below: a bare cut reads as a description that ends
   // mid-sentence.
   const described = isDependabot(pr) ? withoutCopiedNotes(pr.body) : (pr.body ?? '');
-  const body = described.length > LIMITS.bodyChars ? `${described.slice(0, LIMITS.bodyChars)}\n[description cut at ${LIMITS.bodyChars} characters]` : described;
+  const body = !described ? ['(empty)']
+    : [...quoted(described.slice(0, LIMITS.bodyChars)), ...(described.length > LIMITS.bodyChars ? [`[description cut at ${LIMITS.bodyChars} characters]`] : [])];
   // A message past LIMITS.commitChars is cut with the cut stated, as context and earlier reviews
   // are: a bare cut reads as a message that ends mid-sentence, and is reviewed as one.
   const commitLines = commits.slice(0, LIMITS.commits).map((c) => {
     const message = String(c.commit?.message ?? '');
-    const text = message.length > LIMITS.commitChars ? `${message.slice(0, LIMITS.commitChars)}\n[message cut at ${LIMITS.commitChars} characters]` : message;
-    return `- ${c.sha.slice(0, 7)} ${text.replace(/\n/g, '\n  ')}`;
+    const [subject, ...rest] = lines(message.slice(0, LIMITS.commitChars));
+    const cut = message.length > LIMITS.commitChars ? [`  [message cut at ${LIMITS.commitChars} characters]`] : [];
+    return [`- ${c.sha.slice(0, 7)} ${subject}`, ...rest.map((line) => `  > ${line}`.trimEnd()), ...cut].join('\n');
   });
   return [
     repositoryLine(pr),
-    `PR #${pr.number}: ${pr.title}`,
+    `PR #${pr.number}: ${lines(pr.title).join(' ')}`,
     `Author: ${pr.user?.login}; ${pr.head.ref} -> ${pr.base.ref}; head ${pr.head.sha}`,
-    '', 'PR description:', body || '(empty)',
+    '', 'PR description:', ...body,
     '', `Commits (${commits.length}):`, ...commitLines,
     '', `Changed files (${files.length}):`, ...files.map((f) => `- ${f.status} +${f.additions} -${f.deletions} ${f.filename}`),
     ...(protectedFiles.length
@@ -2362,6 +2372,16 @@ export function cleanMergeTree(dir, base, ours, theirs) {
  */
 // ghAll stops at this many pages without saying so; a list that fills them may be cut short.
 const BASE_EVENT_PAGES = 10;
+const BASE_EVENTS = new Set(['base_ref_changed', 'base_ref_force_pushed', 'automatic_base_change_succeeded']);
+/** How many times the pull request's base was changed or rewritten, or null when its events cannot all be read. */
+async function baseChanges(ctx, n) {
+  try {
+    const events = await ghAll(ctx, `/repos/${ctx.repo}/issues/${n}/events`, BASE_EVENT_PAGES);
+    return events.length >= BASE_EVENT_PAGES * 100 ? null : events.filter((e) => BASE_EVENTS.has(e?.event)).length;
+  } catch {
+    return null;
+  }
+}
 export async function carriedApproval(ctx, pr, commits, reviews) {
   const no = (why) => ({ ok: false, why });
   if (pr.head?.repo?.full_name !== ctx.repo) return no('the head is in a fork');
@@ -2390,7 +2410,7 @@ export async function carriedApproval(ctx, pr, commits, reviews) {
     return no('the pull request\'s events could not be read');
   }
   if (events.length >= BASE_EVENT_PAGES * 100) return no('the pull request has more events than are read');
-  if (events.some((e) => e?.event === 'base_ref_changed' || e?.event === 'base_ref_force_pushed')) return no('the base branch was changed or rewritten');
+  if (events.some((e) => BASE_EVENTS.has(e?.event))) return no('the base branch was changed or rewritten');
   const base = joined?.merge_base_commit?.sha;
   if (!FULL_SHA.test(String(base))) return no('the merge base could not be read');
   const tree = (ctx.mergeTree ?? cleanMergeTree)(ctx.checkout, base, from, merged);
@@ -3046,10 +3066,12 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
       }
       if (bad.length) {
         droppedBlocking ||= bad.some((f) => f.severity === 'blocking');
+        // A blocking finding that is dropped was never weighed, so it leaves no approval behind.
+        if (bad.some((f) => f.severity === 'blocking')) checked.review.verdict = 'REQUEST_CHANGES';
         checked.review.findings = checked.review.findings.filter((f) => !bad.includes(f));
         said.push(`${bad.length} finding(s) dropped: their quotes are not in the diff.`);
         if (checked.review.verdict === 'REQUEST_CHANGES' && !checked.review.findings.some((f) => f.severity === 'blocking')) {
-          said.push('The review asked for changes but none of its blocking findings could be grounded in the diff. Re-run the check.');
+          said.push('The review asked for changes but none of its blocking findings could be grounded in the diff. A push, or a dispatch with reread, reads it again.');
         }
       }
       // One repair round covers a wording finding on captured data and a finding there with no
@@ -3065,10 +3087,11 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
       const captured = capturedFindings(checked.review, protectedSet);
       if (captured.length) {
         droppedBlocking ||= captured.some((f) => f.severity === 'blocking');
+        if (captured.some((f) => f.severity === 'blocking')) checked.review.verdict = 'REQUEST_CHANGES';
         checked.review.findings = checked.review.findings.filter((f) => !captured.includes(f));
         said.push(`${captured.length} finding(s) dropped: they are about the wording of captured data (${[...new Set(captured.map((f) => f.file))].join(', ')}), which is copied in and never written by hand.`);
         if (checked.review.verdict === 'REQUEST_CHANGES' && !checked.review.findings.some((f) => f.severity === 'blocking')) {
-          said.push('The review asked for changes but every blocking finding was about the wording of captured data. Re-run the check.');
+          said.push('The review asked for changes but every blocking finding was about the wording of captured data. A push, or a dispatch with reread, reads it again.');
         }
       }
       // A blocking finding names a ground the host lists for this point of the pull request's
@@ -3120,6 +3143,12 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
 }
 
 /**
+ * Whether a pull request's file list is of the commit `sha`: GitHub names the commit a row was listed
+ * at in its contents_url. A removed file is named at the base, so its row says nothing of the head.
+ */
+export const listedAt = (rows, sha) => rows.every((f) => f?.status === 'removed' || String(f?.contents_url ?? '').endsWith(`?ref=${sha}`));
+
+/**
  * Review one PR head. ctx: { repo, pr, headSha, checkout, readToken, reviewToken, darioUrl, darioKey,
  * model, fallbackModel, pinModel?, deepModel?, pinApproval?, smallLines?, system, context?, fetch, sleep, now, log }. With no reviewToken the review is built but not posted.
  * Returns { outcome: 'posted'|'unposted'|'existing'|'skipped'|'capped'|'pin-approved'|'small-approved'|'carried'|'dry-run', verdict?, url?, reason?, record? };
@@ -3128,6 +3157,8 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
 export async function runReview(ctx) {
   const { repo, pr: n, headSha } = ctx;
   const deadline = ctx.now() + LIMITS.hardMs;
+  // Read before the pull request, so a base change between this read and the last one is counted.
+  const changesBefore = await baseChanges(ctx, n);
   const pr = await gh(ctx, `/repos/${repo}/pulls/${n}`);
   if (pr.state !== 'open') return { outcome: 'skipped', reason: `PR is ${pr.state}` };
   if (pr.head.sha !== headSha) return { outcome: 'skipped', reason: `head moved to ${pr.head.sha.slice(0, 7)}` };
@@ -3136,10 +3167,16 @@ export async function runReview(ctx) {
   // job never runs for a fork, and a dispatch that did not set it skips the head as before.
   if (pr.head.repo?.full_name !== repo && !ctx.fork) return { outcome: 'skipped', reason: 'fork PR' };
   if (pr.draft) return { outcome: 'skipped', reason: 'draft PR' };
+  // Refused before any model call: with no count to start from, a change of the base could not be seen.
+  if (changesBefore === null) throw new Error('the pull request\'s events could not be read in full, so a change of its base could not be seen');
 
   // Redline's verdicts so far: the posted reviews, and the runs' artifacts for the heads nothing
   // was posted at (every head, on a private repository).
   const files = await ghAll(ctx, `/repos/${repo}/pulls/${n}/files`);
+  // Nothing is approved on part of a change. GitHub lists at most 3,000 files.
+  if (files.length !== pr.changed_files) throw new Error(`the pull request counts ${pr.changed_files ?? 'no'} changed files and ${files.length} were read, so the change is not reviewed whole`);
+  // The list is of the pull request as it is when read, so it is held to the head reviewed.
+  if (!listedAt(files, headSha)) throw new Error(`the files listed are not those of ${headSha.slice(0, 7)}`);
   const commits = await ghAll(ctx, `/repos/${repo}/pulls/${n}/commits`, 3);
   const postedReviews = await ghAll(ctx, `/repos/${repo}/pulls/${n}/reviews`);
   // Whether another run of this PR is still running, for the approval of a small
@@ -3188,7 +3225,9 @@ export async function runReview(ctx) {
   const openRound = smallAtHead && roundsAsked(reviews, headSha) > 0;
   // Nor once the host lowered its limit below the lines the approval counted.
   const overLimit = smallAtHead && !(smallApprovalLines(atHead.body) < ctx.smallLines);
-  const standing = smallAtHead && (otherBase || smallWhy || openRound || overLimit) ? null : atHead;
+  // An approval an earlier run left in its artifact stands only for the base it was given on.
+  const otherRef = atHead?.from_run !== undefined && atHead.state === 'APPROVED' && atHead.base_ref !== pr.base.ref;
+  const standing = otherRef || (smallAtHead && (otherBase || smallWhy || openRound || overLimit)) ? null : atHead;
   if (otherBase) ctx.log?.('the small change approval at this head was measured on another base; it does not stand');
   else if (smallAtHead && smallWhy) ctx.log?.(`the small change approval at this head does not stand: ${smallWhy}`);
   else if (openRound) ctx.log?.('the small change approval at this head does not stand: Redline asked for changes since, at another head');
@@ -3196,7 +3235,7 @@ export async function runReview(ctx) {
   if (standing) {
     const verdict = standing.state === 'APPROVED' ? 'APPROVE' : 'REQUEST_CHANGES';
     const record = !ctx.dryRun && typeof standing.body === 'string' && standing.body.trim()
-      ? verdictRecord({ repo, pr: n, headSha, event: verdict, body: standing.body, comments: [], posted: !standing.from_run, standingSince: standing.submitted_at })
+      ? verdictRecord({ repo, pr: n, headSha, baseRef: standing.base_ref, event: verdict, body: standing.body, comments: [], posted: !standing.from_run, standingSince: standing.submitted_at })
       : undefined;
     return { outcome: 'existing', verdict, url: standing.html_url, record };
   }
@@ -3210,7 +3249,7 @@ export async function runReview(ctx) {
       if (ctx.dryRun) return { outcome: 'dry-run', verdict: 'APPROVE', body };
       const now = await gh(ctx, `/repos/${repo}/pulls/${n}`);
       if (now.head.sha !== headSha) return { outcome: 'skipped', reason: `head moved to ${now.head.sha.slice(0, 7)} while the carry was checked` };
-      const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, event: 'APPROVE', body, comments: [], posted: wasPosted });
+      const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, baseRef: pr.base.ref, event: 'APPROVE', body, comments: [], posted: wasPosted });
       if (!ctx.reviewToken) return { outcome: 'carried', verdict: 'APPROVE', record: record(false) };
       const p = await gh(ctx, `/repos/${repo}/pulls/${n}/reviews`, { token: ctx.reviewToken, method: 'POST', body: { commit_id: headSha, event: 'APPROVE', body } });
       return { outcome: 'carried', verdict: 'APPROVE', url: p.html_url, record: record(true) };
@@ -3263,7 +3302,7 @@ export async function runReview(ctx) {
       const body = renderPinApprovalBody(pins.shas, headSha);
       ctx.log?.(`the PR only moves pins, in place and forward along ${CI_REPO} main; approved without a model call`);
       if (ctx.dryRun) return { outcome: 'dry-run', verdict: 'APPROVE', body };
-      const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, event: 'APPROVE', body, comments: [], posted: wasPosted });
+      const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, baseRef: pr.base.ref, event: 'APPROVE', body, comments: [], posted: wasPosted });
       if (!ctx.reviewToken) return { outcome: 'pin-approved', verdict: 'APPROVE', record: record(false) };
       const p = await gh(ctx, `/repos/${repo}/pulls/${n}/reviews`, { token: ctx.reviewToken, method: 'POST', body: { commit_id: headSha, event: 'APPROVE', body } });
       return { outcome: 'pin-approved', verdict: 'APPROVE', url: p.html_url, record: record(true) };
@@ -3299,13 +3338,13 @@ export async function runReview(ctx) {
     const now = small.ok ? await gh(ctx, `/repos/${repo}/pulls/${n}`) : null;
     if (small.ok && now?.number !== n) return { outcome: 'skipped', reason: 'the final read of the pull request is not this one' };
     if (small.ok && now?.head?.sha !== headSha) return { outcome: 'skipped', reason: `head moved to ${String(now?.head?.sha).slice(0, 7)} while the change was measured` };
-    if (small.ok && !sameSmallBase({ ref: pr.base.ref, sha: pr.base.sha }, now?.base)) return { outcome: 'skipped', reason: 'the base of the pull request changed while the change was measured' };
+    if (small.ok && !sameSmallBase({ ref: pr.base.ref, sha: pr.base.sha }, now?.base)) return { outcome: 'skipped', reason: 'the base of the pull request changed while the change was measured', retry: true };
     // Everything else the approval rests on must read the same too: the opening time the history
     // was searched from, the default branch, the author's standing and the counts the diff held.
     if (small.ok && smallBasis(now) !== smallBasis(pr)) return { outcome: 'skipped', reason: 'the final read of the pull request does not agree with the first on what the approval rests on' };
     if (small.ok) {
       ctx.log?.(approved);
-      const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, event: 'APPROVE', body, comments: [], posted: wasPosted });
+      const record = (wasPosted) => verdictRecord({ repo, pr: n, headSha, baseRef: pr.base.ref, event: 'APPROVE', body, comments: [], posted: wasPosted });
       if (!ctx.reviewToken) return { outcome: 'small-approved', verdict: 'APPROVE', record: record(false) };
       const p = await gh(ctx, `/repos/${repo}/pulls/${n}/reviews`, { token: ctx.reviewToken, method: 'POST', body: { commit_id: headSha, event: 'APPROVE', body } });
       return { outcome: 'small-approved', verdict: 'APPROVE', url: p.html_url, record: record(true) };
@@ -3332,8 +3371,11 @@ export async function runReview(ctx) {
   if (ctx.dryRun) return { outcome: 'dry-run', verdict, body: renderBody(review, verdict, headSha, notes) };
   const now = await gh(ctx, `/repos/${repo}/pulls/${n}`);
   if (now.head.sha !== headSha) return { outcome: 'skipped', reason: `head moved to ${now.head.sha.slice(0, 7)} during the review` };
+  // Nor is a verdict given for a base that changed, or changed and changed back, during the review.
+  // Exit 2 keeps such a run from being counted as one.
+  if (now.base?.ref !== pr.base.ref || (await baseChanges(ctx, n)) !== changesBefore) return { outcome: 'skipped', reason: 'the base of the pull request changed during the review, or its events could not be read', retry: true };
   const body = renderBody(review, verdict, headSha, notes);
-  const record = (posted) => verdictRecord({ repo, pr: n, headSha, event: verdict, body, comments: [], posted });
+  const record = (posted) => verdictRecord({ repo, pr: n, headSha, baseRef: pr.base.ref, event: verdict, body, comments: [], posted });
   if (!ctx.reviewToken) return { outcome: 'unposted', verdict, record: record(false) };
   const posted = await gh(ctx, `/repos/${repo}/pulls/${n}/reviews`, {
     token: ctx.reviewToken, method: 'POST',
@@ -3627,7 +3669,7 @@ async function main() {
   console.log(line);
   if (result.body) console.log(`\n${result.body}`);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);
-  process.exit(result.verdict === 'REQUEST_CHANGES' ? 1 : 0);
+  process.exit(result.retry ? 2 : result.verdict === 'REQUEST_CHANGES' ? 1 : 0);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

@@ -19,6 +19,21 @@ names the commit's date and the pull request it came from.
   workflow's `reviewer-login` input.
 - redline: a fix or a build commits the files written with its own tools and those its summary
   names. Other files a command or the tests changed are left out and listed.
+- redline: the verdict records the base branch it was reviewed against. A review is skipped when
+  the base changes while it runs, and the post puts an approval on a pull request only when the
+  verdict names its current base. A base change during a review leaves no verdict, and the run
+  fails so that it is dispatched again. Events that cannot all be read fail the run before any model
+  call.
+- redline: a pull request is reviewed only when the files read number what it counts itself. One of more
+  than 3,000 files is no longer reviewed.
+- redline: the file list must be of the head being reviewed, for the review and for the post's
+  rule on CI changes.
+- redline: a submission whose blocking finding is dropped asks for changes, whichever verdict it
+  came with.
+- redline: the brief quotes the description and the later lines of each commit message line by
+  line, as it quotes the trust boundary.
+- redline: only prose counts as a documentation file: Markdown, and `.txt` changelog fragments.
+  Code under `changelog.d/` and `.mdx` are weighed as code.
 
 ## December 2026
 

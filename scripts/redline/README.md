@@ -17,7 +17,8 @@ the post below puts it on the PR as `sprayberry-redline` after checking where th
 this repository; `review.test.mjs` runs it all against a stubbed GitHub and model, with the three-line
 stand-in in `test-fixtures/`. `tools.json` is `TOOLS` as a file, pinned in the repository's
 `truecopy.lock` and verified by `truecopy-gate.yml`; `dump-tools.mjs --check` fails when the two
-drift apart. A finding must quote the diff, the PR text or a commit message, or, for a changed file
+drift apart. The file list must be of that
+head and number what the pull request counts, or the run fails. A finding must quote the diff, the PR text or a commit message, or, for a changed file
 the diff could not show, that file in the checkout. The changed files sent in full are there to read, not to quote:
 an unchanged line in one cannot carry a finding. A changed file the base commit's root
 `.gitattributes` marks `redline-protected` (captured payloads, vendored code) is named in the brief
@@ -449,7 +450,8 @@ at its current head (or the repository owner's dispatch of it on the default bra
 that run cannot vouch for), a pull_request run's PR changes no workflow or action beyond a pin bump
 of `redline.yml`, the run called `redline-review.yml` at the sha `redline.yml` pins and that sha is
 on main, the artifact's `verdict.json` names this PR and head and agrees with the run's
-conclusion, and `sprayberry-redline` has not reviewed the head yet (for a re-read: has not read it
+conclusion, an approval names the pull request's base as the one it was reviewed against, and
+`sprayberry-redline` has not reviewed the head yet (for a re-read: has not read it
 since the dispatch, so a round-cap notice the PR's own run posts after the dispatch does not stop
 it). The last is read again just before the post, which is sent once and never retried. A verdict refused under these rules ends
 with a warning, a failed read or post fails the run so a re-run decides again, and

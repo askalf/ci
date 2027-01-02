@@ -88,14 +88,14 @@ export function fuzz(data) {
 
   // The verdict: from the JSON field and from the archive, against the PR head the verdict names
   // (the one a post would need) and against a head it does not name.
-  const fact = { repo: 'o/r', pr: 1, run: { id: 1, headSha: SHA, conclusion: 'success' } };
+  const fact = { repo: 'o/r', pr: 1, baseRef: 'main', run: { id: 1, headSha: SHA, conclusion: 'success' } };
   const artifact = { runId: 1, headSha: SHA, expired: false, sizeInBytes: 10 };
   const candidates = [json, fromZip === null ? null : fromZip.toString('utf8')];
   let verdict = null;
   try { verdict = JSON.parse(json); } catch { /* not JSON: refused below */ }
-  const named = verdict && typeof verdict === 'object' ? { repo: verdict.repo, pr: verdict.pr, prHead: verdict.head_sha } : null;
+  const named = verdict && typeof verdict === 'object' ? { repo: verdict.repo, pr: verdict.pr, prHead: verdict.head_sha, baseRef: verdict.base_ref } : null;
   for (const verdictText of candidates) {
-    for (const facts of [{ repo: fact.repo, pr: fact.pr, prHead: SHA }, ...(named ? [named] : [])]) {
+    for (const facts of [{ repo: fact.repo, pr: fact.pr, prHead: SHA, baseRef: fact.baseRef }, ...(named ? [named] : [])]) {
       for (const conclusion of ['success', 'failure', 'cancelled']) {
         const d = decision(ruleVerdictMatches({ ...facts, run: { ...fact.run, conclusion }, artifact, verdictText }));
         if (!d || d.action !== 'post') continue;
