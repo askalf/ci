@@ -17,7 +17,8 @@ the post below puts it on the PR as `sprayberry-redline` after checking where th
 this repository; `review.test.mjs` runs it all against a stubbed GitHub and model, with the three-line
 stand-in in `test-fixtures/`. `tools.json` is `TOOLS` as a file, pinned in the repository's
 `truecopy.lock` and verified by `truecopy-gate.yml`; `dump-tools.mjs --check` fails when the two
-drift apart. A finding must quote the diff, the PR text or a commit message, or, for a changed file
+drift apart. The file list must be of that
+head and number what the pull request counts, or the run fails. A finding must quote the diff, the PR text or a commit message, or, for a changed file
 the diff could not show, that file in the checkout. The changed files sent in full are there to read, not to quote:
 an unchanged line in one cannot carry a finding. A changed file the base commit's root
 `.gitattributes` marks `redline-protected` (captured payloads, vendored code) is named in the brief

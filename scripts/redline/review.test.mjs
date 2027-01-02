@@ -475,6 +475,8 @@ const PATCH = '@@ -1 +1,2 @@\n+export const token = process.env.X;\n const y = 2
 // bytes (a Buffer), or an HTTP status.
 // compare: the files GitHub's compare of the last judged head and this one lists (null: the route
 // 404s, and the whole change is shown), or a function of the compare's path returning them.
+// listedFor: file rows with the contents_url GitHub gives them at a head, unless a case gives its own.
+const listedFor = (sha, rows) => rows.map((f) => ('contents_url' in f ? f : { ...f, contents_url: `https://api.github.com/repos/askalf/r/contents/${f.filename}?ref=${f.status === 'removed' ? BASE : sha}` }));
 // pins: askalf/ci compares for the pin approval, each a status or an HTTP status: commit -> its
 // compare with main, and "from...to" -> the compare of a replaced commit and the new one (null:
 // both routes 404; a key that is missing reads diverged).
@@ -521,7 +523,7 @@ function world({ reviews = [], heads = [HEAD], turns, modelStatus = [], draft = 
       return json('file' in trust ? fileOf(trust.file) : trust);
     }
     if (p.endsWith('/contents/.gitattributes')) return attributes === null ? json({ message: 'Not Found' }, 404) : json({ type: 'file', encoding: 'base64', content: Buffer.from(attributes).toString('base64') });
-    if (p.endsWith('/files')) return json(u.searchParams.get('page') === '1' ? (files ?? [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: PATCH }]) : []);
+    if (p.endsWith('/files')) return json(u.searchParams.get('page') === '1' ? listedFor(heads[0], files ?? [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: PATCH }]) : []);
     if (p.endsWith('/commits')) return json(u.searchParams.get('page') === '1' ? (commits ?? [{ sha: HEAD, commit: { message: 'feat: add token' } }]) : []);
     if (/\/issues\/7\/events$/.test(p)) { const page = Number(u.searchParams.get('page')); const rows = typeof events === 'function' ? events(calls.eventReads = (calls.eventReads ?? 0) + 1) : events; return typeof rows === 'number' ? json({ message: 'down' }, rows) : json(rows.slice((page - 1) * 100, page * 100)); }
     if (p.endsWith('/actions/workflows/redline.yml/runs') && runs) {
@@ -1781,7 +1783,7 @@ globalThis.fetch = async (url, init = {}) => {
   const first = u.searchParams.get('page') === '1';
   if (p.endsWith('/v1/messages')) return reply({ content: [{ type: 'tool_use', id: 's', name: 'redline_submit', input: ${JSON.stringify(APPROVE)} }] });
   if (/\\/pulls\\/7$/.test(p)) return reply({ number: 7, state: 'open', draft: false, changed_files: 1, title: 'feat: add token', body: 'Adds it.', user: { login: 'askalf' }, head: { sha: process.env.HEAD_SHA, ref: 'feat/x', repo: { full_name: 'askalf/r' } }, base: { ref: process.env.STUB_MOVED && pulls++ ? 'release' : 'main', repo: { full_name: 'askalf/r' } } });
-  if (p.endsWith('/files')) return reply(first ? [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: ${JSON.stringify(PATCH)} }] : []);
+  if (p.endsWith('/files')) return reply(first ? [{ contents_url: 'https://api.github.com/repos/askalf/r/contents/src/b.js?ref=' + process.env.HEAD_SHA, filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: ${JSON.stringify(PATCH)} }] : []);
   return reply([]);
 };
 `);
@@ -4690,6 +4692,24 @@ console.log('\n  the file list against the pull request\'s count');
     const w = world({ ...over, turns: [submit(APPROVE)] });
     const err = await throws(() => runReview(w.ctx));
     check(`a pull request that gives ${name} is not approved`, /1 were read/.test(err?.message ?? '') && w.calls.model.length === 0 && w.calls.posted.length === 0);
+  }
+}
+
+console.log('\n  the file list a review reads against the head it reads');
+{
+  const OTHER = '6'.repeat(40);
+  const row = { filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: PATCH };
+  const files = world({ files: listedFor(OTHER, [row]), turns: [submit(APPROVE)] });
+  const e1 = await throws(() => runReview(files.ctx));
+  check('files listed at another head are not reviewed', /files listed are not those of/.test(e1?.message ?? '') && files.calls.model.length === 0 && files.calls.posted.length === 0);
+}
+
+console.log('\n  removed files in the file list');
+{
+  const rows = [{ filename: 'src/b.js', status: 'modified', additions: 1, deletions: 0, patch: PATCH }, { filename: 'src/old.js', status: 'removed', additions: 0, deletions: 1, patch: '@@ -1 +0,0 @@\n-old' }];
+  for (const [name, files] of [['a pull request with a deleted file', rows], ['one that only deletes', rows.slice(1)]]) {
+    const w = world({ files, turns: [submit(APPROVE)] });
+    check(`${name} is reviewed`, (await runReview(w.ctx)).outcome === 'posted' && w.calls.model.length === 1);
   }
 }
 

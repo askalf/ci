@@ -147,7 +147,7 @@ function world(o = {}) {
     if (p === `/repos/${REPO}/commits` && params.get('path') === CALLER_PATH) {
       return params.get('sha') === s.pr.base.ref && !params.has('until') && Number(params.get('per_page')) === BASE_CALLER_COMMITS ? json(200, s.baseCommits) : json(200, []);
     }
-    if (p === `/repos/${REPO}/pulls/5/files`) return json(200, params.get('page') === '1' ? s.files : []);
+    if (p === `/repos/${REPO}/pulls/5/files`) return json(200, params.get('page') === '1' ? s.files.map((f) => ({ contents_url: `https://api.github.com/repos/${REPO}/contents/${f.filename}?ref=${f.status === 'removed' ? BASE_AT_RUN : s.listedAt ?? HEAD}`, ...f })) : []);
     if (p === `/repos/${REPO}/commits/${s.run.head_sha}/pulls`) return json(200, s.commitPulls ?? []);
     if (p === `/repos/${REPO}/contents/${CALLER_PATH}`) {
       const text = s.callerAt[params.get('ref')];
@@ -716,6 +716,19 @@ console.log('\n  the base an approval was given for');
   }
   const asks = world({ run: prRunRaw({ conclusion: 'failure' }), verdict: verdict({ event: 'REQUEST_CHANGES', base_ref: undefined }) });
   check('a request for changes that names no base is still posted', (await postRun(asks.ctx))[0].outcome === 'posted');
+}
+
+console.log('\n  the head the post\'s file list was read at');
+{
+  const w = world({ listedAt: '6'.repeat(40) });
+  const out = await postRun(w.ctx);
+  check('files listed at another head are not judged, and nothing is posted', out[0].outcome === 'failed' && w.posts().length === 0);
+}
+
+console.log('\n  removed files in the post\'s file list');
+{
+  const w = world({ files: [{ filename: 'src/a.js', status: 'removed', patch: '@@ -1 +0,0 @@\n-a' }] });
+  check('a pull request that only deletes a file has its verdict posted', (await postRun(w.ctx))[0].outcome === 'posted');
 }
 
 console.log(`\n  ${pass} passed, ${fail} failed`);

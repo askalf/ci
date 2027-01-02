@@ -27,6 +27,8 @@ names the commit's date and the pull request it came from.
   call.
 - redline: a pull request is reviewed only when the files read number what it counts itself. One of more
   than 3,000 files is no longer reviewed.
+- redline: the file list must be of the head being reviewed, for the review and for the post's
+  rule on CI changes.
 
 ## December 2026
 

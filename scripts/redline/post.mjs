@@ -69,7 +69,7 @@
 
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { gh, verdictProblem, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT, isWrittenCapNotice, isCarriedApproval, isDeterministicApproval, isSmallApproval, smallApprovalBase, sameSmallBase, SMALL_APPROVAL } from './review.mjs';
+import { gh, verdictProblem, listedAt, REVIEWER_LOGIN, DISPATCH_ACTOR, isDispatchActor, LENS, VERDICT_ARTIFACT, isWrittenCapNotice, isCarriedApproval, isDeterministicApproval, isSmallApproval, smallApprovalBase, sameSmallBase, SMALL_APPROVAL } from './review.mjs';
 export { DISPATCH_ACTOR, VERDICT_ARTIFACT };
 import { CI_REPO } from './pin.mjs';
 import { zipEntry, MAX_ARTIFACT_BYTES } from './zip.mjs';
@@ -480,10 +480,10 @@ async function readVerdict(ctx, run) {
   return { artifact, verdictText: entry ? entry.toString('utf8') : null };
 }
 
-/** The files a PR changes, or null unless every one was read. */
+/** The files a PR changes, or null unless every one was read, each at the head `pr` names. */
 async function prFiles(ctx, pr) {
   const rows = await readAll(ctx, `/repos/${ctx.repo}/pulls/${pr.number}/files`, 30);
-  if (rows === null || !Number.isInteger(pr.changed_files) || rows.length !== pr.changed_files) return null;
+  if (rows === null || !Number.isInteger(pr.changed_files) || rows.length !== pr.changed_files || !listedAt(rows, pr.head?.sha)) return null;
   return rows.map((f) => ({
     filename: String(f?.filename ?? ''),
     ...(f?.previous_filename ? { previousFilename: String(f.previous_filename) } : {}),

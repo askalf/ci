@@ -3132,6 +3132,12 @@ export async function reviewChange(ctx, { pr, files, commits, reviews = [], prot
 }
 
 /**
+ * Whether a pull request's file list is of the commit `sha`: GitHub names the commit a row was listed
+ * at in its contents_url. A removed file is named at the base, so its row says nothing of the head.
+ */
+export const listedAt = (rows, sha) => rows.every((f) => f?.status === 'removed' || String(f?.contents_url ?? '').endsWith(`?ref=${sha}`));
+
+/**
  * Review one PR head. ctx: { repo, pr, headSha, checkout, readToken, reviewToken, darioUrl, darioKey,
  * model, fallbackModel, pinModel?, deepModel?, pinApproval?, smallLines?, system, context?, fetch, sleep, now, log }. With no reviewToken the review is built but not posted.
  * Returns { outcome: 'posted'|'unposted'|'existing'|'skipped'|'capped'|'pin-approved'|'small-approved'|'carried'|'dry-run', verdict?, url?, reason?, record? };
@@ -3158,6 +3164,8 @@ export async function runReview(ctx) {
   const files = await ghAll(ctx, `/repos/${repo}/pulls/${n}/files`);
   // Nothing is approved on part of a change. GitHub lists at most 3,000 files.
   if (files.length !== pr.changed_files) throw new Error(`the pull request counts ${pr.changed_files ?? 'no'} changed files and ${files.length} were read, so the change is not reviewed whole`);
+  // The list is of the pull request as it is when read, so it is held to the head reviewed.
+  if (!listedAt(files, headSha)) throw new Error(`the files listed are not those of ${headSha.slice(0, 7)}`);
   const commits = await ghAll(ctx, `/repos/${repo}/pulls/${n}/commits`, 3);
   const postedReviews = await ghAll(ctx, `/repos/${repo}/pulls/${n}/reviews`);
   // Whether another run of this PR is still running, for the approval of a small
