@@ -12,6 +12,8 @@ is, and give tools that track releases something to follow. Until then, a caller
 names the commit's date and the pull request it came from.
 
 ## January 2027
+- redline: the post runs in the calling repository's environment `redline-post`, so the reviewer
+  tokens can be kept there. A repository that keeps them as repository secrets needs no change.
 - tree-tested: compares the pushed files with the merge commit the pull request's job really checked
   out, not with the branch. A branch that had not taken main in no longer runs its tests twice when
   main had not moved since.

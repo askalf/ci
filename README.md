@@ -70,7 +70,7 @@ secrets ([Without a runner host](#without-a-runner-host)); the last three stay.
 | A model endpoint | `review.mjs` sends its turns as Anthropic Messages API requests (`/v1/messages`) to `DARIO_URL` (default `http://127.0.0.1:3456`), with `DARIO_API_KEY` or a key socket | [dario](https://github.com/askalf/dario) |
 | The prompt file | The reviewer's rubric is never committed: `REDLINE_PROMPT_FILE` names it on the host | [The prompts live on the host](#the-prompts-live-on-the-host) |
 | The credential file | `REDLINE_ENV_FILE` holds the endpoint's address and key and the model settings | the same section |
-| A reviewer account and its token | The review is posted as that account by `redline-post-verdict.yml`, on a GitHub-hosted runner, with the caller's `REDLINE_REVIEWER_TOKEN` secret | `sprayberry-redline` |
+| A reviewer account and its token | The review is posted as that account by `redline-post-verdict.yml`, on a GitHub-hosted runner, with the caller's `REDLINE_REVIEWER_TOKEN` secret, from its environment `redline-post` or the repository | `sprayberry-redline` |
 | The post caller | The calling repository's `redline-post.yml` passes that secret | [Calling it](#calling-it) |
 | A ruleset that requires approving reviews | The posted approvals are what let a pull request merge | [What holds a merge](#what-holds-a-merge) |
 

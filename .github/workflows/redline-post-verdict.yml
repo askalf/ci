@@ -1,6 +1,7 @@
 # Redline's post: puts a finished Redline run's verdict on its pull request as sprayberry-redline.
 # Each reviewed repo calls this from its own redline-post.yml, on workflow_run of its Redline
-# workflow, and passes its REDLINE_REVIEWER_TOKEN secret as reviewer-token.
+# workflow, and passes its REDLINE_REVIEWER_TOKEN secret as reviewer-token. The post runs in the
+# caller's environment redline-post: a secret kept there wins over the repository's of the same name.
 #
 # The review job never holds that token: it runs the workflow files a pull request brings with it
 # and leaves verdict.json with posted: false. A workflow_run job always runs the default branch's
@@ -112,6 +113,11 @@ jobs:
     if: github.event_name == 'workflow_run' && !github.event.repository.private && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The caller's environment. One without this environment gets an empty one at its first post, and
+    # its repository secrets are used. No deployment is recorded.
+    environment:
+      name: redline-post
+      deployment: false
     # One post at a time per repository and reviewed head, whatever mode the run was in, so two
     # runs for one head never both pass the last read of the reviews and both post. Not one group
     # for the whole repository: a group holds one pending job and a newer one cancels it, which

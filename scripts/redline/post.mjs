@@ -4,7 +4,7 @@
 // Why here. The review job runs on the redline runner from the workflow files a pull request
 // brings with it, so it never holds the reviewer token: review.mjs leaves verdict.json with
 // posted: false. A workflow_run job always runs the default branch's copy of its workflow file,
-// never a pull request's, so it may hold the token as a repository secret: a pull request cannot
+// never a pull request's, so it may hold the token as a secret: a pull request cannot
 // change what this job runs, or where its secret goes, until that change has been reviewed and
 // merged. It runs on a GitHub-hosted runner, a fresh machine no pull request's job has touched.
 // Our ops automation applies the same rules and never posts to a repository that has the caller, so

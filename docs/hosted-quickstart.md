@@ -25,7 +25,7 @@ In the repository's Actions secrets:
 |---|---|
 | `REDLINE_MODEL_API_KEY` | the model endpoint's key; make one for this, with a spending limit |
 | `REDLINE_PROMPT` | the rubric: the reviewer's whole system prompt, your own text, up to 48 KB |
-| `REDLINE_REVIEWER_TOKEN` | the reviewer account's token from step 1 |
+| `REDLINE_REVIEWER_TOKEN` | the reviewer account's token from step 1; it can also go in an environment named `redline-post`, limited to the default branch |
 
 No rubric yet? [askalf/redline-rubric](https://github.com/askalf/redline-rubric) is a starter to
 copy and edit: `gh secret set REDLINE_PROMPT < rubric.md`.

@@ -649,6 +649,8 @@ console.log('\n  redline-post-verdict.yml');
   const job = yml.slice(yml.indexOf('\n  post:\n'));
   const group = /\n    concurrency:\n      group: (.+)\n      cancel-in-progress: (.+)\n/.exec(job);
   check('the post job waits on the key job', /\n    needs: key\n/.test(job));
+  check('the post job alone runs in the environment redline-post, and records no deployment',
+    /\n    environment:\n      name: redline-post\n      deployment: false\n/.test(job) && yml.split('environment:').length === 2);
   check('a running post is never cancelled', group?.[2].trim() === 'false');
   {
     const steps = job.split(/\n      - /).slice(1);

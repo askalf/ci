@@ -440,8 +440,10 @@ fails, that lens is skipped with a warning, and the other still moves.
 The review job runs the workflow files a pull request brings with it, so it never holds the
 reviewer token and its `verdict.json` says `posted: false`. Each repository's
 `.github/workflows/redline-post.yml` runs on `workflow_run` of its Redline workflow and calls
-`redline-post-verdict.yml` at a pinned commit, passing the repository secret
-`REDLINE_REVIEWER_TOKEN` as `reviewer-token`. A `workflow_run` job always runs the default branch's
+`redline-post-verdict.yml` at a pinned commit, passing the secret `REDLINE_REVIEWER_TOKEN` as
+`reviewer-token`. The post runs in the calling repository's environment `redline-post`, which can
+hold that secret and the second reviewer's and be limited to the default branch; one that is not
+there is read from the repository. A `workflow_run` job always runs the default branch's
 copy of its file, so a pull request cannot change what this job runs or where the secret goes
 until that change is reviewed and merged, and it runs on GitHub's runners, a machine no pull
 request's job has touched. `post.mjs` reads every fact it judges from the GitHub API with the
